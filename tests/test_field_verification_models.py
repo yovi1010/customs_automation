@@ -291,6 +291,76 @@ class FailingVerifierProvider(ConfirmingVerifierProvider):
         raise RuntimeError("mock verifier failure")
 
 
+class SequencedVerifierProvider(ConfirmingVerifierProvider):
+    """Return configured verifier responses while recording the call budget."""
+
+    def __init__(self, responses: list[str | Exception]) -> None:
+        self.responses = list(responses)
+        self.calls = 0
+        self.prompts: list[str] = []
+        self.max_tokens: list[int] = []
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        self.calls += 1
+        self.prompts.append(prompt)
+        self.max_tokens.append(max_tokens)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class CompactConfirmingVerifierProvider(ConfirmingVerifierProvider):
+    """Confirm every prompted candidate using the compact success contract."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.prompts: list[str] = []
+        self.max_tokens: list[int] = []
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        self.calls += 1
+        self.prompts.append(prompt)
+        self.max_tokens.append(max_tokens)
+        candidate_ids = re.findall(r'"candidate_id": "([^"]+)"', prompt)
+        field_keys = re.findall(r'"field_key": "([^"]+)"', prompt)
+        return json.dumps(
+            {
+                "results": [
+                    {
+                        "candidate_id": candidate_id,
+                        "field_key": field_key,
+                        "verdict": "confirmed",
+                        "confidence": 0.96,
+                    }
+                    for candidate_id, field_key in zip(
+                        candidate_ids,
+                        field_keys,
+                        strict=True,
+                    )
+                ]
+            }
+        )
+
+
 @pytest.mark.asyncio
 async def test_material_field_verifier_mock_provider_returns_confirmed_result() -> None:
     """A mock provider can confirm a source-backed material field."""
@@ -429,7 +499,150 @@ async def test_material_field_verifier_invalid_json_marks_not_checked() -> None:
     assert result.needs_human_review is True
     assert "invalid JSON" in result.reason
     assert result.evidence_excerpt == "Goods value 1250.00 EUR"
-    assert batch.review_issues[0].field_key == "invoice.goods_value"
+    assert len(batch.review_issues) == 1
+    assert batch.review_issues[0].field_key == "document.material_field_verification"
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_retries_only_unresolved_candidates() -> None:
+    """A partial first response should retain success and retry only the gap."""
+
+    provider = SequencedVerifierProvider(
+        [
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "candidate_id": "field-1-invoice.goods_value",
+                            "field_key": "invoice.goods_value",
+                            "verdict": "confirmed",
+                            "confidence": 0.97,
+                        },
+                        {
+                            "candidate_id": "field-2-invoice.total_amount",
+                            "field_key": "invoice.total_amount",
+                            "verdict": "maybe",
+                        },
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "candidate_id": "field-2-invoice.total_amount",
+                            "field_key": "invoice.total_amount",
+                            "verdict": "confirmed",
+                            "confidence": 0.96,
+                        }
+                    ]
+                }
+            ),
+        ]
+    )
+
+    batch = await MaterialFieldVerifier(llm_provider=provider).verify(
+        ocr_text="Goods value 1250.00 EUR\nInvoice total 1250.00 EUR",
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=[
+            SchemaFieldValue(
+                key="invoice.goods_value",
+                value="1250.00 EUR",
+                source_excerpt="Goods value 1250.00 EUR",
+                confidence=0.83,
+            ),
+            SchemaFieldValue(
+                key="invoice.total_amount",
+                value="1250.00 EUR",
+                source_excerpt="Invoice total 1250.00 EUR",
+                confidence=0.83,
+            ),
+        ],
+    )
+
+    assert provider.calls == 2
+    assert "invoice.goods_value" in provider.prompts[0]
+    assert "invoice.total_amount" in provider.prompts[0]
+    assert "invoice.goods_value" not in provider.prompts[1]
+    assert "invoice.total_amount" in provider.prompts[1]
+    assert len(batch.results) == 2
+    assert all(
+        result.verdict is FieldVerificationVerdict.CONFIRMED
+        for result in batch.results
+    )
+    assert batch.review_issues == []
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_terminal_failure_has_one_document_issue() -> None:
+    """Two malformed responses should stop at two calls and aggregate review."""
+
+    provider = SequencedVerifierProvider(["not-json", "still-not-json"])
+    batch = await MaterialFieldVerifier(llm_provider=provider).verify(
+        ocr_text="Goods value 1250.00 EUR\nInvoice total 1250.00 EUR",
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=[
+            SchemaFieldValue(
+                key="invoice.goods_value",
+                value="1250.00 EUR",
+                source_excerpt="Goods value 1250.00 EUR",
+                confidence=0.81,
+            ),
+            SchemaFieldValue(
+                key="invoice.total_amount",
+                value="1250.00 EUR",
+                source_excerpt="Invoice total 1250.00 EUR",
+                confidence=0.81,
+            ),
+        ],
+    )
+
+    assert provider.calls == 2
+    assert len(batch.results) == 2
+    assert all(
+        result.verdict is FieldVerificationVerdict.NOT_CHECKED
+        for result in batch.results
+    )
+    assert len(batch.review_issues) == 1
+    assert (
+        batch.review_issues[0].field_key
+        == "document.material_field_verification"
+    )
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_scales_one_call_output_budget() -> None:
+    """A large compact verification stays in one call with a larger allowance."""
+
+    provider = CompactConfirmingVerifierProvider()
+    line_items = [
+        SchemaLineItem(
+            description=f"Synthetic goods {index}",
+            quantity=float(index),
+            unit="KG",
+            unit_price=2.0,
+            line_value=float(index * 2),
+            currency="EUR",
+            source_excerpt=f"Synthetic goods {index} {index} KG 2 EUR {index * 2} EUR",
+            confidence=0.8,
+            source_line_index=index,
+        )
+        for index in range(1, 5)
+    ]
+
+    batch = await MaterialFieldVerifier(llm_provider=provider).verify(
+        ocr_text="\n".join(item.source_excerpt for item in line_items),
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=line_items,
+    )
+
+    assert provider.calls == 1
+    assert len(batch.results) == 20
+    assert provider.max_tokens[0] > 2000
+    assert batch.review_issues == []
 
 
 @pytest.mark.asyncio
@@ -474,4 +687,56 @@ async def test_material_field_verifier_failure_does_not_break_deterministic_extr
     assert bundle.goods_candidates[0].value == 1200.0
     assert batch.results[0].verdict is FieldVerificationVerdict.NOT_CHECKED
     assert batch.results[0].needs_human_review is True
-    assert batch.review_issues[0].field_key == "goods.line_value"
+    assert len(batch.review_issues) == 1
+    assert batch.review_issues[0].field_key == "document.material_field_verification"
+
+
+@pytest.mark.asyncio
+async def test_terminal_verifier_failure_creates_one_workflow_review_action() -> None:
+    """Terminal degradation should not fan out into per-field workflow blockers."""
+
+    batch = await MaterialFieldVerifier(
+        llm_provider=SequencedVerifierProvider(["not-json", "still-not-json"]),
+    ).verify(
+        ocr_text="Goods value 1250.00 EUR\nInvoice total 1250.00 EUR",
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=[
+            SchemaFieldValue(
+                key="invoice.goods_value",
+                value="1250.00 EUR",
+                source_excerpt="Goods value 1250.00 EUR",
+                confidence=0.81,
+            ),
+            SchemaFieldValue(
+                key="invoice.total_amount",
+                value="1250.00 EUR",
+                source_excerpt="Invoice total 1250.00 EUR",
+                confidence=0.81,
+            ),
+        ],
+    )
+    bundle = DocumentReconciler().reconcile_text(
+        "Commercial invoice",
+        filename="invoice.pdf",
+    )
+
+    DocumentObjectExtractionAgent(enabled=False)._apply_field_verification_batch(
+        bundle,
+        batch,
+    )
+
+    verification_confirmations = [
+        request
+        for request in bundle.confirmation_requests
+        if request.field_key.startswith("document.material_field_verification")
+    ]
+    assert len(verification_confirmations) == 1
+    assert sum(
+        "Material-field verification could not complete" in item
+        for item in bundle.missing_information
+    ) == 1
+    assert not any(
+        request.field_key in {"invoice.goods_value", "invoice.total_amount"}
+        for request in bundle.confirmation_requests
+    )

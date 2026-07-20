@@ -46,9 +46,16 @@ For each candidate_id, return exactly one verdict: confirmed, disputed, missing,
 ambiguous, or not_checked.
 If disputed, provide the visible OCR value and a short reason. Do not overwrite the
 deterministic value.
-Every confirmed, disputed, missing, or ambiguous result must include a short
-evidence_excerpt copied from the bounded OCR text or candidate source excerpt.
+Confirmed results may use the compact candidate_id, verdict, and confidence shape.
+Disputed, missing, or ambiguous results must include a short evidence_excerpt
+copied from the bounded OCR text or candidate source excerpt.
 """
+
+MATERIAL_FIELD_VERIFICATION_ISSUE_KEY = "document.material_field_verification"
+_MAX_VERIFIER_CALLS = 2
+_DEFAULT_OUTPUT_TOKEN_BASE = 512
+_DEFAULT_OUTPUT_TOKENS_PER_CANDIDATE = 128
+_DEFAULT_MAX_OUTPUT_TOKENS = 4096
 
 _REVIEW_VERDICTS = {
     FieldVerificationVerdict.DISPUTED,
@@ -113,6 +120,9 @@ class MaterialFieldVerifier:
         max_ocr_chars: int | None = None,
         max_excerpt_chars: int = 300,
         max_candidates: int = 25,
+        output_token_base: int = _DEFAULT_OUTPUT_TOKEN_BASE,
+        output_tokens_per_candidate: int = _DEFAULT_OUTPUT_TOKENS_PER_CANDIDATE,
+        max_output_tokens: int = _DEFAULT_MAX_OUTPUT_TOKENS,
     ) -> None:
         """Initialize the material field verifier."""
 
@@ -121,6 +131,9 @@ class MaterialFieldVerifier:
         self.max_ocr_chars = max_ocr_chars or config.schema_agent_max_chars
         self.max_excerpt_chars = max_excerpt_chars
         self.max_candidates = max_candidates
+        self.output_token_base = max(1, output_token_base)
+        self.output_tokens_per_candidate = max(1, output_tokens_per_candidate)
+        self.max_output_tokens = max(self.output_token_base, max_output_tokens)
 
     async def verify(
         self,
@@ -168,57 +181,91 @@ class MaterialFieldVerifier:
 
         bounded_ocr = (ocr_text or "")[: self.max_ocr_chars]
         provider = self._llm_provider or get_llm_provider()
-        prompt = self._prompt(
-            filename=filename,
-            schema=schema,
-            candidates=verifier_candidates,
-            ocr_text=bounded_ocr,
-            language=language,
-        )
         language_instruction = prompt_response_instruction(language)
-        try:
-            raw = await provider.generate(
-                prompt=prompt,
-                system=f"{MATERIAL_FIELD_VERIFIER_SYSTEM}\n\n{language_instruction}",
-                temperature=0.0,
-                max_tokens=2000,
-                json_mode=True,
-            )
-        except Exception:
-            logger.warning("material_field_verifier.provider_failed")
-            batch = self._not_checked_batch(
-                verifier_candidates,
+        unresolved = list(verifier_candidates)
+        resolved_by_id: dict[str, FieldVerificationResult] = {}
+        terminal_reason = "Field verifier did not return a result for this candidate."
+        for call_number in range(1, _MAX_VERIFIER_CALLS + 1):
+            if not unresolved:
+                break
+            prompt = self._prompt(
                 filename=filename,
-                document_id=document_id,
-                reason="Field verifier failed before returning a reviewable result.",
+                schema=schema,
+                candidates=unresolved,
+                ocr_text=bounded_ocr,
+                language=language,
             )
-            self._emit_verification_completed(
-                batch,
-                document_type=document_type,
-                candidate_count=len(verifier_candidates),
-            )
-            return batch
+            try:
+                raw = await provider.generate(
+                    prompt=prompt,
+                    system=f"{MATERIAL_FIELD_VERIFIER_SYSTEM}\n\n{language_instruction}",
+                    temperature=0.0,
+                    max_tokens=self._output_token_budget(len(unresolved)),
+                    json_mode=True,
+                )
+            except Exception:
+                terminal_reason = "Field verifier failed before returning a reviewable result."
+                logger.warning(
+                    "material_field_verifier.provider_failed call=%d unresolved_count=%d",
+                    call_number,
+                    len(unresolved),
+                )
+                continue
 
-        payload = self._parse_payload(raw)
-        if payload is None:
-            batch = self._not_checked_batch(
-                verifier_candidates,
+            payload = self._parse_payload(raw)
+            if payload is None:
+                terminal_reason = "Field verifier returned invalid JSON."
+                logger.info(
+                    "material_field_verifier.attempt_completed call=%d response_chars=%d "
+                    "resolved_count=0 unresolved_count=%d parse_outcome=invalid_json",
+                    call_number,
+                    len(raw or ""),
+                    len(unresolved),
+                )
+                continue
+            attempt_results, unresolved = self._results_from_payload(
+                payload,
+                candidates=unresolved,
                 filename=filename,
                 document_id=document_id,
-                reason="Field verifier returned invalid JSON.",
+                ocr_text=bounded_ocr,
             )
-            self._emit_verification_completed(
-                batch,
-                document_type=document_type,
-                candidate_count=len(verifier_candidates),
+            for result in attempt_results:
+                resolved_by_id[result.candidate_id] = result
+            logger.info(
+                "material_field_verifier.attempt_completed call=%d response_chars=%d "
+                "resolved_count=%d unresolved_count=%d parse_outcome=valid_json",
+                call_number,
+                len(raw or ""),
+                len(attempt_results),
+                len(unresolved),
             )
-            return batch
-        batch = self._batch_from_payload(
-            payload,
-            candidates=verifier_candidates,
-            filename=filename,
+
+        results = [
+            resolved_by_id.get(candidate.candidate_id)
+            or self._not_checked_result(
+                candidate,
+                filename=filename,
+                document_id=document_id,
+                reason=terminal_reason,
+            )
+            for candidate in verifier_candidates
+        ]
+        unresolved_ids = {candidate.candidate_id for candidate in unresolved}
+        review_issues = self._review_issues(
+            [
+                result
+                for result in results
+                if result.candidate_id not in unresolved_ids
+            ]
+        )
+        if unresolved:
+            review_issues.append(self._terminal_review_issue(len(unresolved)))
+        batch = FieldVerificationBatch(
             document_id=document_id,
-            ocr_text=bounded_ocr,
+            filename=filename,
+            results=results,
+            review_issues=review_issues,
         )
         self._emit_verification_completed(
             batch,
@@ -226,6 +273,14 @@ class MaterialFieldVerifier:
             candidate_count=len(verifier_candidates),
         )
         return batch
+
+    def _output_token_budget(self, candidate_count: int) -> int:
+        """Return a compact candidate-scaled output allowance with a hard cap."""
+
+        requested = self.output_token_base + (
+            max(0, candidate_count) * self.output_tokens_per_candidate
+        )
+        return min(requested, self.max_output_tokens)
 
     @staticmethod
     def _emit_verification_completed(
@@ -418,7 +473,8 @@ Document schema:
 Candidate fields:
 {json.dumps(candidate_payload, ensure_ascii=False, default=str)}
 
-Return JSON with exactly this shape:
+Return JSON with this shape. Confirmed results should omit verifier_value,
+evidence_excerpt, and reason unless they add review value:
 {{
   "results": [
     {{
@@ -486,7 +542,7 @@ Bounded OCR text:
             return None
         return payload
 
-    def _batch_from_payload(
+    def _results_from_payload(
         self,
         payload: dict[str, object],
         *,
@@ -494,17 +550,12 @@ Bounded OCR text:
         filename: str,
         document_id: str,
         ocr_text: str,
-    ) -> FieldVerificationBatch:
-        """Convert parsed verifier payload into a source-backed batch."""
+    ) -> tuple[list[FieldVerificationResult], list[_VerificationCandidate]]:
+        """Return valid source-backed results and candidates still unresolved."""
 
         raw_results = payload.get("results")
         if not isinstance(raw_results, list):
-            return self._not_checked_batch(
-                candidates,
-                filename=filename,
-                document_id=document_id,
-                reason="Field verifier JSON did not include a results list.",
-            )
+            return [], list(candidates)
 
         by_candidate_id = {candidate.candidate_id: candidate for candidate in candidates}
         unmatched = list(candidates)
@@ -517,7 +568,9 @@ Bounded OCR text:
                 by_candidate_id=by_candidate_id,
                 unmatched=unmatched,
             )
-            if candidate is None:
+            if candidate is None or not self._recognized_verdict(
+                raw_result.get("verdict")
+            ):
                 continue
             if candidate in unmatched:
                 unmatched.remove(candidate)
@@ -530,21 +583,7 @@ Bounded OCR text:
                     ocr_text=ocr_text,
                 )
             )
-        for candidate in unmatched:
-            results.append(
-                self._not_checked_result(
-                    candidate,
-                    filename=filename,
-                    document_id=document_id,
-                    reason="Field verifier did not return a result for this candidate.",
-                )
-            )
-        return FieldVerificationBatch(
-            document_id=document_id,
-            filename=filename,
-            results=results,
-            review_issues=self._review_issues(results),
-        )
+        return results, unmatched
 
     @staticmethod
     def _candidate_for_result(
@@ -557,7 +596,8 @@ Bounded OCR text:
 
         raw_candidate_id = raw_result.get("candidate_id")
         if isinstance(raw_candidate_id, str) and raw_candidate_id in by_candidate_id:
-            return by_candidate_id[raw_candidate_id]
+            candidate = by_candidate_id[raw_candidate_id]
+            return candidate if candidate in unmatched else None
         raw_field_key = raw_result.get("field_key")
         if isinstance(raw_field_key, str):
             return next(
@@ -609,32 +649,6 @@ Bounded OCR text:
                 evidence_excerpt=evidence_excerpt,
                 confidence=confidence,
             ),
-        )
-
-    def _not_checked_batch(
-        self,
-        candidates: list[_VerificationCandidate],
-        *,
-        filename: str,
-        document_id: str,
-        reason: str,
-    ) -> FieldVerificationBatch:
-        """Return not_checked results for each candidate."""
-
-        results = [
-            self._not_checked_result(
-                candidate,
-                filename=filename,
-                document_id=document_id,
-                reason=reason,
-            )
-            for candidate in candidates
-        ]
-        return FieldVerificationBatch(
-            document_id=document_id,
-            filename=filename,
-            results=results,
-            review_issues=self._review_issues(results),
         )
 
     def _not_checked_result(
@@ -693,6 +707,19 @@ Bounded OCR text:
         return issues
 
     @staticmethod
+    def _terminal_review_issue(unresolved_count: int) -> SchemaValidationIssue:
+        """Return one document-level warning for terminal verifier degradation."""
+
+        return SchemaValidationIssue(
+            field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+            message=(
+                "Material-field verification could not complete for "
+                f"{unresolved_count} candidate(s); review the deterministic OCR values."
+            ),
+            severity="review_required",
+        )
+
+    @staticmethod
     def _review_issue_message(result: FieldVerificationResult) -> str:
         """Return a concise reviewer-facing field verification issue."""
 
@@ -710,6 +737,12 @@ Bounded OCR text:
 
         text = str(value or "").strip().casefold()
         return _VERDICT_ALIASES.get(text, FieldVerificationVerdict.NOT_CHECKED)
+
+    @staticmethod
+    def _recognized_verdict(value: object) -> bool:
+        """Return whether a response contains an explicit supported verdict."""
+
+        return str(value or "").strip().casefold() in _VERDICT_ALIASES
 
     @staticmethod
     def _confidence_from_raw(value: object) -> float:

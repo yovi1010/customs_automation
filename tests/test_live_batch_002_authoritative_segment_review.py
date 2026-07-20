@@ -24,6 +24,7 @@ from customs_assistant.batch.document_intelligence import (
     FieldVerificationBatch,
     FieldVerificationResult,
     FieldVerificationVerdict,
+    SchemaValidationIssue,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
     ReviewFieldCorrection,
@@ -321,6 +322,69 @@ def test_segmented_panel_renders_disputed_and_not_checked_states_without_false_c
     assert "Provider response could not be validated." not in page_2
     assert "No exceptions detected." not in page_1
     assert "No exceptions detected." not in page_2
+
+
+def test_unscoped_terminal_verifier_issue_renders_on_only_one_segment() -> None:
+    """A parent-scoped verifier outage must not require one action per segment."""
+
+    set_lang("en")
+    bundle = _authoritative_bundle()
+    bundle.documents[0].document_id = "parent-document"
+    bundle.documents[1].document_id = "parent-document"
+    message = (
+        "Material-field verification could not complete for 2 candidate(s); "
+        "review the deterministic OCR values."
+    )
+    bundle.field_verifications = [
+        FieldVerificationBatch(
+            document_id="parent-document",
+            filename=_FILENAME,
+            results=[],
+            review_issues=[
+                SchemaValidationIssue(
+                    field_key="document.material_field_verification",
+                    message=message,
+                    severity="review_required",
+                )
+            ],
+        )
+    ]
+    bundle.missing_information.append(message)
+    triage = DocumentTriageResult(
+        filename=_FILENAME,
+        groups=[
+            DocumentTriageGroup(
+                filename=_FILENAME,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                page_range=[1],
+            ),
+            DocumentTriageGroup(
+                filename=_FILENAME,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+                confidence=0.9,
+                page_range=[2],
+            ),
+        ],
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE PAGE 1\nCOMMERCIAL INVOICE PAGE 2",
+            filename=_FILENAME,
+            file_id=41,
+            evidence_bundle=bundle,
+            triage_result=triage,
+            page_results=[
+                OcrPageResult(page_number=1, source="embedded_text", text="PAGE 1"),
+                OcrPageResult(page_number=2, source="embedded_text", text="PAGE 2"),
+            ],
+        )
+    )
+
+    assert html.count('data-verification-blocking="true"') == 1
 
 
 def test_reviewer_correction_revalidates_and_retains_an_audit_record() -> None:

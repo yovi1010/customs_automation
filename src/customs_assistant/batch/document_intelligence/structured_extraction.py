@@ -55,6 +55,7 @@ from customs_assistant.batch.document_intelligence.extraction_shadow import (
     run_extraction_shadow,
 )
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
     MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.models import (
@@ -3792,6 +3793,14 @@ class DocumentObjectExtractionAgent:
         """Attach verifier results as audit data and review-required actions."""
 
         bundle.field_verifications.append(batch.model_copy(deep=True))
+        terminal_issue = next(
+            (
+                issue
+                for issue in batch.review_issues
+                if issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            ),
+            None,
+        )
         line_verdicts: dict[int, FieldVerificationVerdict] = {}
         for result in batch.results:
             if result.line_index is not None:
@@ -3812,6 +3821,8 @@ class DocumentObjectExtractionAgent:
                     fact.verification_status = result.verdict
             if not result.needs_human_review:
                 continue
+            if terminal_issue is not None and result.verdict is FieldVerificationVerdict.NOT_CHECKED:
+                continue
             message = self._field_verification_review_message(result)
             if message not in bundle.missing_information:
                 bundle.missing_information.append(message)
@@ -3827,6 +3838,26 @@ class DocumentObjectExtractionAgent:
                     ),
                     question=message,
                     reason=result.reason or "Material field verification requires reviewer confirmation.",
+                    required=False,
+                )
+            )
+        if terminal_issue is not None:
+            message = terminal_issue.message
+            if message not in bundle.missing_information:
+                bundle.missing_information.append(message)
+            bundle.confirmation_requests.append(
+                ConfirmationRequest(
+                    confirmation_id=(
+                        "field-verification-document-"
+                        f"{len(bundle.confirmation_requests) + 1}"
+                    ),
+                    field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+                    proposed_value=None,
+                    question=message,
+                    reason=(
+                        "The bounded verifier exhausted its retry; deterministic OCR "
+                        "values remain available for human review."
+                    ),
                     required=False,
                 )
             )
