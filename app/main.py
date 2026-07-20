@@ -2211,6 +2211,7 @@ def _prepare_bound_review_draft(
         document_id=artifact.document_id,
         base_artifact_id=artifact.artifact_id,
         base_artifact_sha256=artifact.artifact_id,
+        source_sha256=artifact.source_sha256,
         revision=0 if cas_revision is None else cas_revision + 1,
         scalar_corrections=scalar_corrections,
         reviewed_rows=reviewed_rows,

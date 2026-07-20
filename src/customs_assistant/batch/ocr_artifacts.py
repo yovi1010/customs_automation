@@ -51,6 +51,7 @@ class OcrReviewDraft(BaseModel):
     document_id: str = Field(min_length=1)
     base_artifact_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     revision: int = Field(ge=0)
     scalar_corrections: dict[str, str] = Field(default_factory=dict)
     reviewed_rows: tuple[ReviewedGoodsRow, ...] = ()
@@ -344,8 +345,7 @@ class OcrReviewDraftStore:
     ) -> OcrReviewDraft:
         """Create or replace a draft only when its persisted revision matches."""
 
-        self.save_many(((draft, expected_revision),))
-        return draft
+        return self.save_many(((draft, expected_revision),))[0]
 
     def save_many(
         self,
@@ -360,7 +360,10 @@ class OcrReviewDraftStore:
         if not drafts:
             return ()
         by_path: dict[Path, tuple[OcrReviewDraft, int | None]] = {}
-        for draft, expected_revision in drafts:
+        bound_drafts: list[OcrReviewDraft] = []
+        for submitted_draft, expected_revision in drafts:
+            draft = self._bind_source_sha256(submitted_draft)
+            bound_drafts.append(draft)
             path = self._path(draft.draft_id)
             if path in by_path:
                 raise ValueError(f"duplicate OCR review draft in one save: {draft.draft_id}")
@@ -392,6 +395,10 @@ class OcrReviewDraftStore:
                     draft.document_id != current.document_id
                     or draft.base_artifact_id != current.base_artifact_id
                     or draft.base_artifact_sha256 != current.base_artifact_sha256
+                    or (
+                        current.source_sha256 is not None
+                        and draft.source_sha256 != current.source_sha256
+                    )
                 ):
                     raise ValueError("OCR review draft source binding is immutable")
                 self._validate_artifact_binding(draft)
@@ -406,7 +413,7 @@ class OcrReviewDraftStore:
                 for temporary in temporary_paths:
                     with suppress(FileNotFoundError):
                         temporary.unlink()
-        return tuple(draft for draft, _expected_revision in drafts)
+        return tuple(bound_drafts)
 
     def load(self, draft_id: str) -> OcrReviewDraft:
         """Load a draft and verify that its immutable base artifact still matches."""
@@ -423,26 +430,52 @@ class OcrReviewDraftStore:
         if not source_sha256 or not self.root.exists():
             return 0
         removed = 0
-        for path in self.root.glob("*.json"):
+        paths = sorted(
+            (*self.root.glob("*.json"), *self.root.glob("*.json.tmp")),
+            key=str,
+        )
+        for path in paths:
             try:
                 draft = self._load_path(path, expected_draft_id="")
             except (OSError, ValueError, json.JSONDecodeError):
                 continue
-            if draft is None:
-                continue
-            try:
-                artifact = self.artifact_store.load(draft.base_artifact_id)
-            except (OSError, ValueError, json.JSONDecodeError):
-                continue
-            if artifact.source_sha256 != source_sha256:
+            if draft is None or not self._matches_source(draft, source_sha256):
                 continue
             with _exclusive_file_lock(
-                path.with_suffix(".lock"),
+                self._path(draft.draft_id).with_suffix(".lock"),
                 timeout_seconds=self.lock_timeout_seconds,
-            ), suppress(FileNotFoundError):
-                path.unlink()
+            ):
+                try:
+                    current = self._load_path(path, expected_draft_id="")
+                except (OSError, ValueError, json.JSONDecodeError):
+                    continue
+                if current is None or not self._matches_source(current, source_sha256):
+                    continue
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
                 removed += 1
         return removed
+
+    def _bind_source_sha256(self, draft: OcrReviewDraft) -> OcrReviewDraft:
+        """Return a draft carrying the source digest from its immutable artifact."""
+
+        artifact = self.artifact_store.load(draft.base_artifact_id)
+        if draft.source_sha256 is not None:
+            if draft.source_sha256 != artifact.source_sha256:
+                raise ValueError("OCR review draft source hash does not match base artifact")
+            return draft
+        return draft.model_copy(update={"source_sha256": artifact.source_sha256})
+
+    def _matches_source(self, draft: OcrReviewDraft, source_sha256: str) -> bool:
+        if draft.source_sha256 is not None:
+            return draft.source_sha256 == source_sha256
+        try:
+            artifact = self.artifact_store.load(draft.base_artifact_id)
+        except (OSError, ValueError, json.JSONDecodeError):
+            return False
+        return artifact.source_sha256 == source_sha256
 
     def _load_path(
         self,
@@ -463,6 +496,11 @@ class OcrReviewDraftStore:
             raise ValueError("OCR review draft document does not match its base artifact")
         if artifact_content_hash(artifact) != draft.base_artifact_sha256:
             raise ValueError("OCR review draft base artifact hash does not match")
+        if (
+            draft.source_sha256 is not None
+            and artifact.source_sha256 != draft.source_sha256
+        ):
+            raise ValueError("OCR review draft source hash does not match base artifact")
 
     def _path(self, draft_id: str) -> Path:
         if not draft_id:
