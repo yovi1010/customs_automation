@@ -28,6 +28,19 @@ class OcrArtifactReference(BaseModel):
     schema_version: str
 
 
+class OcrReviewDraftReference(BaseModel):
+    """Stable owner-row reference to a review draft and its immutable OCR base."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["ocr_review_draft_reference.v1"] = (
+        "ocr_review_draft_reference.v1"
+    )
+    draft_id: str = Field(min_length=1)
+    document_id: str = Field(min_length=1)
+    base_artifact_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class OcrReviewDraft(BaseModel):
     """Durable reviewer edits bound to one immutable OCR artifact revision."""
 
@@ -365,6 +378,33 @@ class OcrReviewDraftStore:
         self._validate_artifact_binding(draft)
         return draft
 
+    def delete_by_source_sha256(self, source_sha256: str) -> int:
+        """Delete drafts whose immutable base artifact came from one source."""
+
+        if not source_sha256 or not self.root.exists():
+            return 0
+        removed = 0
+        for path in self.root.glob("*.json"):
+            try:
+                draft = self._load_path(path, expected_draft_id="")
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            if draft is None:
+                continue
+            try:
+                artifact = self.artifact_store.load(draft.base_artifact_id)
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            if artifact.source_sha256 != source_sha256:
+                continue
+            with _exclusive_file_lock(
+                path.with_suffix(".lock"),
+                timeout_seconds=self.lock_timeout_seconds,
+            ), suppress(FileNotFoundError):
+                path.unlink()
+                removed += 1
+        return removed
+
     def _load_path(
         self,
         path: Path,
@@ -374,7 +414,7 @@ class OcrReviewDraftStore:
         if not path.exists():
             return None
         draft = OcrReviewDraft.model_validate_json(path.read_text(encoding="utf-8"))
-        if draft.draft_id != expected_draft_id:
+        if expected_draft_id and draft.draft_id != expected_draft_id:
             raise ValueError("persisted OCR review draft identity mismatch")
         return draft
 

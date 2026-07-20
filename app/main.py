@@ -232,6 +232,9 @@ from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_artifacts import (
     OcrArtifactReference,
     OcrArtifactStore,
+    OcrReviewDraft,
+    OcrReviewDraftReference,
+    OcrReviewDraftStore,
     canonicalize_layout_artifact,
 )
 from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
@@ -277,6 +280,7 @@ from customs_assistant.core.models import (
     SharedShipmentDocumentContext,
     ValuationCascadeReview,
 )
+from customs_assistant.core.observations import ExactCustomsNumber
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.core.startup_diagnostics import (
     ProductionReadinessReport,
@@ -1583,6 +1587,10 @@ _ocr_page_text_cache: dict[int, list[str]] = {}
 _ocr_page_result_cache: dict[int, list[OcrPageResult]] = {}
 _ocr_layout_artifact_cache: dict[int, OcrLayoutArtifact] = {}
 _ocr_layout_artifact_store = OcrArtifactStore(safe_artifact_dir("ocr_layout"))
+_ocr_review_draft_store = OcrReviewDraftStore(
+    safe_artifact_dir("ocr_review_drafts"),
+    artifact_store=_ocr_layout_artifact_store,
+)
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _document_bundle_cache: dict[int, DocumentBundle] = {}
 _session_file_map: dict[int, str] = {}
@@ -1757,6 +1765,7 @@ def _purge_retention_artifacts(request: RetentionArtifactPurgeRequest) -> None:
             raise failure[0]
     for checksum in source_hashes:
         if not batch_files.is_checksum_referenced(checksum):
+            _ocr_review_draft_store.delete_by_source_sha256(checksum)
             _ocr_layout_artifact_store.delete_by_source_sha256(checksum)
 
 
@@ -1936,14 +1945,77 @@ def _field_summary_lines_from_mapping(fields: dict[str, object]) -> list[str]:
     return summary_parts
 
 
+def _ocr_review_draft_reference_from_row(
+    row: object,
+) -> OcrReviewDraftReference | None:
+    """Return the persisted review-draft reference for one owner-scoped row."""
+
+    raw = str(_batch_row_value(row, "ocr_review_draft_ref_json", "") or "")
+    if not raw:
+        return None
+    try:
+        return OcrReviewDraftReference.model_validate_json(raw)
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid OCR review draft reference for batch file %s",
+            _batch_row_value(row, "id", "unknown"),
+        )
+        return None
+
+
+def _bound_review_state_from_row(row: object) -> dict[str, object] | None:
+    """Load authoritative review fields only when both durable references agree."""
+
+    raw_reference = str(
+        _batch_row_value(row, "ocr_review_draft_ref_json", "") or ""
+    )
+    if not raw_reference:
+        return None
+    draft_reference = _ocr_review_draft_reference_from_row(row)
+    artifact_reference = _ocr_artifact_reference_from_row(row)
+    if draft_reference is None or artifact_reference is None:
+        return {}
+    if draft_reference.base_artifact_id != artifact_reference.artifact_id:
+        logger.warning(
+            "OCR review draft binding mismatch for batch file %s",
+            _batch_row_value(row, "id", "unknown"),
+        )
+        return {}
+    try:
+        draft = _ocr_review_draft_store.load(draft_reference.draft_id)
+    except (OSError, ValueError, json.JSONDecodeError):
+        logger.warning(
+            "Bound OCR review draft could not be loaded for batch file %s",
+            _batch_row_value(row, "id", "unknown"),
+        )
+        return {}
+    if (
+        draft.document_id != draft_reference.document_id
+        or draft.base_artifact_id != draft_reference.base_artifact_id
+    ):
+        logger.warning(
+            "Bound OCR review draft identity mismatch for batch file %s",
+            _batch_row_value(row, "id", "unknown"),
+        )
+        return {}
+    return dict(draft.scalar_corrections)
+
+
 def _stored_review_state(files: list[object]) -> dict[int, dict[str, object]]:
     """Return durable document-review corrections for uploaded files."""
 
     state: dict[int, dict[str, object]] = {}
     for row in files:
         file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        bound_state = _bound_review_state_from_row(row)
+        if bound_state is not None:
+            if bound_state:
+                state[file_id] = bound_state
+            continue
         raw_state = _batch_row_value(row, "review_state_json", "")
-        if file_id is None or not raw_state:
+        if not raw_state:
             continue
         try:
             parsed = json.loads(str(raw_state))
@@ -1957,6 +2029,157 @@ def _stored_review_state(files: list[object]) -> dict[int, dict[str, object]]:
             if isinstance(key, str) and isinstance(value, (str, int, float, bool))
         }
     return state
+
+
+_REVIEW_DRAFT_CURRENCY_RE = re.compile(r"\b([A-Z]{3})\b")
+_REVIEW_DRAFT_NUMBER_RE = re.compile(r"-?\d[\d\s.,]*")
+
+
+def _review_draft_exact_number(
+    value: object,
+    *,
+    currency: str | None = None,
+) -> ExactCustomsNumber | None:
+    """Parse a reviewer-entered number without guessing when its shape is unclear."""
+
+    match = _REVIEW_DRAFT_NUMBER_RE.search(str(value or ""))
+    if match is None:
+        return None
+    token = re.sub(r"\s+", "", match.group(0)).strip(".,")
+    if "," in token and "." in token:
+        token = (
+            token.replace(".", "").replace(",", ".")
+            if token.rfind(",") > token.rfind(".")
+            else token.replace(",", "")
+        )
+    elif "," in token:
+        fraction = token.rsplit(",", 1)[-1]
+        token = token.replace(",", ".") if len(fraction) == 2 else token.replace(",", "")
+    try:
+        return ExactCustomsNumber.parse(token, locale=None, currency=currency)
+    except ValueError:
+        return None
+
+
+def _review_draft_rows(
+    fields: dict[str, object],
+) -> tuple[tuple[ReviewedGoodsRow, ...], tuple[str, ...]]:
+    """Project editable invoice rows into typed review rows and exclusions."""
+
+    reviewed: list[ReviewedGoodsRow] = []
+    excluded: list[str] = []
+    description_keys = [
+        (int(match.group(1)), key)
+        for key in fields
+        if (match := _REVIEWED_GOODS_DESCRIPTION_RE.fullmatch(key)) is not None
+    ]
+    for _index, key in sorted(description_keys):
+        line_id = key
+        description = str(fields.get(key) or "").strip()
+        decision = str(fields.get(f"{key}_decision") or "use").strip().casefold()
+        if decision in {"exclude", "ignore", "reject", "remove"}:
+            excluded.append(line_id)
+            continue
+        if not description:
+            continue
+        value_text = str(fields.get(f"{key}_value") or "")
+        currency_match = _REVIEW_DRAFT_CURRENCY_RE.search(value_text.upper())
+        currency = currency_match.group(1) if currency_match is not None else None
+        if currency is None:
+            fallback_currency = str(fields.get("field_currency") or "").strip().upper()
+            currency = fallback_currency if re.fullmatch(r"[A-Z]{3}", fallback_currency) else None
+        reviewed.append(
+            ReviewedGoodsRow(
+                line_id=line_id,
+                description=description,
+                quantity=_review_draft_exact_number(fields.get(f"{key}_quantity")),
+                unit=str(fields.get(f"{key}_unit") or "").strip() or None,
+                unit_price=_review_draft_exact_number(
+                    fields.get(f"{key}_unit_price"),
+                    currency=currency,
+                ),
+                line_value=_review_draft_exact_number(value_text, currency=currency),
+                currency=currency,
+                origin_country=(
+                    str(fields.get(f"{key}_origin_country") or "").strip() or None
+                ),
+            )
+        )
+    return tuple(reviewed), tuple(excluded)
+
+
+def _persist_bound_review_draft(
+    *,
+    session_id: str,
+    row: object,
+    fields: dict[str, object],
+) -> OcrReviewDraftReference | None:
+    """Persist one canonical draft when exact immutable OCR evidence is linked."""
+
+    file_id = _batch_row_id(row)
+    artifact_reference = _ocr_artifact_reference_from_row(row)
+    if file_id is None or artifact_reference is None:
+        return None
+    try:
+        artifact = _ocr_layout_artifact_store.load(artifact_reference.artifact_id)
+    except (OSError, ValueError, json.JSONDecodeError):
+        logger.warning(
+            "Linked OCR artifact unavailable while saving review for batch file %s",
+            file_id,
+        )
+        return None
+    if (
+        artifact.source_sha256 != artifact_reference.source_sha256
+        or artifact.schema_version != artifact_reference.schema_version
+    ):
+        logger.warning("Linked OCR artifact mismatch for batch file %s", file_id)
+        return None
+
+    current_reference = _ocr_review_draft_reference_from_row(row)
+    current: OcrReviewDraft | None = None
+    if (
+        current_reference is not None
+        and current_reference.base_artifact_id == artifact.artifact_id
+    ):
+        try:
+            current = _ocr_review_draft_store.load(current_reference.draft_id)
+        except (OSError, ValueError, json.JSONDecodeError):
+            current = None
+    draft_id = (
+        current.draft_id
+        if current is not None
+        else f"batch-file:{session_id}:{file_id}:{artifact.artifact_id}"
+    )
+    reviewed_rows, excluded_line_ids = _review_draft_rows(fields)
+    scalar_corrections = {
+        str(key): str(value)
+        for key, value in sorted(fields.items())
+        if isinstance(key, str) and isinstance(value, (str, int, float, bool))
+    }
+    confirmed_field_keys = tuple(
+        key
+        for key, value in scalar_corrections.items()
+        if key in {"field_document_review_confirmed", "field_goods_candidates_reviewed"}
+        and _review_confirmation_truthy(value)
+    )
+    expected_revision = current.revision if current is not None else None
+    draft = OcrReviewDraft(
+        draft_id=draft_id,
+        document_id=artifact.document_id,
+        base_artifact_id=artifact.artifact_id,
+        base_artifact_sha256=artifact.artifact_id,
+        revision=0 if current is None else current.revision + 1,
+        scalar_corrections=scalar_corrections,
+        reviewed_rows=reviewed_rows,
+        excluded_line_ids=excluded_line_ids,
+        confirmed_field_keys=confirmed_field_keys,
+    )
+    _ocr_review_draft_store.save(draft, expected_revision=expected_revision)
+    return OcrReviewDraftReference(
+        draft_id=draft.draft_id,
+        document_id=draft.document_id,
+        base_artifact_id=draft.base_artifact_id,
+    )
 
 
 def _persist_review_state(
@@ -1974,8 +2197,22 @@ def _persist_review_state(
         if (file_id := _batch_row_id(row)) is not None
         and str(_batch_row_value(row, "session_id", "") or "") == session_id
     }
+    rows_by_id = {
+        file_id: row
+        for row in files
+        if (file_id := _batch_row_id(row)) is not None
+    }
     for file_id, fields in state.items():
-        if file_id not in session_file_ids or stored.get(file_id) == fields:
+        row = rows_by_id.get(file_id)
+        has_bound_draft = bool(
+            row is not None
+            and _batch_row_value(row, "ocr_review_draft_ref_json", "")
+        )
+        if (
+            file_id not in session_file_ids
+            or row is None
+            or (stored.get(file_id) == fields and has_bound_draft)
+        ):
             continue
         values = {
             "review_state_json": json.dumps(
@@ -1984,11 +2221,20 @@ def _persist_review_state(
                 separators=(",", ":"),
             )
         }
+        draft_reference = _persist_bound_review_draft(
+            session_id=session_id,
+            row=row,
+            fields=fields,
+        )
+        if draft_reference is not None:
+            values["ocr_review_draft_ref_json"] = draft_reference.model_dump_json()
         scoped_update = getattr(batch_files, "update_for_owner", None)
         if callable(scoped_update):
-            scoped_update(session_id, file_id, values)
+            updated = scoped_update(session_id, file_id, values)
         else:
-            batch_files.update(values, file_id)
+            updated = batch_files.update(values, file_id)
+        if updated is False:
+            raise RuntimeError("OCR review state could not be linked to batch file")
         _document_bundle_cache.pop(file_id, None)
         _document_enrichment_complete_ids.discard(file_id)
         _ocr_verified_file_ids.discard(file_id)
@@ -6216,6 +6462,7 @@ async def post(files: list[UploadFile], session):
                     storage_uri=intake_record.storage_uri or "",
                     immutable_lineage_json=intake_record.lineage_json(),
                     ocr_artifact_ref_json="",
+                    ocr_review_draft_ref_json="",
                     review_state_json="",
                 )
                 existing.append({"filename": validated.filename, "content": validated.content})
