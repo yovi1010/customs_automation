@@ -111,8 +111,8 @@ async def test_modern_bundle_processor_stops_at_review_before_decision_pipeline(
 
 
 @pytest.mark.asyncio
-async def test_pipeline_requires_approval_for_current_invoice_contract() -> None:
-    """Defense in depth must reject v2 packet state before all domain providers."""
+async def test_pipeline_requires_approval_for_current_schema_contract() -> None:
+    """Defense in depth must reject current schema state before all domain providers."""
 
     bundle = hostalen_document_bundle()
     snapshot = ReviewedPacketSnapshot.build(
@@ -125,7 +125,7 @@ async def test_pipeline_requires_approval_for_current_invoice_contract() -> None
         reviewed_values={},
         schema_versions={
             "document_bundle": "document_bundle.v1",
-            "invoice_line_extraction_result": "invoice_line_extraction_result.v2",
+            "schema_extraction_result": "schema_extraction_result.v2",
         },
         actor_id="packet-pipeline",
         created_at=datetime(2026, 7, 20, tzinfo=UTC),

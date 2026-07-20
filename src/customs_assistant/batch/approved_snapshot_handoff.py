@@ -351,8 +351,4 @@ def requires_approved_extraction_handoff(
     if ledger.active_approval is not None:
         return True
     versions = ledger.current_snapshot.schema_versions
-    return (
-        "schema_extraction_result" in versions
-        or versions.get("invoice_line_extraction_result")
-        == "invoice_line_extraction_result.v2"
-    )
+    return "schema_extraction_result" in versions
