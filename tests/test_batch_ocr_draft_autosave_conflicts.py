@@ -252,3 +252,56 @@ def test_autosave_cannot_mutate_another_owner_file(tmp_path: Path, monkeypatch) 
     assert persisted is not None
     assert persisted["ocr_review_draft_ref_json"] == ""
     assert persisted["review_state_json"] == ""
+
+
+def test_stale_final_confirmation_cannot_overwrite_newer_draft(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Bind workflow submission to the same draft revision shown to the user."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as batch_app
+
+    with TestClient(batch_app.app) as client:
+        owner_id = _client_session_id(client)
+        row, repository, draft_store = _configure_bound_file(
+            tmp_path,
+            monkeypatch,
+            owner_id=owner_id,
+        )
+        file_id = int(row["id"])
+        initial = client.post(
+            "/batch/ocr/draft",
+            data=_autosave_payload(file_id, expected_revision=None, seller="Initial seller"),
+        )
+        newer = client.post(
+            "/batch/ocr/draft",
+            data=_autosave_payload(file_id, expected_revision=0, seller="Newer seller"),
+        )
+        stale_payload = _autosave_payload(
+            file_id,
+            expected_revision=0,
+            seller="Stale final submit",
+        )
+        stale_payload["field_document_review_confirmed"] = "true"
+        stale_payload["field_goods_candidates_reviewed"] = "true"
+        rejected = client.post("/batch/process/confirmed", data=stale_payload)
+
+    assert initial.json()["revision"] == 0
+    assert newer.json()["revision"] == 1
+    assert rejected.status_code == 409
+    assert rejected.json() == {
+        "status": "conflict",
+        "code": "ocr_review_draft_revision_conflict",
+        "current_revision": 1,
+    }
+    persisted = repository.get_for_owner(owner_id, file_id)
+    assert persisted is not None
+    reference = OcrReviewDraftReference.model_validate_json(
+        persisted["ocr_review_draft_ref_json"]
+    )
+    draft = draft_store.load(reference.draft_id)
+    assert draft.revision == 1
+    assert draft.scalar_corrections["field_seller"] == "Newer seller"
+    batch_app._ocr_cache.pop(file_id, None)

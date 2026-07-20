@@ -942,6 +942,12 @@ def append_packet_review_command(
         reviewed_conflict_field_keys=previous.reviewed_conflict_field_keys,
         reviewed_document_roles=previous.reviewed_document_roles,
         reviewed_missing_information=tuple(sorted(reviewed_missing_information)),
+        reviewed_ocr_draft=(
+            previous.reviewed_ocr_draft
+            if {row.line_id for row in reviewed_rows}
+            == {row.line_id for row in previous.reviewed_rows}
+            else None
+        ),
         issues=issues,
         schema_versions=previous.schema_versions,
         actor_id=actor_id,
@@ -1397,6 +1403,7 @@ def _unchanged_review_successor(
         reviewed_conflict_field_keys=previous.reviewed_conflict_field_keys,
         reviewed_document_roles=previous.reviewed_document_roles,
         reviewed_missing_information=previous.reviewed_missing_information,
+        reviewed_ocr_draft=previous.reviewed_ocr_draft,
         issues=previous.issues,
         schema_versions=dict(previous.schema_versions),
         actor_id=actor_id,
