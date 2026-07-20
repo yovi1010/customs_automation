@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from customs_assistant.core.config import get_settings
 from customs_assistant.core.log_safety import (
     CONTENT_SAFE_LOG_RECORD_MARKER,
     raw_log_content_allowed,
@@ -60,22 +62,45 @@ class SensitiveDataFormatter(logging.Formatter):
         return super().format(_content_safe_default_record(record))
 
 
-def setup_logging(log_level: int = logging.DEBUG, log_dir: str | None = None) -> Path:
+def setup_logging(
+    log_level: int | str = logging.DEBUG,
+    log_dir: str | None = None,
+    *,
+    max_bytes: int | None = None,
+    backup_count: int | None = None,
+) -> Path:
     """Set up logging configuration for the entire application.
 
     Args:
-        log_level: Logging level (default: DEBUG for maximum detail)
-        log_dir: Custom log directory. Defaults to a temp artifact directory.
+        log_level: Logging level or standard level name.
+        log_dir: Custom log directory. Defaults to ``CUSTOMS_LOG_DIR`` and
+            then a safe temporary artifact directory.
+        max_bytes: Maximum active log-file size before rotation.
+        backup_count: Number of rotated files to retain.
 
     Returns:
         Path to the active log file.
     """
     global LOGS_DIR, LOG_FILE
 
-    LOGS_DIR = Path(log_dir) if log_dir else safe_artifact_dir("logs")
+    settings = get_settings()
+    configured_log_dir = log_dir if log_dir is not None else settings.log_dir
+    LOGS_DIR = (
+        Path(configured_log_dir).expanduser().resolve()
+        if configured_log_dir
+        else safe_artifact_dir("logs").resolve()
+    )
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
+    rotation_max_bytes = max_bytes if max_bytes is not None else settings.log_max_bytes
+    rotation_backup_count = (
+        backup_count if backup_count is not None else settings.log_backup_count
+    )
+    if rotation_max_bytes < 1024:
+        raise ValueError("max_bytes must be at least 1024")
+    if rotation_backup_count < 1:
+        raise ValueError("backup_count must be at least 1")
 
     # Create formatter
     formatter = SensitiveDataFormatter(
@@ -84,7 +109,13 @@ def setup_logging(log_level: int = logging.DEBUG, log_dir: str | None = None) ->
     )
 
     # File handler - logs everything
-    file_handler = logging.FileHandler(LOG_FILE, mode='a', encoding='utf-8')
+    file_handler = RotatingFileHandler(
+        LOG_FILE,
+        mode="a",
+        maxBytes=rotation_max_bytes,
+        backupCount=rotation_backup_count,
+        encoding="utf-8",
+    )
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(formatter)
 
@@ -95,16 +126,31 @@ def setup_logging(log_level: int = logging.DEBUG, log_dir: str | None = None) ->
 
     # Root logger configuration
     root_logger = logging.getLogger()
-    root_logger.setLevel(log_level)
+    root_logger.setLevel(_coerce_log_level(log_level))
 
     # Clear existing handlers to avoid duplicates
     root_logger.handlers.clear()
     root_logger.addHandler(file_handler)
     root_logger.addHandler(console_handler)
 
-    logging.info(f"Logging initialized. Log file: {LOG_FILE}")
+    logging.getLogger(__name__).info(
+        "logging.initialized",
+        extra={"event": "logging.initialized"},
+    )
 
     return LOG_FILE
+
+
+def _coerce_log_level(value: int | str) -> int:
+    """Return a standard logging level from an integer or level name."""
+
+    if isinstance(value, int):
+        return value
+    normalized = value.strip().upper()
+    candidate = logging.getLevelName(normalized)
+    if isinstance(candidate, int):
+        return candidate
+    raise ValueError(f"unsupported log level: {value!r}")
 
 
 def log_separator(logger: logging.Logger, title: str = "") -> None:

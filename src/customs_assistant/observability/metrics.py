@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
@@ -154,3 +155,88 @@ class DurationTimer:
 
 
 metrics_registry = MetricsRegistry()
+
+
+def record_batch_extraction_boundary_counts(
+    *,
+    provider_rows: int,
+    observations: int,
+    candidates: int,
+    draft_rows: int,
+    approved_rows: int,
+    normalized_lines: int,
+    registry: MetricsRegistry = metrics_registry,
+) -> dict[str, int]:
+    """Record PII-safe counts across the document extraction handoff.
+
+    Args:
+        provider_rows: Material source rows reported by OCR.
+        observations: Source observations created from those rows.
+        candidates: Machine extraction candidates retained for review.
+        draft_rows: Typed rows exposed in the current review draft.
+        approved_rows: Rows in the active approved snapshot.
+        normalized_lines: Declaration lines produced from that snapshot.
+        registry: Metrics destination, injectable for tests.
+
+    Returns:
+        The exact count payload recorded, including dropped-row counters.
+
+    Raises:
+        ValueError: If any boundary count is negative.
+    """
+
+    from customs_assistant.core.log_safety import log_safe_event
+
+    counts = {
+        "provider_rows": provider_rows,
+        "observations": observations,
+        "candidates": candidates,
+        "draft_rows": draft_rows,
+        "approved_rows": approved_rows,
+        "normalized_lines": normalized_lines,
+    }
+    if any(value < 0 for value in counts.values()):
+        raise ValueError("extraction boundary counts must be non-negative")
+    counts["provider_to_observation_dropped_rows"] = max(
+        provider_rows - observations,
+        0,
+    )
+    counts["approved_to_normalized_dropped_rows"] = max(
+        approved_rows - normalized_lines,
+        0,
+    )
+    for name, value in counts.items():
+        registry.increment(f"batch.extraction.{name}", value)
+    log_safe_event(
+        logging.getLogger("customs_assistant.observability"),
+        logging.INFO,
+        "batch.extraction_boundary_counts",
+        metrics=counts,
+    )
+    return counts
+
+
+def record_batch_safety_event(
+    event_name: str,
+    *,
+    registry: MetricsRegistry = metrics_registry,
+) -> int:
+    """Record one allowlisted review/decision safety event."""
+
+    from customs_assistant.core.log_safety import log_safe_event
+
+    allowed_events = {
+        "draft_conflict",
+        "stale_decision_commit",
+        "decision_without_approval",
+    }
+    if event_name not in allowed_events:
+        raise ValueError(f"unsupported batch safety event: {event_name!r}")
+    value = registry.increment(f"batch.safety.{event_name}")
+    log_safe_event(
+        logging.getLogger("customs_assistant.observability"),
+        logging.WARNING,
+        f"batch.{event_name}",
+        metrics={"count": 1},
+    )
+    return value
