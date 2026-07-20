@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -230,6 +232,131 @@ async def test_approved_resume_persists_once_and_survives_processor_restart(tmp_
 
 
 @pytest.mark.asyncio
+async def test_scheduled_approval_survives_restart_before_worker_launch(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("scheduled-restart-job")
+    repository[job.job_id] = job
+    first = _processor(repository, result)
+    first._launch_approved_job_resume = lambda _request: False
+
+    scheduled = first.schedule_approved_job_resume(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert scheduled.status is ApprovedStageResumeStatus.IN_PROGRESS
+    assert len(first.stage_orchestrator.recoverable()) == 1
+
+    restarted = _processor(repository, result)
+    assert restarted.recover_pending_jobs() == 1
+    for _attempt in range(100):
+        persisted = repository.get_scoped(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+        if persisted is not None and persisted.status is JobStatus.COMPLETE:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        raise AssertionError("recovered approved decision stage did not complete")
+
+    restarted.decision_pipeline.run.assert_awaited_once()
+
+
+def test_duplicate_approval_schedules_share_one_local_worker(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("duplicate-schedule-job")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    started = threading.Event()
+    release = threading.Event()
+
+    async def blocked_run(**_: object) -> BatchDecisionPipelineResult:
+        started.set()
+        await asyncio.to_thread(release.wait)
+        return result
+
+    processor.decision_pipeline.run = AsyncMock(side_effect=blocked_run)
+    first = processor.schedule_approved_job_resume(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert started.wait(timeout=5)
+    running = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert running is not None
+    assert running.status is JobStatus.PROCESSING
+    duplicate = processor.schedule_approved_job_resume(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    release.set()
+    for _attempt in range(100):
+        persisted = repository.get_scoped(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+        if persisted is not None and persisted.status is JobStatus.COMPLETE:
+            break
+        time.sleep(0.01)
+    else:
+        raise AssertionError("scheduled approved decision stage did not complete")
+
+    assert first.status is ApprovedStageResumeStatus.IN_PROGRESS
+    assert duplicate.status is ApprovedStageResumeStatus.IN_PROGRESS
+    assert processor.decision_pipeline.run.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_is_reviewable_and_retryable_without_payload_leak(
+    tmp_path,
+) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("retryable-approved-job")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    processor.decision_pipeline.run = AsyncMock(
+        side_effect=RuntimeError("provider payload must stay private")
+    )
+
+    with pytest.raises(RuntimeError, match="provider payload"):
+        await processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+
+    failed = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert failed is not None
+    assert failed.status is JobStatus.AWAITING_REVIEW
+    assert failed.error == "Approved decision processing failed. Review the packet and retry."
+    assert "provider payload" not in failed.error
+    assert len(processor.stage_orchestrator.recoverable()) == 1
+
+    processor.decision_pipeline.run = AsyncMock(return_value=result)
+    retried = await processor.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert retried.status is ApprovedStageResumeStatus.COMPLETED
+    processor.decision_pipeline.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_concurrent_duplicate_resume_calls_decision_pipeline_once(tmp_path) -> None:
     repository = BatchJobRepository(tmp_path / "batch.sqlite")
     job, result = _approved_job("concurrent-approved-job")
@@ -338,6 +465,7 @@ async def test_resume_fails_closed_for_missing_stale_or_wrong_owner_approval(tmp
         reason="Correction required after approval.",
         reopened_at=datetime(2026, 7, 20, tzinfo=UTC),
     )
+    job.status = JobStatus.PROCESSING
     repository[job.job_id] = job
     processor = _processor(repository, result)
 
@@ -356,6 +484,13 @@ async def test_resume_fails_closed_for_missing_stale_or_wrong_owner_approval(tmp
 
     assert stale.value.issue_id == "approved_resume.stale_approval"
     processor.decision_pipeline.run.assert_not_awaited()
+    reopened = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert reopened is not None
+    assert reopened.status is JobStatus.AWAITING_REVIEW
 
     missing, missing_result = _approved_job("missing-approved-job")
     assert missing.packet_snapshot_ledger is not None

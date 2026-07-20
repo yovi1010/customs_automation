@@ -979,7 +979,8 @@ class DurableStageOrchestrator:
             ledger = persisted.packet_snapshot_ledger
             active = ledger.active_approval if ledger is not None else None
             if (
-                persisted.status is not JobStatus.AWAITING_REVIEW
+                persisted.status
+                not in {JobStatus.AWAITING_REVIEW, JobStatus.PROCESSING}
                 or active is None
                 or active.approval_id != approval_id
                 or active.snapshot_id != snapshot_id
