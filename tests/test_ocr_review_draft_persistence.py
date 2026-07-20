@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
@@ -14,6 +17,7 @@ from customs_assistant.batch.ocr_artifacts import (
     OcrReviewDraft,
     OcrReviewDraftRevisionConflict,
     OcrReviewDraftStore,
+    _exclusive_file_lock,
     canonicalize_layout_artifact,
 )
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
@@ -229,6 +233,111 @@ def test_concurrent_multi_draft_saves_use_one_lock_order_without_deadlock(
     assert results == {"saved", "conflict"}
     assert draft_store.load(first.draft_id).revision == 1
     assert draft_store.load(second.draft_id).revision == 1
+
+
+def test_crash_left_stale_review_draft_lock_is_reclaimed(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    artifact_store = OcrArtifactStore(tmp_path / "ocr-artifacts")
+    draft_store = OcrReviewDraftStore(
+        tmp_path / "review-drafts",
+        artifact_store=artifact_store,
+        lock_timeout_seconds=0.05,
+    )
+    artifact = _artifact(artifact_store)
+    draft = _draft(artifact)
+    draft_store.root.mkdir(parents=True)
+    lock_path = draft_store._path(draft.draft_id).with_suffix(".lock")
+    lock_path.write_text("", encoding="utf-8")
+    stale_time = time.time() - 3600
+    os.utime(lock_path, (stale_time, stale_time))
+
+    assert draft_store.save(draft, expected_revision=None) == draft
+    assert not lock_path.exists()
+    assert lock_path.name in caplog.text
+    assert "SYN-2026-0042" not in caplog.text
+
+
+def test_live_review_draft_lock_is_not_stolen_after_stale_threshold(
+    tmp_path: Path,
+) -> None:
+    lock_path = tmp_path / "live.lock"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_lock() -> None:
+        with _exclusive_file_lock(
+            lock_path,
+            timeout_seconds=0.2,
+            stale_seconds=0.01,
+        ):
+            entered.set()
+            release.wait(timeout=2)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        holder = executor.submit(hold_lock)
+        assert entered.wait(timeout=1)
+        time.sleep(0.02)
+        with pytest.raises(TimeoutError), _exclusive_file_lock(
+            lock_path,
+            timeout_seconds=0.03,
+            stale_seconds=0.01,
+        ):
+            pytest.fail("a live writer's lock must not be stolen")
+        release.set()
+        holder.result(timeout=2)
+
+    assert not lock_path.exists()
+
+
+def test_two_contenders_recover_one_stale_lock_with_one_successful_write(
+    tmp_path: Path,
+) -> None:
+    artifact_store = OcrArtifactStore(tmp_path / "ocr-artifacts")
+    draft_store = OcrReviewDraftStore(
+        tmp_path / "review-drafts",
+        artifact_store=artifact_store,
+        lock_timeout_seconds=1,
+        lock_stale_seconds=0.01,
+    )
+    artifact = _artifact(artifact_store)
+    draft = _draft(artifact)
+    draft_store.root.mkdir(parents=True)
+    lock_path = draft_store._path(draft.draft_id).with_suffix(".lock")
+    lock_path.write_text("", encoding="utf-8")
+    stale_time = time.time() - 60
+    os.utime(lock_path, (stale_time, stale_time))
+
+    def save() -> str:
+        try:
+            draft_store.save(draft, expected_revision=None)
+        except OcrReviewDraftRevisionConflict:
+            return "conflict"
+        return "saved"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(save)
+        second = executor.submit(save)
+        results = {first.result(timeout=2), second.result(timeout=2)}
+
+    assert results == {"saved", "conflict"}
+    assert draft_store.load(draft.draft_id) == draft
+    assert not lock_path.exists()
+
+
+def test_fresh_orphan_lock_times_out_before_stale_threshold(tmp_path: Path) -> None:
+    lock_path = tmp_path / "fresh.lock"
+    lock_path.write_text("", encoding="utf-8")
+
+    with pytest.raises(TimeoutError), _exclusive_file_lock(
+        lock_path,
+        timeout_seconds=0.02,
+        stale_seconds=60,
+    ):
+        pytest.fail("a fresh unknown lock must not be reclaimed")
+
+    assert lock_path.exists()
 
 
 def test_review_draft_never_mutates_or_rewrites_source_ocr_artifact(tmp_path: Path) -> None:

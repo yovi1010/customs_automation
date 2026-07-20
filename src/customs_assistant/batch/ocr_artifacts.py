@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import socket
+import sys
 import time
+import uuid
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +22,8 @@ from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageLayout
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
+
+logger = logging.getLogger(__name__)
 
 
 class OcrArtifactReference(BaseModel):
@@ -330,12 +336,14 @@ class OcrReviewDraftStore:
         *,
         artifact_store: OcrArtifactStore,
         lock_timeout_seconds: float = 5.0,
+        lock_stale_seconds: float = 300.0,
     ) -> None:
         """Initialize a draft store bound to its immutable OCR artifact store."""
 
         self.root = Path(root)
         self.artifact_store = artifact_store
         self.lock_timeout_seconds = lock_timeout_seconds
+        self.lock_stale_seconds = lock_stale_seconds
 
     def save(
         self,
@@ -378,6 +386,7 @@ class OcrReviewDraftStore:
                     _exclusive_file_lock(
                         path.with_suffix(".lock"),
                         timeout_seconds=self.lock_timeout_seconds,
+                        stale_seconds=self.lock_stale_seconds,
                     )
                 )
             for path, (draft, expected_revision) in ordered:
@@ -444,6 +453,7 @@ class OcrReviewDraftStore:
             with _exclusive_file_lock(
                 self._path(draft.draft_id).with_suffix(".lock"),
                 timeout_seconds=self.lock_timeout_seconds,
+                stale_seconds=self.lock_stale_seconds,
             ):
                 try:
                     current = self._load_path(path, expected_draft_id="")
@@ -510,15 +520,42 @@ class OcrReviewDraftStore:
 
 
 @contextmanager
-def _exclusive_file_lock(path: Path, *, timeout_seconds: float) -> Iterator[None]:
+def _exclusive_file_lock(
+    path: Path,
+    *,
+    timeout_seconds: float,
+    stale_seconds: float = 300.0,
+) -> Iterator[None]:
     """Serialize draft compare-and-swap writes across worker processes."""
 
     deadline = time.monotonic() + timeout_seconds
     descriptor: int | None = None
+    owner_token = uuid.uuid4().hex
+    metadata = json.dumps(
+        {
+            "created_at": time.time(),
+            "host": socket.gethostname(),
+            "owner_token": owner_token,
+            "pid": os.getpid(),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
     while descriptor is None:
         try:
             descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(descriptor, metadata)
+                os.fsync(descriptor)
+            except OSError:
+                os.close(descriptor)
+                descriptor = None
+                with suppress(FileNotFoundError):
+                    path.unlink()
+                raise
         except FileExistsError:
+            if _reclaim_stale_lock(path, stale_seconds=stale_seconds):
+                continue
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"timed out waiting for OCR review draft lock: {path.name}") from None
             time.sleep(0.01)
@@ -526,5 +563,95 @@ def _exclusive_file_lock(path: Path, *, timeout_seconds: float) -> Iterator[None
         yield
     finally:
         os.close(descriptor)
+        _unlink_owned_lock(path, owner_token)
+
+
+def _reclaim_stale_lock(path: Path, *, stale_seconds: float) -> bool:
+    """Atomically quarantine and remove a stale lock whose owner is not live."""
+
+    try:
+        observed = path.read_bytes()
+        age_seconds = max(0.0, time.time() - path.stat().st_mtime)
+    except (FileNotFoundError, PermissionError):
+        return False
+    if age_seconds < stale_seconds:
+        return False
+    owner = _lock_metadata(observed)
+    if owner is not None and _lock_owner_may_be_live(owner):
+        return False
+
+    recovery = path.with_name(f"{path.name}.reclaim-{uuid.uuid4().hex}")
+    try:
+        os.replace(path, recovery)
+    except (FileNotFoundError, PermissionError):
+        return False
+    try:
+        if recovery.read_bytes() != observed:
+            if not path.exists():
+                os.replace(recovery, path)
+            return False
+        logger.warning(
+            "Reclaimed stale OCR review draft lock %s after %.3f seconds",
+            path.name,
+            age_seconds,
+        )
+        return True
+    finally:
         with suppress(FileNotFoundError):
-            path.unlink()
+            recovery.unlink()
+
+
+def _lock_metadata(payload: bytes) -> dict[str, object] | None:
+    try:
+        parsed = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _lock_owner_may_be_live(metadata: Mapping[str, object]) -> bool:
+    host = metadata.get("host")
+    pid = metadata.get("pid")
+    if host != socket.gethostname() or not isinstance(pid, int) or pid <= 0:
+        return host is not None
+    if sys.platform == "win32":
+        return _windows_process_is_live(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _windows_process_is_live(pid: int) -> bool:
+    """Check a Windows PID without sending a terminating control signal."""
+
+    import ctypes
+
+    process_query_limited_information = 0x1000
+    handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+        process_query_limited_information,
+        False,
+        pid,
+    )
+    if not handle:
+        return False
+    ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
+    return True
+
+
+def _unlink_owned_lock(path: Path, owner_token: str) -> None:
+    """Remove only the lock marker still carrying this owner's unique token."""
+
+    try:
+        metadata = _lock_metadata(path.read_bytes())
+    except FileNotFoundError:
+        return
+    if metadata is None or metadata.get("owner_token") != owner_token:
+        return
+    with suppress(FileNotFoundError):
+        path.unlink()
