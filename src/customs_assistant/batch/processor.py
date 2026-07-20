@@ -14,7 +14,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from customs_assistant.batch.aggregator import ResultAggregator
-from customs_assistant.batch.approved_snapshot_handoff import ApprovedSnapshotHandoffBlockedError
+from customs_assistant.batch.approved_snapshot_handoff import (
+    ApprovedSnapshotHandoffBlockedError,
+    build_approved_extraction_snapshot_handoff,
+    requires_approved_extraction_handoff,
+)
 from customs_assistant.batch.classification import BatchClassifier
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
 from customs_assistant.batch.decision_trace import build_packet_decision_trace
@@ -23,7 +27,10 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationDocumentCodeExpansionProvider,
     TaricDocumentCodeExpansionProvider,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.declaration_lines import (
+    DeclarationLineNormalizationResult,
+    NormalizedDeclarationLine,
+)
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginRuleProvider,
 )
@@ -1522,6 +1529,28 @@ class BatchProcessor:
                     _ensure_packet_review_state(job)
                     _refresh_job_domain_readiness(job)
                     self._checkpoint_progress(job)
+
+                    ledger = job.packet_snapshot_ledger
+                    if (
+                        requires_approved_extraction_handoff(ledger)
+                        and ledger is not None
+                        and ledger.active_approval is None
+                    ):
+                        job.approved_extraction_handoff = (
+                            build_approved_extraction_snapshot_handoff(
+                                ledger=ledger,
+                                normalization=DeclarationLineNormalizationResult(),
+                                bundle=invoice.document_bundle,
+                                command_log=job.packet_review_command_log,
+                                change_events=job.line_set_change_events,
+                            )
+                        )
+                        job.status = JobStatus.AWAITING_REVIEW
+                        job.error = None
+                        job.total_items = len(ledger.current_snapshot.reviewed_rows)
+                        job.processed_items = 0
+                        self._checkpoint_progress(job)
+                        return
 
                 try:
                     result = await self.decision_pipeline.run(

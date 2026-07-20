@@ -82,6 +82,7 @@ class ProviderStageIdentity(BaseModel):
 
 class JobStatus(StrEnum):
     PROCESSING = "processing"
+    AWAITING_REVIEW = "awaiting_review"
     COMPLETE = "complete"
     BLOCKED_BEFORE_DECISION = "blocked_before_decision"
     ERROR = "error"
