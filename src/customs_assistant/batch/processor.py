@@ -20,7 +20,10 @@ from customs_assistant.batch.approved_snapshot_handoff import (
     requires_approved_extraction_handoff,
 )
 from customs_assistant.batch.classification import BatchClassifier
-from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+from customs_assistant.batch.decision_pipeline import (
+    BatchDecisionPipeline,
+    BatchDecisionPipelineResult,
+)
 from customs_assistant.batch.decision_trace import build_packet_decision_trace
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationProvider,
@@ -64,6 +67,9 @@ from customs_assistant.batch.document_intelligence.validation import (
 from customs_assistant.batch.domain_readiness import build_batch_job_readiness
 from customs_assistant.batch.line_set_integrity import LineSetIntegrityBlockedError
 from customs_assistant.batch.models import (
+    ApprovedStageResumeRequest,
+    ApprovedStageResumeResult,
+    ApprovedStageResumeStatus,
     BatchJob,
     BatchJobReservation,
     ConfidenceLevel,
@@ -78,10 +84,12 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.batch.ocr import DocumentExtractor
 from customs_assistant.batch.orchestration import (
+    ApprovalChangedError,
     BatchJobRepository,
     DurableStageOrchestrator,
     LeaseLostError,
     StageAttempt,
+    StageState,
 )
 from customs_assistant.batch.rate_limiter import RateLimiter
 from customs_assistant.batch.retention import BatchRetentionService
@@ -133,6 +141,16 @@ _NO_NORMALIZED_LINES_MESSAGE = (
 )
 _STAGE_LEASE_SECONDS = 3600
 _STAGE_HEARTBEAT_INTERVAL_SECONDS = 300.0
+_APPROVED_DECISION_STAGE = "approved_decision_pipeline"
+_APPROVED_DECISION_STAGE_VERSION = "approved_decision_pipeline.v1"
+
+
+class ApprovedStageResumeBlockedError(RuntimeError):
+    """Raised before provider work when approved-stage resume cannot proceed."""
+
+    def __init__(self, issue_id: str, reason: str) -> None:
+        super().__init__(reason)
+        self.issue_id = issue_id
 
 
 async def _wait_for_thread_event(event: threading.Event) -> None:
@@ -1298,6 +1316,340 @@ class BatchProcessor:
                 accessed_at=job.last_accessed,
             )
         return job
+
+    async def resume_approved_job(
+        self,
+        job_id: str,
+        *,
+        owner_id: str,
+        tenant_id: str = "default",
+    ) -> ApprovedStageResumeResult:
+        """Run the durable decision stage for the current approved packet once.
+
+        Args:
+            job_id: Durable batch job identifier.
+            owner_id: Owner authorization scope.
+            tenant_id: Tenant authorization scope.
+
+        Returns:
+            Content-bound outcome for the idempotent resume request.
+
+        Raises:
+            RuntimeError: If durable orchestration is unavailable.
+            PermissionError: If the scoped job does not exist.
+            ApprovedStageResumeBlockedError: If approval is missing or stale.
+        """
+
+        repository = self.job_repository
+        orchestrator = self.stage_orchestrator
+        if repository is None or orchestrator is None:
+            raise RuntimeError("approved-stage resume requires durable batch storage")
+        job = repository.get_scoped(
+            job_id,
+            owner_id=owner_id,
+            tenant_id=tenant_id,
+        )
+        if job is None:
+            raise PermissionError("batch job is not accessible")
+        request = self._approved_stage_resume_request(job)
+        stage = orchestrator.enqueue(
+            job_id,
+            _APPROVED_DECISION_STAGE,
+            request,
+            stage_version=_APPROVED_DECISION_STAGE_VERSION,
+        )
+        if stage.state is StageState.COMPLETED:
+            persisted = repository.get_scoped(
+                job_id,
+                owner_id=owner_id,
+                tenant_id=tenant_id,
+            )
+            if persisted is None:
+                raise PermissionError("batch job is not accessible")
+            return self._approved_stage_resume_result(
+                request,
+                status=ApprovedStageResumeStatus.ALREADY_COMPLETED,
+                job_status=persisted.status,
+            )
+        if job.status is not JobStatus.AWAITING_REVIEW:
+            raise ApprovedStageResumeBlockedError(
+                "approved_resume.invalid_job_status",
+                "Only an awaiting-review packet can enter the approved decision stage.",
+            )
+        attempt = orchestrator.claim(
+            job_id,
+            _APPROVED_DECISION_STAGE,
+            stage.input_key,
+            f"approved-resume-{uuid.uuid4().hex}",
+            lease_seconds=_STAGE_LEASE_SECONDS,
+        )
+        if attempt is None:
+            current = orchestrator.get(
+                job_id,
+                _APPROVED_DECISION_STAGE,
+                stage.input_key,
+            )
+            if current.state is StageState.COMPLETED:
+                persisted = repository.get_scoped(
+                    job_id,
+                    owner_id=owner_id,
+                    tenant_id=tenant_id,
+                )
+                if persisted is None:
+                    raise PermissionError("batch job is not accessible")
+                return self._approved_stage_resume_result(
+                    request,
+                    status=ApprovedStageResumeStatus.ALREADY_COMPLETED,
+                    job_status=persisted.status,
+                )
+            if current.state in {
+                StageState.QUEUED,
+                StageState.RUNNING,
+                StageState.RETRYABLE_FAILURE,
+            }:
+                return self._approved_stage_resume_result(
+                    request,
+                    status=ApprovedStageResumeStatus.IN_PROGRESS,
+                    job_status=job.status,
+                )
+            raise ApprovedStageResumeBlockedError(
+                "approved_resume.stage_not_runnable",
+                "The approved decision stage requires operator review before retry.",
+            )
+
+        try:
+            current = repository.get_scoped(
+                job_id,
+                owner_id=owner_id,
+                tenant_id=tenant_id,
+            )
+            if current is None:
+                raise PermissionError("batch job is not accessible")
+            self._assert_resume_approval_matches(current, request)
+            bundle = current.document_bundle
+            if bundle is None:
+                raise ApprovedStageResumeBlockedError(
+                    "approved_resume.document_bundle_missing",
+                    "The approved packet document bundle is unavailable.",
+                )
+            current.processing_start_time = current.processing_start_time or datetime.now()
+            result = await self.decision_pipeline.run(
+                job=current,
+                document_bundle=bundle,
+                language=current.language,
+                classifier=(
+                    self.declaration_classifier or self.assistant.classifier
+                ),
+                document_code_expansion_provider=self.document_code_expansion_provider,
+                valuation_provider=(
+                    self.declaration_valuation_provider
+                    or self.valuator.valuation_orchestrator
+                ),
+                origin_rule_provider=self.declaration_origin_rule_provider,
+                taric_risk_provider=self.declaration_taric_risk_provider,
+            )
+            self._validate_approved_resume_handoff(result, request)
+            self._apply_approved_resume_result(current, result)
+            orchestrator.commit_approved_decision(
+                attempt,
+                {
+                    "job_id": current.job_id,
+                    "status": current.status.value,
+                    "snapshot_sha256": request.snapshot_sha256,
+                    "approval_id": request.approval_id,
+                },
+                job=current,
+                approval_id=request.approval_id,
+                snapshot_id=request.snapshot_id,
+                snapshot_sha256=request.snapshot_sha256,
+            )
+            return self._approved_stage_resume_result(
+                request,
+                status=ApprovedStageResumeStatus.COMPLETED,
+                job_status=current.status,
+            )
+        except ApprovalChangedError as exc:
+            orchestrator.wait_for_review(attempt)
+            raise ApprovedStageResumeBlockedError(
+                "approved_resume.stale_approval",
+                "The approved packet revision changed before decisions were committed.",
+            ) from exc
+        except ApprovedSnapshotHandoffBlockedError as exc:
+            orchestrator.wait_for_review(attempt)
+            issue_id = (
+                exc.handoff.issues[0].issue_id
+                if exc.handoff.issues
+                else "approved_resume.handoff_not_ready"
+            )
+            raise ApprovedStageResumeBlockedError(
+                issue_id,
+                "The approved snapshot handoff requires review before decisions resume.",
+            ) from exc
+        except LineSetIntegrityBlockedError as exc:
+            orchestrator.wait_for_review(attempt)
+            issue_id = (
+                exc.report.blocking_issue_ids[0]
+                if exc.report.blocking_issue_ids
+                else "approved_resume.line_set_blocked"
+            )
+            raise ApprovedStageResumeBlockedError(
+                issue_id,
+                "Line-set integrity requires review before decisions resume.",
+            ) from exc
+        except ApprovedStageResumeBlockedError:
+            orchestrator.wait_for_review(attempt)
+            raise
+        except Exception:
+            orchestrator.fail(attempt, "approved decision stage failed")
+            raise
+
+    @staticmethod
+    def _approved_stage_resume_request(job: BatchJob) -> ApprovedStageResumeRequest:
+        """Build a durable request from the exact active packet approval."""
+
+        ledger = job.packet_snapshot_ledger
+        if ledger is None or not ledger.snapshots:
+            raise ApprovedStageResumeBlockedError(
+                "approved_resume.review_state_missing",
+                "Packet review state is unavailable.",
+            )
+        approval = ledger.active_approval
+        if approval is None:
+            issue_id = (
+                "approved_resume.stale_approval"
+                if ledger.approvals
+                else "approved_resume.snapshot_not_approved"
+            )
+            raise ApprovedStageResumeBlockedError(
+                issue_id,
+                "The current packet snapshot does not have an active approval.",
+            )
+        return ApprovedStageResumeRequest(
+            job_id=job.job_id,
+            owner_id=job.owner_id,
+            tenant_id=job.tenant_id,
+            snapshot_id=approval.snapshot_id,
+            snapshot_sha256=approval.snapshot_sha256,
+            approval_id=approval.approval_id,
+        )
+
+    @staticmethod
+    def _assert_resume_approval_matches(
+        job: BatchJob,
+        request: ApprovedStageResumeRequest,
+    ) -> None:
+        """Fail closed when the persisted approval changed after stage enqueue."""
+
+        ledger = job.packet_snapshot_ledger
+        approval = ledger.active_approval if ledger is not None else None
+        if (
+            approval is None
+            or approval.approval_id != request.approval_id
+            or approval.snapshot_id != request.snapshot_id
+            or approval.snapshot_sha256 != request.snapshot_sha256
+        ):
+            raise ApprovedStageResumeBlockedError(
+                "approved_resume.stale_approval",
+                "The approved packet revision changed before decisions started.",
+            )
+
+    @staticmethod
+    def _validate_approved_resume_handoff(
+        result: BatchDecisionPipelineResult,
+        request: ApprovedStageResumeRequest,
+    ) -> None:
+        """Require the decision result to remain bound to the requested approval."""
+
+        handoff = result.approved_snapshot_handoff
+        if (
+            handoff is None
+            or handoff.status != "ready"
+            or handoff.approval_id != request.approval_id
+            or handoff.snapshot_id != request.snapshot_id
+            or handoff.snapshot_sha256 != request.snapshot_sha256
+        ):
+            raise ApprovedStageResumeBlockedError(
+                "approved_resume.handoff_not_ready",
+                "The decision pipeline did not consume the active approved snapshot.",
+            )
+
+    def _apply_approved_resume_result(
+        self,
+        job: BatchJob,
+        result: BatchDecisionPipelineResult,
+    ) -> None:
+        """Project one approved decision result onto its durable batch job."""
+
+        bundle = job.document_bundle
+        if bundle is None:
+            raise ApprovedStageResumeBlockedError(
+                "approved_resume.document_bundle_missing",
+                "The approved packet document bundle is unavailable.",
+            )
+        job.normalized_declaration_lines = result.normalized_lines
+        job.declaration_line_groups = result.line_groups
+        job.classification_workbenches = result.classification_workbenches
+        job.declaration_classification_workbenches = result.classification_workbenches
+        job.declaration_origin_preferences = result.origin_preferences
+        job.declaration_taric_enrichments = result.taric_enrichments
+        job.declaration_group_taric_statuses = result.group_taric_statuses
+        job.declaration_valuation_worksheet = result.valuation_worksheet
+        job.declaration_completeness_resolution = result.completeness_resolution
+        job.decision_synthesis = result.synthesis
+        job.provider_report = result.provider_report
+        job.line_set_integrity = result.line_set_integrity
+        job.approved_extraction_handoff = result.approved_snapshot_handoff
+        job.derived_snapshot_artifacts = result.derived_snapshot_artifacts
+        job.items = result.processed_items
+        job.total_items = len(result.normalized_lines)
+        job.processed_items = len(result.processed_items)
+        if not result.normalized_lines:
+            job.status = JobStatus.BLOCKED_BEFORE_DECISION
+            job.error = _NO_NORMALIZED_LINES_MESSAGE
+            outcome = "blocked"
+            blocker_reason = _NO_NORMALIZED_LINES_MESSAGE
+        else:
+            job.status = JobStatus.COMPLETE
+            job.error = None
+            outcome = "complete"
+            blocker_reason = None
+        job.packet_decision_trace = build_packet_decision_trace(
+            job_id=job.job_id,
+            status=job.status.value,
+            language=job.language,
+            document_bundle=bundle,
+            validation_report=job.document_validation_report,
+            outcome=outcome,
+            blocker_reason=blocker_reason,
+            normalized_lines=result.normalized_lines,
+            classification_dossiers=result.classification_workbenches,
+            taric_enrichments=result.taric_enrichments,
+            valuation_worksheet=result.valuation_worksheet,
+            origin_workbench=result.origin_preferences,
+            decision_synthesis=result.synthesis,
+            regulatory_context=job.regulatory_context,
+        )
+        _refresh_job_domain_readiness(job)
+
+    @staticmethod
+    def _approved_stage_resume_result(
+        request: ApprovedStageResumeRequest,
+        *,
+        status: ApprovedStageResumeStatus,
+        job_status: JobStatus,
+    ) -> ApprovedStageResumeResult:
+        """Return a typed response bound to the approved stage input."""
+
+        return ApprovedStageResumeResult(
+            job_id=request.job_id,
+            owner_id=request.owner_id,
+            tenant_id=request.tenant_id,
+            snapshot_id=request.snapshot_id,
+            snapshot_sha256=request.snapshot_sha256,
+            approval_id=request.approval_id,
+            status=status,
+            job_status=job_status,
+        )
 
     def snapshot_jobs(self) -> list[BatchJob]:
         """Return deep-copied jobs for read-only operations dashboards.
