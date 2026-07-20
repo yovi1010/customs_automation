@@ -41,7 +41,11 @@ from customs_assistant.batch.models import (
     JobStatus,
     ProcessedLineItem,
 )
-from customs_assistant.batch.orchestration import BatchJobRepository
+from customs_assistant.batch.orchestration import (
+    BatchJobRepository,
+    LeaseLostError,
+    StageState,
+)
 from customs_assistant.batch.processor import (
     ApprovedStageResumeBlockedError,
     BatchProcessor,
@@ -391,6 +395,167 @@ async def test_concurrent_duplicate_resume_calls_decision_pipeline_once(tmp_path
     assert duplicate.status is ApprovedStageResumeStatus.IN_PROGRESS
     assert first.status is ApprovedStageResumeStatus.COMPLETED
     processor.decision_pipeline.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_slow_approved_pipeline_renews_lease_before_competing_retry(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import customs_assistant.batch.processor as processor_module
+
+    monkeypatch.setattr(processor_module, "_STAGE_LEASE_SECONDS", 0.2)
+    monkeypatch.setattr(processor_module, "_STAGE_HEARTBEAT_INTERVAL_SECONDS", 0.02)
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("heartbeat-approved-job")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    provider_calls = 0
+
+    async def slow_run(**_: object) -> BatchDecisionPipelineResult:
+        nonlocal provider_calls
+        provider_calls += 1
+        started.set()
+        await release.wait()
+        return result
+
+    processor.decision_pipeline.run = AsyncMock(side_effect=slow_run)
+    first = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    await started.wait()
+    await asyncio.sleep(0.35)
+    duplicate = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    try:
+        await asyncio.sleep(0.02)
+        assert provider_calls == 1
+    finally:
+        release.set()
+        await asyncio.gather(first, duplicate, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_forced_approved_lease_loss_cancels_provider_and_prevents_commit(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import customs_assistant.batch.processor as processor_module
+
+    monkeypatch.setattr(processor_module, "_STAGE_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("forced-lease-loss-job")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_run(**_: object) -> BatchDecisionPipelineResult:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        return result
+
+    processor.decision_pipeline.run = AsyncMock(side_effect=slow_run)
+    running = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    await started.wait()
+    current = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert current is not None
+    request = processor._approved_stage_resume_request(current)
+    stage = processor.stage_orchestrator.enqueue(
+        job.job_id,
+        processor_module._APPROVED_DECISION_STAGE,
+        request,
+        stage_version=processor_module._APPROVED_DECISION_STAGE_VERSION,
+    )
+    processor.stage_orchestrator.cancel(job.job_id, stage.stage, stage.input_key)
+
+    with pytest.raises(LeaseLostError):
+        await running
+
+    assert cancelled.is_set()
+    persisted = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert persisted is not None
+    assert persisted.items == []
+    assert persisted.normalized_declaration_lines == []
+    assert processor.stage_orchestrator.get(
+        job.job_id,
+        stage.stage,
+        stage.input_key,
+    ).state is StageState.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_expired_dead_worker_lease_can_be_recovered_once(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import customs_assistant.batch.processor as processor_module
+
+    monkeypatch.setattr(processor_module, "_STAGE_LEASE_SECONDS", 0.05)
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("expired-worker-job")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    request = processor._approved_stage_resume_request(job)
+    stage = processor.stage_orchestrator.enqueue(
+        job.job_id,
+        processor_module._APPROVED_DECISION_STAGE,
+        request,
+        stage_version=processor_module._APPROVED_DECISION_STAGE_VERSION,
+    )
+    abandoned = processor.stage_orchestrator.claim(
+        job.job_id,
+        stage.stage,
+        stage.input_key,
+        "dead-worker",
+        lease_seconds=0.05,
+    )
+    assert abandoned is not None
+    await asyncio.sleep(0.08)
+
+    recovered = await processor.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert recovered.status is ApprovedStageResumeStatus.COMPLETED
+    processor.decision_pipeline.run.assert_awaited_once()
+    completed = processor.stage_orchestrator.get(
+        job.job_id,
+        stage.stage,
+        stage.input_key,
+    )
+    assert completed.state is StageState.COMPLETED
+    assert completed.attempt_count == 2
 
 
 @pytest.mark.asyncio
