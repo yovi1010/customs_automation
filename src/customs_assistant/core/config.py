@@ -789,8 +789,19 @@ class CustomsConfig(BaseModel):
     )
 
     # Logging
-    log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
-    log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", ""))
+    log_level: str = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_LOG_LEVEL", "INFO")
+    )
+    log_dir: str = Field(default_factory=lambda: os.getenv("CUSTOMS_LOG_DIR", ""))
+    log_max_bytes: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_LOG_MAX_BYTES", 5 * 1024 * 1024),
+        ge=1024,
+    )
+    log_backup_count: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_LOG_BACKUP_COUNT", 5),
+        ge=1,
+        le=100,
+    )
     log_content_mode: LogContentMode = Field(default_factory=_env_log_content_mode)
     local_forensic_debug_enabled: bool = Field(
         default_factory=lambda: _env_bool("CUSTOMS_LOCAL_FORENSIC_DEBUG", False)
