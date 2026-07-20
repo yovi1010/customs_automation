@@ -180,3 +180,15 @@ def test_review_draft_rejects_unknown_or_mismatched_base_artifact(tmp_path: Path
             _draft(artifact).model_copy(update={"base_artifact_id": "e" * 64}),
             expected_revision=None,
         )
+
+
+def test_review_draft_is_removed_with_its_retained_source(tmp_path: Path) -> None:
+    artifact_store, draft_store = _stores(tmp_path)
+    artifact = _artifact(artifact_store)
+    draft = _draft(artifact)
+    draft_store.save(draft, expected_revision=None)
+
+    assert draft_store.delete_by_source_sha256(artifact.source_sha256) == 1
+
+    with pytest.raises(FileNotFoundError):
+        draft_store.load(draft.draft_id)
