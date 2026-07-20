@@ -80,6 +80,7 @@ def combine_layout_artifacts(
     source_content: bytes,
     run_id: str,
     provider_config_version: str = "",
+    normalized_text: str | None = None,
 ) -> OcrLayoutArtifact:
     """Combine per-page artifacts without flattening their layout structures."""
 
@@ -98,7 +99,11 @@ def combine_layout_artifacts(
         document_id=artifacts[0].document_id,
         provider=artifacts[0].provider,
         source=artifacts[0].source,
-        normalized_text="\n\n".join(part for part in text_parts if part),
+        normalized_text=(
+            normalized_text
+            if normalized_text is not None
+            else "\n\n".join(part for part in text_parts if part)
+        ),
         pages=pages,
         provider_metadata={
             "combined_page_artifacts": [artifact.artifact_id for artifact in artifacts],

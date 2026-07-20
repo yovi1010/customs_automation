@@ -20,6 +20,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 )
 from customs_assistant.batch.language_detection import detect_document_languages
 from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.ocr_artifacts import combine_layout_artifacts
 from customs_assistant.batch.ocr_quality import (
     ImagePreprocessor,
     OcrBoundingBox,
@@ -886,6 +887,8 @@ class DocumentExtractor:
             bbox=self._bbox_from_provider(getattr(cell, "bbox", None)),
             confidence=self._confidence_from_provider(cell, default=0.82),
             page_number=page_number,
+            row_span=max(1, self._int_attr(cell, "row_span", "rowspan")),
+            column_span=max(1, self._int_attr(cell, "column_span", "col_span", "colspan")),
         )
 
     def _layout_cells_from_html_rows(
@@ -996,7 +999,14 @@ class DocumentExtractor:
         """Normalize table header text to stable column keys."""
 
         lowered = " ".join(text.casefold().split())
-        if lowered in {"description", "goods description", "product", "item", "commodity"}:
+        if lowered in {
+            "description",
+            "description of goods",
+            "goods description",
+            "product",
+            "item",
+            "commodity",
+        }:
             return "description"
         if lowered in {"quantity", "qty", "miktar"}:
             return "quantity"
@@ -2077,6 +2087,8 @@ class DocumentExtractor:
         self,
         page_results: list[OcrPageResult],
         *,
+        layout_artifacts: list[OcrLayoutArtifact],
+        source_content: bytes,
         plan: OcrIntakePlan,
         attempts: int,
         provider_failures: int = 0,
@@ -2116,6 +2128,14 @@ class DocumentExtractor:
             error = "mistral_unavailable_or_failed_for_scanned_page"
         elif not text.strip():
             error = "no_text_extracted"
+        layout_artifact = None
+        if layout_artifacts:
+            layout_artifact = combine_layout_artifacts(
+                layout_artifacts,
+                source_content=source_content,
+                run_id="ocr-preview",
+                normalized_text=text,
+            )
         return OcrResult(
             text=text,
             source=source,
@@ -2128,6 +2148,110 @@ class DocumentExtractor:
             page_results=ordered_results,
             quality_warnings=warnings,
             routing_summary=plan.routing_summary,
+            layout_artifact=layout_artifact,
+        )
+
+    @staticmethod
+    def _rebase_preview_layout_artifact(
+        artifact: OcrLayoutArtifact | None,
+        *,
+        page_number: int,
+    ) -> OcrLayoutArtifact | None:
+        """Rebase one single-page provider artifact to its source document page."""
+
+        if artifact is None or not artifact.pages:
+            return artifact
+        rebased_pages: list[OcrPageLayout] = []
+        for offset, source_page in enumerate(artifact.pages):
+            target_page_number = page_number + offset
+            old_page_id = source_page.page_id
+            new_page_id = f"page-{target_page_number}"
+            page_changed = (
+                source_page.page_number != target_page_number
+                or old_page_id != new_page_id
+            )
+            tables: list[OcrLayoutTable] = []
+            for table_index, source_table in enumerate(source_page.tables, 1):
+                table_id = source_table.table_id
+                raw_provider_id = source_table.raw_provider_id
+                if page_changed:
+                    provider_id = raw_provider_id or table_id or f"table-{table_index}"
+                    raw_provider_id = provider_id
+                    table_id = f"{new_page_id}-{provider_id}"
+                cells = [
+                    cell.model_copy(
+                        deep=True,
+                        update={
+                            "page_number": target_page_number,
+                            "cell_id": (
+                                f"{table_id}-cell-{cell_index}"
+                                if page_changed
+                                else cell.cell_id
+                            ),
+                        },
+                    )
+                    for cell_index, cell in enumerate(source_table.cells, 1)
+                ]
+                tables.append(
+                    source_table.model_copy(
+                        deep=True,
+                        update={
+                            "table_id": table_id,
+                            "raw_provider_id": raw_provider_id,
+                            "cells": cells,
+                        },
+                    )
+                )
+            blocks = [
+                block.model_copy(
+                    deep=True,
+                    update={
+                        "block_id": (
+                            f"{new_page_id}-block-{index}"
+                            if page_changed
+                            else block.block_id
+                        )
+                    },
+                )
+                for index, block in enumerate(source_page.blocks, 1)
+            ]
+            tokens = [
+                token.model_copy(
+                    deep=True,
+                    update={
+                        "token_id": (
+                            f"{new_page_id}-token-{index}"
+                            if page_changed
+                            else token.token_id
+                        )
+                    },
+                )
+                for index, token in enumerate(source_page.tokens, 1)
+            ]
+            form_fields = [
+                field.model_copy(
+                    deep=True,
+                    update={"page_number": target_page_number},
+                )
+                for field in source_page.form_fields
+            ]
+            rebased_pages.append(
+                source_page.model_copy(
+                    deep=True,
+                    update={
+                        "page_number": target_page_number,
+                        "page_id": new_page_id,
+                        "blocks": blocks,
+                        "tokens": tokens,
+                        "tables": tables,
+                        "form_fields": form_fields,
+                        "reading_order": [block.block_id for block in blocks],
+                    },
+                )
+            )
+        return artifact.model_copy(
+            deep=True,
+            update={"pages": rebased_pages},
         )
 
     async def _mistral_page_preview_result(
@@ -2140,7 +2264,7 @@ class DocumentExtractor:
         plan_quality_score: float,
         embedded_text: str = "",
         max_retries: int = 3,
-    ) -> tuple[OcrPageResult, int, bool]:
+    ) -> tuple[OcrPageResult, OcrLayoutArtifact | None, int, bool]:
         """Preprocess and OCR one rendered page image with Mistral.
 
         Args:
@@ -2170,6 +2294,7 @@ class DocumentExtractor:
                     min(plan_quality_score, 0.2),
                     f"[Page {page_number} requires manual review: image preprocessing failed.]",
                 ),
+                None,
                 0,
                 True,
             )
@@ -2198,6 +2323,10 @@ class DocumentExtractor:
                     source_decision="ocr",
                     debug_metadata={"selected_source_decision": "ocr"},
                 ),
+                self._rebase_preview_layout_artifact(
+                    mistral_result.layout_artifact,
+                    page_number=page_number,
+                ),
                 mistral_result.attempts,
                 True,
             )
@@ -2224,6 +2353,10 @@ class DocumentExtractor:
                 issues=result_issues,
                 image_metadata=preprocessed.metadata,
             ),
+            self._rebase_preview_layout_artifact(
+                mistral_result.layout_artifact,
+                page_number=page_number,
+            ),
             mistral_result.attempts,
             False,
         )
@@ -2238,7 +2371,7 @@ class DocumentExtractor:
         plan_quality_score: float,
         embedded_text: str = "",
         max_retries: int = 3,
-    ) -> tuple[OcrPageResult, int, bool]:
+    ) -> tuple[OcrPageResult, OcrLayoutArtifact | None, int, bool]:
         """OCR one PDF page through Mistral when image rendering fails.
 
         Args:
@@ -2275,6 +2408,7 @@ class DocumentExtractor:
                     min(plan_quality_score, 0.2),
                     f"[Page {page_number} requires manual review: PDF page extraction failed.]",
                 ),
+                None,
                 0,
                 True,
             )
@@ -2308,6 +2442,10 @@ class DocumentExtractor:
                     source_decision="ocr",
                     debug_metadata={"selected_source_decision": "ocr"},
                 ),
+                self._rebase_preview_layout_artifact(
+                    mistral_result.layout_artifact,
+                    page_number=page_number,
+                ),
                 mistral_result.attempts,
                 True,
             )
@@ -2325,6 +2463,10 @@ class DocumentExtractor:
                 quality_score=min(0.78, max(plan_quality_score, 0.3)),
                 preprocessing_actions=actions,
                 issues=list(dict.fromkeys(issues)),
+            ),
+            self._rebase_preview_layout_artifact(
+                mistral_result.layout_artifact,
+                page_number=page_number,
             ),
             mistral_result.attempts,
             False,
@@ -2345,6 +2487,7 @@ class DocumentExtractor:
             mime_type,
         )
         page_results: list[OcrPageResult] = []
+        layout_artifacts: list[OcrLayoutArtifact] = []
         attempts = 0
         provider_failures = 0
         for page_plan in plan.page_plans:
@@ -2404,7 +2547,7 @@ class DocumentExtractor:
                     error=exc,
                     metrics={"page_number": page_plan.page_number},
                 )
-                result, page_attempts, failed = await self._mistral_single_pdf_page_preview_result(
+                result, layout_artifact, page_attempts, failed = await self._mistral_single_pdf_page_preview_result(
                     page_number=page_plan.page_number,
                     pdf_content=content,
                     plan_issues=list(page_plan.issues),
@@ -2418,8 +2561,10 @@ class DocumentExtractor:
                 attempts += page_attempts
                 provider_failures += 1 if failed else 0
                 page_results.append(result)
+                if layout_artifact is not None:
+                    layout_artifacts.append(layout_artifact)
                 continue
-            result, page_attempts, failed = await self._mistral_page_preview_result(
+            result, layout_artifact, page_attempts, failed = await self._mistral_page_preview_result(
                 page_number=page_plan.page_number,
                 image_bytes=rendered_page,
                 plan_issues=list(page_plan.issues),
@@ -2430,8 +2575,12 @@ class DocumentExtractor:
             attempts += page_attempts
             provider_failures += 1 if failed else 0
             page_results.append(result)
+            if layout_artifact is not None:
+                layout_artifacts.append(layout_artifact)
         return self._combine_preview_page_results(
             page_results,
+            layout_artifacts=layout_artifacts,
+            source_content=content,
             plan=plan,
             attempts=attempts or 1,
             provider_failures=provider_failures,
@@ -2452,7 +2601,7 @@ class DocumentExtractor:
             mime_type,
         )
         first_plan = plan.page_plans[0]
-        result, attempts, failed = await self._mistral_page_preview_result(
+        result, layout_artifact, attempts, failed = await self._mistral_page_preview_result(
             page_number=1,
             image_bytes=content,
             plan_issues=list(first_plan.issues),
@@ -2461,6 +2610,8 @@ class DocumentExtractor:
         )
         return self._combine_preview_page_results(
             [result],
+            layout_artifacts=[layout_artifact] if layout_artifact is not None else [],
+            source_content=content,
             plan=plan,
             attempts=attempts,
             provider_failures=1 if failed else 0,
