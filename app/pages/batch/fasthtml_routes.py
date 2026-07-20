@@ -6880,6 +6880,7 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
     total = job.total_items or len(items)
     processed = getattr(job, "processed_items", 0) or 0
     is_complete = job.status in {
+        JobStatus.AWAITING_REVIEW,
         JobStatus.COMPLETE,
         JobStatus.BLOCKED_BEFORE_DECISION,
     }

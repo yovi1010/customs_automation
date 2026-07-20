@@ -18,6 +18,7 @@ from customs_assistant.batch.approved_snapshot_handoff import (
     ApprovedSnapshotHandoffBlockedError,
     HandoffDomainStates,
     build_approved_extraction_snapshot_handoff,
+    requires_approved_extraction_handoff,
 )
 from customs_assistant.batch.decision_synthesis import (
     BatchDecisionSynthesis,
@@ -470,14 +471,7 @@ class BatchDecisionPipeline:
         _validate_entity_graph_scope(job, document_bundle)
         review_document_bundle = document_bundle
         ledger = job.packet_snapshot_ledger
-        handoff_required = bool(
-            ledger is not None
-            and ledger.snapshots
-            and (
-                ledger.active_approval is not None
-                or "schema_extraction_result" in ledger.current_snapshot.schema_versions
-            )
-        )
+        handoff_required = requires_approved_extraction_handoff(ledger)
         if handoff_required and ledger is not None:
             snapshot = ledger.current_snapshot
             source_graph = document_bundle.entity_graph
@@ -514,7 +508,7 @@ class BatchDecisionPipeline:
                 algorithm_version=config.approved_extraction_handoff_version,
             )
             job.approved_extraction_handoff = approved_handoff
-            if approved_handoff.status == "blocked":
+            if approved_handoff.status != "ready":
                 _mark_snapshot_artifacts_not_checked(job, approved_handoff)
                 raise ApprovedSnapshotHandoffBlockedError(approved_handoff)
             reviewed_rows = ledger.current_snapshot.reviewed_rows

@@ -6788,7 +6788,10 @@ def get(job_id: str, session=None):
     if job.status == JobStatus.COMPLETE:
         _emit_first_draft_analytics(job, _session_id_from_mapping(session))
         return ProgressiveReviewTable(job_id, job)
-    elif job.status == JobStatus.BLOCKED_BEFORE_DECISION:
+    elif job.status in {
+        JobStatus.AWAITING_REVIEW,
+        JobStatus.BLOCKED_BEFORE_DECISION,
+    }:
         if job.packet_finalization.status in {
             PacketFinalizationStatus.TIMED_OUT,
             PacketFinalizationStatus.FAILED,
@@ -7282,6 +7285,7 @@ async def get(request, job_id: str, cursor: int = 0, session=None):
 
                 # Check completion
                 if current_job.status in [
+                    JobStatus.AWAITING_REVIEW,
                     JobStatus.COMPLETE,
                     JobStatus.BLOCKED_BEFORE_DECISION,
                     JobStatus.ERROR,
