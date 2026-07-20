@@ -16,10 +16,17 @@ from customs_assistant.batch.document_intelligence.snapshots import (
 from customs_assistant.batch.line_set_integrity import (
     line_set_snapshot_from_goods_candidates,
 )
+from customs_assistant.core.observations import (
+    ExtractionSourceRowIdentity,
+    build_extraction_observation_id,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from customs_assistant.batch.document_intelligence.extraction_evidence import (
+        ExtractionEvidenceRegion,
+    )
     from customs_assistant.batch.document_intelligence.models import (
         DeclarationGoodsLine,
         GoodsLineCandidate,
@@ -29,6 +36,7 @@ if TYPE_CHECKING:
     )
     from customs_assistant.batch.ocr_artifacts import OcrReviewDraft
     from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
+    from customs_assistant.core.models import EvidenceProvenance
 
 
 _DRAFT_LINE_ID_RE = re.compile(r"^field_goods_candidate_(\d+)$")
@@ -134,29 +142,167 @@ def _candidate_observations_from_artifact(
         artifact,
         requested_schema_keys=("goods.line_items",),
     )
-    regions = [
-        region
-        for region in pack.regions
-        if region.kind is EvidenceRegionKind.TABLE_ROW
-    ]
+    regions = list(pack.regions)
+    region_indexes_by_observation: dict[str, set[int]] = {}
+    for index, region in enumerate(regions):
+        for observation_id in region.observation_ids:
+            region_indexes_by_observation.setdefault(observation_id, set()).add(index)
     remaining = set(range(len(regions)))
+    used_observations: set[str] = set()
     resolved: list[tuple[str, ...]] = []
     for candidate in candidates:
-        scored = sorted(
-            (
-                (_candidate_region_score(candidate, regions[index].text), index)
-                for index in remaining
-            ),
-            reverse=True,
+        existing = _validated_candidate_observations(
+            artifact,
+            candidate,
+            known_observation_ids=set(region_indexes_by_observation),
         )
-        if not scored or scored[0][0] <= 0:
-            raise ValueError("reviewed candidate could not be anchored to an OCR table row")
-        best_score, best_index = scored[0]
-        if len(scored) > 1 and scored[1][0] == best_score:
-            raise ValueError("reviewed candidate has ambiguous OCR row anchors")
+        if existing is not None:
+            if set(existing) & used_observations:
+                raise ValueError("reviewed candidates share an OCR observation anchor")
+            anchored_regions = {
+                index
+                for observation_id in existing
+                for index in region_indexes_by_observation.get(observation_id, ())
+            }
+            if not anchored_regions:
+                table_indexes = {
+                    index
+                    for index in remaining
+                    if regions[index].kind is EvidenceRegionKind.TABLE_ROW
+                }
+                provenance_region = _best_region_index(
+                    candidate,
+                    regions,
+                    table_indexes,
+                )
+                if provenance_region is None:
+                    non_table_indexes = {
+                        index
+                        for index in remaining
+                        if regions[index].kind
+                        in {
+                            EvidenceRegionKind.DETERMINISTIC_CANDIDATE,
+                            EvidenceRegionKind.FORM_FIELD,
+                            EvidenceRegionKind.PLAIN_TEXT_FALLBACK,
+                            EvidenceRegionKind.TEXT,
+                        }
+                    }
+                    provenance_region = _best_region_index(
+                        candidate,
+                        regions,
+                        non_table_indexes,
+                    )
+                if provenance_region is None:
+                    raise ValueError(
+                        "candidate observation provenance is stale for current OCR evidence"
+                    )
+                anchored_regions.add(provenance_region)
+            if not anchored_regions <= remaining:
+                raise ValueError("reviewed candidates share an OCR evidence region")
+            remaining.difference_update(anchored_regions)
+            used_observations.update(existing)
+            resolved.append(existing)
+            continue
+
+        table_indexes = {
+            index
+            for index in remaining
+            if regions[index].kind is EvidenceRegionKind.TABLE_ROW
+        }
+        best_index = _best_region_index(candidate, regions, table_indexes)
+        if best_index is None:
+            non_table_indexes = {
+                index
+                for index in remaining
+                if regions[index].kind
+                in {
+                    EvidenceRegionKind.DETERMINISTIC_CANDIDATE,
+                    EvidenceRegionKind.FORM_FIELD,
+                    EvidenceRegionKind.PLAIN_TEXT_FALLBACK,
+                    EvidenceRegionKind.TEXT,
+                }
+            }
+            best_index = _best_region_index(candidate, regions, non_table_indexes)
+        if best_index is None:
+            raise ValueError("reviewed candidate could not be anchored to OCR evidence")
         remaining.remove(best_index)
         resolved.append(regions[best_index].observation_ids)
     return tuple(resolved)
+
+
+def _validated_candidate_observations(
+    artifact: OcrLayoutArtifact,
+    candidate: GoodsLineCandidate,
+    *,
+    known_observation_ids: set[str],
+) -> tuple[str, ...] | None:
+    observation_ids = tuple(dict.fromkeys(candidate.observation_ids))
+    if not observation_ids:
+        return None
+    bound_provenance = [
+        provenance
+        for provenance in candidate.provenance
+        if provenance.source_document_id == artifact.document_id
+    ]
+    if not bound_provenance:
+        raise ValueError("candidate observation provenance is not bound to this document")
+    provenance_observations = {
+        observation_id
+        for provenance in bound_provenance
+        for observation_id in provenance.observation_ids
+    }
+    if set(observation_ids) - provenance_observations:
+        raise ValueError("candidate observation IDs do not match bound provenance")
+    canonical_provenance_observations = {
+        observation_id
+        for provenance in bound_provenance
+        if (observation_id := _provenance_observation_id(provenance)) is not None
+    }
+    if set(observation_ids) - (
+        known_observation_ids | canonical_provenance_observations
+    ):
+        raise ValueError("candidate contains unknown or stale OCR observation IDs")
+    return observation_ids
+
+
+def _provenance_observation_id(provenance: EvidenceProvenance) -> str | None:
+    row_number = provenance.row_number
+    line_number = provenance.line_number
+    cell_ids = tuple(sorted(set(provenance.cell_ids)))
+    if row_number is None and line_number is None and not cell_ids:
+        return None
+    identity = ExtractionSourceRowIdentity(
+        document_id=provenance.source_document_id,
+        segment_id=provenance.source_segment_id or None,
+        page_id=provenance.page_id
+        or (f"page-{provenance.page_number}" if provenance.page_number else None),
+        page_number=provenance.page_number,
+        table_id=provenance.table_id,
+        row_number=row_number,
+        line_number=line_number,
+        cell_ids=cell_ids,
+    )
+    return build_extraction_observation_id(identity)
+
+
+def _best_region_index(
+    candidate: GoodsLineCandidate,
+    regions: Sequence[ExtractionEvidenceRegion],
+    indexes: set[int],
+) -> int | None:
+    scored = sorted(
+        (
+            (_candidate_region_score(candidate, regions[index].text), index)
+            for index in indexes
+        ),
+        reverse=True,
+    )
+    if not scored or scored[0][0] <= 0:
+        return None
+    best_score, best_index = scored[0]
+    if len(scored) > 1 and scored[1][0] == best_score:
+        raise ValueError("reviewed candidate has ambiguous OCR evidence anchors")
+    return best_index
 
 
 def _candidate_region_score(candidate: GoodsLineCandidate, text: str) -> int:
