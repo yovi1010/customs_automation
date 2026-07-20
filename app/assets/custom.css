@@ -6615,6 +6615,30 @@ button.vibe-approve-selected-btn {
     min-height: 0 !important;
 }
 
+.vibe-ocr-draft-save-status {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    padding: 8px 16px !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: #F8FAFC !important;
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+}
+
+.vibe-ocr-draft-save-status[data-ocr-draft-save-state="saved"] {
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.vibe-ocr-draft-save-status[data-ocr-draft-save-state="conflict"],
+.vibe-ocr-draft-save-status[data-ocr-draft-save-state="error"] {
+    background: #FEE2E2 !important;
+    color: #991B1B !important;
+}
+
 .vibe-verify-context-strip {
     padding: 12px 16px !important;
     border-bottom: 1px solid #E2E8F0 !important;
