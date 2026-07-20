@@ -37,6 +37,7 @@ from customs_assistant.batch.declaration_lines import (
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginRuleProvider,
 )
+from customs_assistant.batch.document_intelligence.models import DocumentBundle
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     review_packet_consistency,
 )
@@ -1469,20 +1470,10 @@ class BatchProcessor:
             current.error = None
             orchestrator.save_job_with_lease(attempt, current)
             current.processing_start_time = current.processing_start_time or datetime.now()
-            result = await self.decision_pipeline.run(
+            result = await self._run_approved_decision_with_lease(
+                attempt,
                 job=current,
                 document_bundle=bundle,
-                language=current.language,
-                classifier=(
-                    self.declaration_classifier or self.assistant.classifier
-                ),
-                document_code_expansion_provider=self.document_code_expansion_provider,
-                valuation_provider=(
-                    self.declaration_valuation_provider
-                    or self.valuator.valuation_orchestrator
-                ),
-                origin_rule_provider=self.declaration_origin_rule_provider,
-                taric_risk_provider=self.declaration_taric_risk_provider,
             )
             self._validate_approved_resume_handoff(result, request)
             self._apply_approved_resume_result(current, result)
@@ -1548,6 +1539,8 @@ class BatchProcessor:
                 self._mark_approved_resume_reviewable(request, str(exc))
             orchestrator.wait_for_review(attempt)
             raise
+        except LeaseLostError:
+            raise
         except Exception:
             self._mark_approved_resume_reviewable(
                 request,
@@ -1555,6 +1548,52 @@ class BatchProcessor:
             )
             orchestrator.fail(attempt, "approved decision stage failed")
             raise
+
+    async def _run_approved_decision_with_lease(
+        self,
+        attempt: StageAttempt,
+        *,
+        job: BatchJob,
+        document_bundle: DocumentBundle,
+    ) -> BatchDecisionPipelineResult:
+        """Run approved provider work while renewing and enforcing its lease."""
+
+        processing = asyncio.create_task(
+            self.decision_pipeline.run(
+                job=job,
+                document_bundle=document_bundle,
+                language=job.language,
+                classifier=(
+                    self.declaration_classifier or self.assistant.classifier
+                ),
+                document_code_expansion_provider=self.document_code_expansion_provider,
+                valuation_provider=(
+                    self.declaration_valuation_provider
+                    or self.valuator.valuation_orchestrator
+                ),
+                origin_rule_provider=self.declaration_origin_rule_provider,
+                taric_risk_provider=self.declaration_taric_risk_provider,
+            )
+        )
+        stop_heartbeat = asyncio.Event()
+        heartbeat = asyncio.create_task(
+            self._renew_stage_lease(attempt, stop_heartbeat)
+        )
+        try:
+            completed, _pending = await asyncio.wait(
+                {processing, heartbeat},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if heartbeat in completed:
+                await heartbeat
+                raise LeaseLostError("approved-stage lease heartbeat stopped unexpectedly")
+            return await processing
+        finally:
+            stop_heartbeat.set()
+            if not processing.done():
+                processing.cancel()
+            await asyncio.gather(processing, return_exceptions=True)
+            await asyncio.gather(heartbeat, return_exceptions=True)
 
     def schedule_approved_job_resume(
         self,
