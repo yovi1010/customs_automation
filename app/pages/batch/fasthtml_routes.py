@@ -55,6 +55,9 @@ from customs_assistant.batch.document_intelligence import (
     ReviewFieldSpec,
     get_review_schema,
 )
+from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+)
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueueItem as PacketReviewQueueItem,
 )
@@ -11604,6 +11607,7 @@ def _project_authoritative_segment_bundle(
     segment: DocumentPageSegment,
     *,
     only_segment: bool = False,
+    include_unscoped_terminal_verification: bool = True,
 ) -> DocumentBundle:
     """Return a read-only segment projection of the enriched verified bundle."""
 
@@ -11658,6 +11662,7 @@ def _project_authoritative_segment_bundle(
         )
 
     projected.field_verifications = []
+    terminal_messages: set[str] = set()
     for batch in bundle.field_verifications:
         batch_matches = (
             bool(batch.document_id and batch.document_id == document.document_id)
@@ -11676,9 +11681,37 @@ def _project_authoritative_segment_bundle(
         ]
         if not results and not batch_matches:
             continue
+        review_issues = [issue.model_copy(deep=True) for issue in batch.review_issues]
+        if not include_unscoped_terminal_verification and not results:
+            terminal_messages.update(
+                issue.message
+                for issue in review_issues
+                if issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            )
+            review_issues = [
+                issue
+                for issue in review_issues
+                if issue.field_key != MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            ]
+        if not results and not review_issues:
+            continue
         projected.field_verifications.append(
-            batch.model_copy(deep=True, update={"results": results})
+            batch.model_copy(
+                deep=True,
+                update={"results": results, "review_issues": review_issues},
+            )
         )
+    if terminal_messages:
+        projected.missing_information = [
+            item
+            for item in projected.missing_information
+            if item not in terminal_messages
+        ]
+        projected.confirmation_requests = [
+            confirmation
+            for confirmation in projected.confirmation_requests
+            if confirmation.field_key != MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+        ]
     return projected
 
 
@@ -11710,9 +11743,41 @@ def _document_review_issue_rows(
 
     rows: list[object] = []
     for batch in bundle.field_verifications:
+        terminal_issue = next(
+            (
+                issue
+                for issue in batch.review_issues
+                if issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            ),
+            None,
+        )
+        if terminal_issue is not None:
+            rows.append(
+                _field_verification_review_row(
+                    FieldVerificationResult(
+                        field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+                        verdict=FieldVerificationVerdict.NOT_CHECKED,
+                        reason=terminal_issue.message,
+                        needs_human_review=True,
+                        source_document=batch.filename,
+                    )
+                )
+            )
         for result in batch.results:
+            if (
+                terminal_issue is not None
+                and result.verdict is FieldVerificationVerdict.NOT_CHECKED
+            ):
+                continue
             rows.append(_field_verification_review_row(result))
     for missing in bundle.missing_information:
+        if any(
+            issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            and issue.message == missing
+            for batch in bundle.field_verifications
+            for issue in batch.review_issues
+        ):
+            continue
         if not _document_missing_information_relevant(missing, document, schema):
             continue
         rows.append(
@@ -11723,6 +11788,8 @@ def _document_review_issue_rows(
             )
         )
     for confirmation in bundle.confirmation_requests:
+        if confirmation.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY:
+            continue
         if not _document_confirmation_relevant(confirmation, document, schema):
             continue
         rows.append(
@@ -11969,14 +12036,15 @@ def SegmentDetailPanels(
     )
     only_segment = len(segments) == 1
     for segment in segments:
+        active_default = segment.segment_id == active_segment_id
         segment_bundle = _project_authoritative_segment_bundle(
             evidence_bundle,
             segment,
             only_segment=only_segment,
+            include_unscoped_terminal_verification=active_default,
         )
         document = segment_bundle.documents[0] if segment_bundle.documents else None
         schema = get_review_schema(segment.document_type)
-        active_default = segment.segment_id == active_segment_id
         page_label = _page_range_text(segment.page_range)
         inactive_attrs = (
             {}

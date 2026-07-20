@@ -1023,9 +1023,12 @@ class CustomsConfig(BaseModel):
     schema_agent_always_verify_high_impact_fields: bool = Field(
         default_factory=lambda: _env_bool(
             "CUSTOMS_MATERIAL_FIELD_VERIFIER_ALWAYS_CHECK_HIGH_IMPACT",
-            _env_bool("CUSTOMS_SCHEMA_AGENT_ALWAYS_VERIFY_HIGH_IMPACT_FIELDS", True),
+            _env_bool("CUSTOMS_SCHEMA_AGENT_ALWAYS_VERIFY_HIGH_IMPACT_FIELDS", False),
         ),
-        description="Always verify narrow high-impact invoice and line-item fields when material verification is enabled.",
+        description=(
+            "Explicitly verify high-confidence high-impact invoice and line-item "
+            "fields when material verification is enabled."
+        ),
     )
     schema_agent_verification_confidence_threshold: float = Field(
         default_factory=lambda: _env_float(

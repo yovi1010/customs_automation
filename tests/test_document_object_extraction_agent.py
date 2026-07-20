@@ -830,6 +830,7 @@ async def test_schema_material_verifier_checks_high_confidence_commercial_invoic
         enabled=True,
         repair_enabled=False,
         verify_material_fields=True,
+        always_verify_high_impact_fields=True,
         verification_confidence_threshold=0.82,
     ).enrich_bundle(
         ocr_text=ocr_text,
@@ -859,8 +860,8 @@ async def test_schema_material_verifier_checks_high_confidence_commercial_invoic
 
 
 @pytest.mark.asyncio
-async def test_schema_material_verifier_high_impact_flag_false_preserves_skip() -> None:
-    """The always-check flag can preserve the old high-confidence skip behavior."""
+async def test_schema_material_verifier_default_preserves_high_confidence_skip() -> None:
+    """High-confidence fields are not verified without explicit policy opt-in."""
 
     provider = CountingFieldVerifierProvider()
     base = _complete_deterministic_invoice_bundle(
@@ -875,7 +876,6 @@ async def test_schema_material_verifier_high_impact_flag_false_preserves_skip() 
         enabled=True,
         repair_enabled=False,
         verify_material_fields=True,
-        always_verify_high_impact_fields=False,
         verification_confidence_threshold=0.82,
     ).enrich_bundle(
         ocr_text=ocr_text,
