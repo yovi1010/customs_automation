@@ -18,6 +18,7 @@ def _cell(
     text: str,
     *,
     row_span: int = 1,
+    column_span: int = 1,
 ) -> SimpleNamespace:
     """Return one provider-shaped Mistral table cell."""
 
@@ -26,7 +27,7 @@ def _cell(
         column_index=column_index,
         text=text,
         row_span=row_span,
-        column_span=1,
+        column_span=column_span,
         confidence=0.98,
         bbox=None,
     )
@@ -50,6 +51,7 @@ def _set8_mistral_response() -> SimpleNamespace:
         <td>USD 31,086.00</td>
       </tr>
       <tr><td>TOTAL</td><td>52.9MT/404 DRUMS</td><td></td><td>USD 41,859.00</td></tr>
+      <tr><td colspan="4">TOTAL:SAY US DOLLARS FORTY ONE THOUSAND EIGHT HUNDRED AND FIFTY NINE ONLY.</td></tr>
     </table>
     """
     cells = [
@@ -68,6 +70,12 @@ def _set8_mistral_response() -> SimpleNamespace:
         _cell(3, 1, "52.9MT/404 DRUMS"),
         _cell(3, 2, ""),
         _cell(3, 3, "USD 41,859.00"),
+        _cell(
+            4,
+            0,
+            "TOTAL:SAY US DOLLARS FORTY ONE THOUSAND EIGHT HUNDRED AND FIFTY NINE ONLY.",
+            column_span=4,
+        ),
     ]
     page = SimpleNamespace(
         markdown=(
@@ -148,13 +156,6 @@ async def _provider_result(monkeypatch: pytest.MonkeyPatch) -> OcrResult:
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known T0 defects: the Mistral adapter loses invoice-column/rowspan semantics "
-        "and preview routing drops the layout artifact. Remove this marker with the T1 fix."
-    ),
-)
 async def test_set8_mistral_rows_survive_provider_preview_and_reconciliation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -198,6 +199,10 @@ async def test_set8_mistral_rows_survive_provider_preview_and_reconciliation(
         ),
         None,
     )
+    total_words_cell = next(
+        (cell for cell in table.cells if cell.row_index == 4 and cell.column_index == 0),
+        None,
+    )
     actual_lines = [
         (candidate.description, candidate.quantity, candidate.unit, candidate.value)
         for candidate in bundle.goods_candidates
@@ -207,6 +212,8 @@ async def test_set8_mistral_rows_survive_provider_preview_and_reconciliation(
         failures.append(f"provider columns were not canonicalized: {table.columns!r}")
     if description_cell is None or description_cell.row_span != 2:
         failures.append("provider rowspan metadata was not preserved")
+    if total_words_cell is None or total_words_cell.column_span != 4:
+        failures.append("provider column-span metadata was not preserved")
     if preview.layout_artifact is None:
         failures.append("preview result dropped the provider layout artifact")
     if actual_lines != [

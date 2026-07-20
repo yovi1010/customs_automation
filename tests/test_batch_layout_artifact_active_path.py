@@ -3,12 +3,16 @@ from __future__ import annotations
 import pytest
 
 import app.main as batch_app
+from app.db.batch_files import BatchFileRepository
 from customs_assistant.batch.document_intelligence import DocumentInput, DocumentReconciler
 from customs_assistant.batch.document_intelligence.extraction_evidence import (
     EvidenceRegionKind,
     build_extraction_evidence_pack,
 )
-from customs_assistant.batch.ocr_artifacts import canonicalize_layout_artifact
+from customs_assistant.batch.ocr_artifacts import (
+    OcrArtifactStore,
+    canonicalize_layout_artifact,
+)
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from tests.fixtures.ocr_layout_customs_case import invoice_layout_payload
 
@@ -89,3 +93,59 @@ def test_active_layout_artifact_projects_into_extraction_evidence_inventory() ->
         region.kind == EvidenceRegionKind.TABLE_ROW and "table-1" in region.source_ids for region in pack.regions
     )
     assert {region.page_number for region in pack.regions} == {1}
+
+
+def test_batch_file_reference_rehydrates_exact_artifact_after_restart(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Restart recovery must load the file-linked artifact without a store scan."""
+
+    source_content = b"restart-safe-upload"
+    provider_version = batch_app._ocr_provider_config_version()
+    artifact = canonicalize_layout_artifact(
+        OcrLayoutArtifact.model_validate(invoice_layout_payload()),
+        source_content=source_content,
+        run_id="run-restart",
+        provider_config_version=provider_version,
+    )
+    initial_store = OcrArtifactStore(tmp_path / "ocr-layout")
+    reference = initial_store.save(artifact)
+    repository = BatchFileRepository(tmp_path / "batch-files.sqlite")
+    inserted = repository.insert(
+        filename="invoice.pdf",
+        content=source_content,
+        is_primary=True,
+        session_id="owner-a",
+        checksum_sha256=reference.source_sha256,
+        intake_job_id="intake-a",
+        evidence_id="evidence-a",
+        mime_type="application/pdf",
+        size_bytes=len(source_content),
+        immutable_lineage_json="{}",
+        ocr_artifact_ref_json="",
+        review_state_json="",
+    )
+
+    restarted_store = OcrArtifactStore(tmp_path / "ocr-layout")
+    monkeypatch.setattr(batch_app, "batch_files", repository)
+    batch_app._persist_ocr_artifact_reference(
+        session_id="owner-a",
+        file_id=int(inserted["id"]),
+        reference=reference,
+    )
+    row = repository.get_for_owner("owner-a", int(inserted["id"]))
+    assert row is not None
+    monkeypatch.setattr(batch_app, "_ocr_layout_artifact_store", restarted_store)
+    monkeypatch.setattr(
+        restarted_store,
+        "find_by_source_sha256",
+        lambda *_args, **_kwargs: pytest.fail(
+            "linked restart recovery must not scan the artifact store"
+        ),
+    )
+
+    restored = batch_app._load_persisted_ocr_artifact(row)
+
+    assert restored == artifact
+    assert restored.artifact_id == reference.artifact_id
