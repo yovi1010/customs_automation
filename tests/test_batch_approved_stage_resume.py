@@ -1,0 +1,377 @@
+"""Durable post-approval decision-stage resume regressions."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
+import pytest
+
+from customs_assistant.batch.approved_snapshot_handoff import (
+    build_approved_extraction_snapshot_handoff,
+)
+from customs_assistant.batch.decision_pipeline import BatchDecisionPipelineResult
+from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
+from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+from customs_assistant.batch.document_intelligence import (
+    DocumentRole,
+    DocumentType,
+    ExtractionCoverageReport,
+    ExtractionRunStatus,
+    InvoiceLineExtractionState,
+    SchemaExtractionResult,
+)
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationReport,
+    DocumentValidationStatus,
+)
+from customs_assistant.batch.line_set_integrity import (
+    LineSetIntegrityReport,
+    LineSetIntegrityStatus,
+)
+from customs_assistant.batch.models import (
+    ApprovedStageResumeStatus,
+    BatchJob,
+    JobStatus,
+    ProcessedLineItem,
+)
+from customs_assistant.batch.orchestration import BatchJobRepository
+from customs_assistant.batch.processor import (
+    ApprovedStageResumeBlockedError,
+    BatchProcessor,
+)
+
+from .batch_set1_helpers import (
+    FakeClassifier,
+    hostalen_classification_result,
+    hostalen_document_bundle,
+)
+from .test_batch_processor_document_bundle_pipeline import (
+    FakeExpansionProvider,
+    FakeTaricRiskProvider,
+    FakeValuationProvider,
+)
+
+
+def _approved_job(job_id: str = "approved-job") -> tuple[BatchJob, BatchDecisionPipelineResult]:
+    bundle = hostalen_document_bundle().model_copy(
+        update={
+            "schema_extraction_results": [
+                SchemaExtractionResult(
+                    schema_version="schema_extraction_result.v2",
+                    run_id="run-approved-resume",
+                    document_id="commercial_invoice.pdf",
+                    extractor_profile_version="candidate_r3.contract.v1",
+                    status=ExtractionRunStatus.COMPLETE,
+                    coverage=ExtractionCoverageReport(
+                        status=ExtractionRunStatus.COMPLETE,
+                        line_state=InvoiceLineExtractionState.COMPLETE,
+                        source_anchor_check_passed=True,
+                    ),
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                )
+            ]
+        },
+        deep=True,
+    )
+    validation = DocumentValidationReport(
+        status=DocumentValidationStatus.PASS,
+        can_process=True,
+    )
+    ledger, command_log = initialize_packet_review_state(
+        packet_id=job_id,
+        owner_id="owner-1",
+        bundle=bundle,
+        validation_report=validation,
+    )
+    snapshot = ledger.current_snapshot
+    ledger = ledger.approve(
+        snapshot_id=snapshot.snapshot_id,
+        expected_sha256=snapshot.content_sha256,
+        actor_id="reviewer-1",
+        owner_id="owner-1",
+        reason="Reviewed packet is ready for decisions.",
+        approved_at=datetime(2026, 7, 20, tzinfo=UTC),
+    )
+    normalization = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={
+            document.filename: document.document_type for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+        primary_goods_document_id=bundle.primary_goods_document_id,
+        entity_graph=bundle.entity_graph,
+        document_records=bundle.documents,
+    )
+    handoff = build_approved_extraction_snapshot_handoff(
+        ledger=ledger,
+        normalization=normalization,
+        bundle=bundle,
+        command_log=command_log,
+    )
+    assert handoff.status == "ready"
+    lines = list(handoff.normalized_lines)
+    items = [
+        ProcessedLineItem(
+            line_number=index,
+            line_id=line.line_id,
+            source_line_id=line.source_line_id,
+            description=line.description,
+        )
+        for index, line in enumerate(lines, start=1)
+    ]
+    result = BatchDecisionPipelineResult(
+        normalized_lines=lines,
+        processed_items=items,
+        synthesis=BatchDecisionSynthesis(shipment_id=bundle.bundle_id),
+        approved_snapshot_handoff=handoff,
+        line_set_integrity=LineSetIntegrityReport(
+            status=LineSetIntegrityStatus.READY,
+        ),
+    )
+    job = BatchJob(
+        job_id=job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+        status=JobStatus.AWAITING_REVIEW,
+        document_bundle=bundle,
+        document_validation_report=validation,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+    return job, result
+
+
+def _processor(repository: BatchJobRepository, result: BatchDecisionPipelineResult) -> BatchProcessor:
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    processor.decision_pipeline.run = AsyncMock(return_value=result)
+    return processor
+
+
+@pytest.mark.asyncio
+async def test_approved_resume_runs_real_pipeline_with_only_fake_domain_providers(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, _ = _approved_job("real-approved-resume")
+    repository[job.job_id] = job
+    classifier = FakeClassifier(hostalen_classification_result())
+    processor = BatchProcessor(
+        job_repository=repository,
+        requests_per_minute=999,
+        declaration_classifier=classifier,
+        document_code_expansion_provider=FakeExpansionProvider(),
+        declaration_valuation_provider=FakeValuationProvider(),
+        declaration_taric_risk_provider=FakeTaricRiskProvider(),
+    )
+
+    resumed = await processor.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert resumed.status is ApprovedStageResumeStatus.COMPLETED
+    assert resumed.job_status is JobStatus.COMPLETE
+    assert len(classifier.items) == 1
+    persisted = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert persisted is not None
+    assert len(persisted.normalized_declaration_lines) == 1
+    assert persisted.approved_extraction_handoff is not None
+    assert persisted.approved_extraction_handoff.status == "ready"
+
+
+@pytest.mark.asyncio
+async def test_approved_resume_persists_once_and_survives_processor_restart(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job()
+    repository[job.job_id] = job
+    first = _processor(repository, result)
+
+    completed = await first.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert completed.status is ApprovedStageResumeStatus.COMPLETED
+    assert completed.job_status is JobStatus.COMPLETE
+    first.decision_pipeline.run.assert_awaited_once()
+    persisted = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert persisted is not None
+    assert persisted.status is JobStatus.COMPLETE
+    assert persisted.approved_extraction_handoff is not None
+    assert persisted.approved_extraction_handoff.status == "ready"
+
+    restarted = _processor(repository, result)
+    restarted.decision_pipeline.run = AsyncMock(
+        side_effect=AssertionError("completed approved stage must not run twice")
+    )
+    duplicate = await restarted.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert duplicate.status is ApprovedStageResumeStatus.ALREADY_COMPLETED
+    assert duplicate.job_status is JobStatus.COMPLETE
+    restarted.decision_pipeline.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_resume_calls_decision_pipeline_once(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("concurrent-approved-job")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_run(**_: object) -> BatchDecisionPipelineResult:
+        started.set()
+        await release.wait()
+        return result
+
+    processor.decision_pipeline.run = AsyncMock(side_effect=blocked_run)
+    first_task = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    await started.wait()
+
+    duplicate = await processor.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    release.set()
+    first = await first_task
+
+    assert duplicate.status is ApprovedStageResumeStatus.IN_PROGRESS
+    assert first.status is ApprovedStageResumeStatus.COMPLETED
+    processor.decision_pipeline.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_approval_change_during_provider_work_cannot_commit_stale_results(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("approval-race-job")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_run(**_: object) -> BatchDecisionPipelineResult:
+        started.set()
+        await release.wait()
+        return result
+
+    processor.decision_pipeline.run = AsyncMock(side_effect=blocked_run)
+    resume = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    await started.wait()
+    changed = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert changed is not None
+    assert changed.packet_snapshot_ledger is not None
+    active = changed.packet_snapshot_ledger.active_approval
+    assert active is not None
+    changed.packet_snapshot_ledger = changed.packet_snapshot_ledger.reopen(
+        snapshot_id=active.snapshot_id,
+        actor_id="reviewer-2",
+        owner_id="owner-1",
+        reason="Source correction invalidated the prior approval.",
+        reopened_at=datetime(2026, 7, 20, tzinfo=UTC),
+    )
+    repository[changed.job_id] = changed
+    release.set()
+
+    with pytest.raises(ApprovedStageResumeBlockedError) as stale:
+        await resume
+
+    assert stale.value.issue_id == "approved_resume.stale_approval"
+    persisted = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert persisted is not None
+    assert persisted.status is JobStatus.AWAITING_REVIEW
+    assert persisted.packet_snapshot_ledger is not None
+    assert persisted.packet_snapshot_ledger.active_approval is None
+    assert persisted.normalized_declaration_lines == []
+
+
+@pytest.mark.asyncio
+async def test_resume_fails_closed_for_missing_stale_or_wrong_owner_approval(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("blocked-approved-job")
+    assert job.packet_snapshot_ledger is not None
+    approval = job.packet_snapshot_ledger.active_approval
+    assert approval is not None
+    job.packet_snapshot_ledger = job.packet_snapshot_ledger.reopen(
+        snapshot_id=approval.snapshot_id,
+        actor_id="reviewer-1",
+        owner_id="owner-1",
+        reason="Correction required after approval.",
+        reopened_at=datetime(2026, 7, 20, tzinfo=UTC),
+    )
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+
+    with pytest.raises(PermissionError):
+        await processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-2",
+            tenant_id="tenant-1",
+        )
+    with pytest.raises(ApprovedStageResumeBlockedError) as stale:
+        await processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+
+    assert stale.value.issue_id == "approved_resume.stale_approval"
+    processor.decision_pipeline.run.assert_not_awaited()
+
+    missing, missing_result = _approved_job("missing-approved-job")
+    assert missing.packet_snapshot_ledger is not None
+    missing.packet_snapshot_ledger = missing.packet_snapshot_ledger.model_copy(
+        update={"approvals": (), "audit_events": ()},
+        deep=True,
+    )
+    repository[missing.job_id] = missing
+    missing_processor = _processor(repository, missing_result)
+
+    with pytest.raises(ApprovedStageResumeBlockedError) as unapproved:
+        await missing_processor.resume_approved_job(
+            missing.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+
+    assert unapproved.value.issue_id == "approved_resume.snapshot_not_approved"
+    missing_processor.decision_pipeline.run.assert_not_awaited()

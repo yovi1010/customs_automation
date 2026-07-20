@@ -88,6 +88,44 @@ class JobStatus(StrEnum):
     ERROR = "error"
 
 
+class ApprovedStageResumeStatus(StrEnum):
+    """Outcome of one idempotent approved-stage resume request."""
+
+    COMPLETED = "completed"
+    ALREADY_COMPLETED = "already_completed"
+    IN_PROGRESS = "in_progress"
+
+
+class ApprovedStageResumeRequest(BaseModel):
+    """Content-bound durable input for the post-approval decision stage."""
+
+    schema_version: Literal["approved_stage_resume_request.v1"] = (
+        "approved_stage_resume_request.v1"
+    )
+    job_id: str
+    owner_id: str
+    tenant_id: str
+    snapshot_id: str
+    snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval_id: str
+
+
+class ApprovedStageResumeResult(BaseModel):
+    """Typed result returned by the durable approved-stage resume service."""
+
+    schema_version: Literal["approved_stage_resume_result.v1"] = (
+        "approved_stage_resume_result.v1"
+    )
+    job_id: str
+    owner_id: str
+    tenant_id: str
+    snapshot_id: str
+    snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval_id: str
+    status: ApprovedStageResumeStatus
+    job_status: JobStatus
+
+
 class PacketFinalizationStage(StrEnum):
     """Pre-decision packet stage performed after durable job reservation."""
 
