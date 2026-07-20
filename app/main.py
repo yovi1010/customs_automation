@@ -7641,6 +7641,28 @@ async def post(request, job_id: str, session=None):
             media_type="text/html",
             status_code=400,
         )
+    if command_type is ReviewCommandType.APPROVE_DOMAIN and target_id == "packet":
+        try:
+            batch_processor.schedule_approved_job_resume(
+                job.job_id,
+                owner_id=job.owner_id,
+                tenant_id=job.tenant_id,
+            )
+        except RuntimeError as exc:
+            latest = _authorized_batch_job(job_id, session) or job
+            return Response(
+                content=to_xml(
+                    render_packet_review_surface(
+                        build_packet_review_surface(
+                            latest,
+                            artifact_loader=_ocr_layout_artifact_store.load,
+                        ),
+                        error=str(exc),
+                    )
+                ),
+                media_type="text/html",
+                status_code=409,
+            )
     return render_packet_review_surface(
         build_packet_review_surface(
             job, artifact_loader=_ocr_layout_artifact_store.load
