@@ -214,7 +214,7 @@ class OcrArtifactStore:
         self.root = Path(root)
 
     def save(self, artifact: OcrLayoutArtifact) -> OcrArtifactReference:
-        """Persist an artifact once and reject identity/content mismatches."""
+        """Atomically publish content once and reuse equivalent artifacts."""
 
         expected_id = artifact_content_hash(artifact)
         if artifact.artifact_id != expected_id:
@@ -223,18 +223,30 @@ class OcrArtifactStore:
         path = self.root / f"{artifact.artifact_id}.json"
         serialized = artifact.model_dump_json(indent=2)
         if path.exists():
-            existing = self.load(artifact.artifact_id)
-            if existing != artifact:
-                raise ValueError("immutable OCR artifact already exists with different content")
+            self._assert_equivalent_content(artifact)
         else:
-            temporary = path.with_suffix(f"{path.suffix}.tmp")
-            temporary.write_text(serialized, encoding="utf-8")
-            os.replace(temporary, path)
+            temporary = path.with_name(
+                f"{path.stem}.{uuid.uuid4().hex}{path.suffix}.tmp"
+            )
+            try:
+                temporary.write_text(serialized, encoding="utf-8")
+                try:
+                    os.link(temporary, path)
+                except FileExistsError:
+                    self._assert_equivalent_content(artifact)
+            finally:
+                with suppress(FileNotFoundError):
+                    temporary.unlink()
         return OcrArtifactReference(
             artifact_id=artifact.artifact_id,
             source_sha256=artifact.source_sha256,
             schema_version=artifact.schema_version,
         )
+
+    def _assert_equivalent_content(self, artifact: OcrLayoutArtifact) -> None:
+        existing = self.load(artifact.artifact_id)
+        if _content_payload(existing) != _content_payload(artifact):
+            raise ValueError("immutable OCR artifact already exists with different content")
 
     def load(self, artifact_id: str) -> OcrLayoutArtifact:
         """Load and integrity-check one persisted artifact."""
