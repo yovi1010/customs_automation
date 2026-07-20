@@ -2277,7 +2277,8 @@ class DocumentExtractor:
             max_retries: Maximum Mistral attempts.
 
         Returns:
-            Tuple of page result, provider attempts, and provider failure flag.
+            Tuple of page result, rebased layout artifact, provider attempts,
+            and provider failure flag.
         """
 
         try:
@@ -2384,7 +2385,8 @@ class DocumentExtractor:
             max_retries: Maximum Mistral attempts.
 
         Returns:
-            Tuple of page result, provider attempts, and provider failure flag.
+            Tuple of page result, rebased layout artifact, provider attempts,
+            and provider failure flag.
         """
 
         try:

@@ -5900,9 +5900,11 @@ def _persist_ocr_artifact_reference(
     values = {"ocr_artifact_ref_json": reference.model_dump_json()}
     scoped_update = getattr(batch_files, "update_for_owner", None)
     if callable(scoped_update):
-        scoped_update(session_id, file_id, values)
+        updated = scoped_update(session_id, file_id, values)
     else:
-        batch_files.update(values, file_id)
+        updated = batch_files.update(values, file_id)
+    if updated is False:
+        raise RuntimeError("OCR artifact reference could not be linked to batch file")
 
 
 def _ocr_content_cache_key(row: object, session_id: str) -> tuple[str, str, str]:
