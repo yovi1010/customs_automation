@@ -7979,6 +7979,19 @@ def OcrTextPanel(
         return document.getElementById('field-review-state-json');
     }}
 
+    function draftRevisionsInput() {{
+        return document.getElementById('draft-review-revisions-json');
+    }}
+
+    function updateDraftRevisionSnapshot(fileId, revision) {{
+        var input = draftRevisionsInput();
+        if (!input || !fileId) return;
+        var revisions = {{}};
+        try {{ revisions = JSON.parse(input.value || '{{}}'); }} catch (_error) {{}}
+        revisions[String(fileId)] = Number.isInteger(revision) ? revision : null;
+        input.value = JSON.stringify(revisions);
+    }}
+
     function syncHiddenText(text) {{
         if (hidden) hidden.value = text || '';
     }}
@@ -8060,6 +8073,9 @@ def OcrTextPanel(
                     if (!resp.ok) throw new Error('OCR draft autosave failed');
                     if (draftRevisionInput && Number.isInteger(data.revision)) {{
                         draftRevisionInput.value = String(data.revision);
+                    }}
+                    if (Number.isInteger(data.revision)) {{
+                        updateDraftRevisionSnapshot(fileIdInput.value, data.revision);
                     }}
                     window.__batchOcrDraftConflict = false;
                     setDraftSaveState('saved');
@@ -14310,6 +14326,7 @@ def OcrVerificationPanel(
     review_state: dict[int, dict[str, object]] | None = None,
     batch_confirmable_file_ids: set[int] | None = None,
     draft_revision: int | None = None,
+    draft_revisions: dict[int, int | None] | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -14335,6 +14352,13 @@ def OcrVerificationPanel(
         in {"1", "true", "yes", "on", "confirmed"}
     )
     active_file_is_primary = bool(active_file.get("is_primary"))
+    revision_snapshot = dict(draft_revisions or {})
+    revision_snapshot.setdefault(active_file_id, draft_revision)
+    revision_snapshot_json = json.dumps(
+        {str(file_id): revision for file_id, revision in revision_snapshot.items()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     primary_file_selected_elsewhere = any(
         bool(file_record.get("is_primary"))
         and int(file_record.get("id", -1)) != int(active_file.get("id", -1))
@@ -14792,6 +14816,13 @@ if (!window.__pdfDragHandlers[{fid}]) {{
 
     return Div(
         Form(
+            Textarea(
+                revision_snapshot_json,
+                name="draft_review_revisions_json",
+                id="draft-review-revisions-json",
+                style="display:none;",
+                aria_hidden="true",
+            ),
             Div(
                 Div(
                     Div(

@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self
@@ -344,30 +344,69 @@ class OcrReviewDraftStore:
     ) -> OcrReviewDraft:
         """Create or replace a draft only when its persisted revision matches."""
 
-        self.root.mkdir(parents=True, exist_ok=True)
-        path = self._path(draft.draft_id)
-        with _exclusive_file_lock(
-            path.with_suffix(".lock"),
-            timeout_seconds=self.lock_timeout_seconds,
-        ):
-            current = self._load_path(path, expected_draft_id=draft.draft_id)
-            current_revision = current.revision if current is not None else None
-            if expected_revision != current_revision:
-                raise OcrReviewDraftRevisionConflict(expected_revision, current_revision)
-            required_revision = 0 if current is None else current.revision + 1
-            if draft.revision != required_revision:
-                raise OcrReviewDraftRevisionConflict(draft.revision, required_revision)
-            if current is not None and (
-                draft.document_id != current.document_id
-                or draft.base_artifact_id != current.base_artifact_id
-                or draft.base_artifact_sha256 != current.base_artifact_sha256
-            ):
-                raise ValueError("OCR review draft source binding is immutable")
-            self._validate_artifact_binding(draft)
-            temporary = path.with_suffix(".json.tmp")
-            temporary.write_text(draft.model_dump_json(indent=2), encoding="utf-8")
-            os.replace(temporary, path)
+        self.save_many(((draft, expected_revision),))
         return draft
+
+    def save_many(
+        self,
+        drafts: Sequence[tuple[OcrReviewDraft, int | None]],
+    ) -> tuple[OcrReviewDraft, ...]:
+        """Save multiple drafts after every compare-and-swap check succeeds.
+
+        Locks are acquired in deterministic path order. No draft file is replaced
+        until all revisions and immutable artifact bindings have been validated.
+        """
+
+        if not drafts:
+            return ()
+        by_path: dict[Path, tuple[OcrReviewDraft, int | None]] = {}
+        for draft, expected_revision in drafts:
+            path = self._path(draft.draft_id)
+            if path in by_path:
+                raise ValueError(f"duplicate OCR review draft in one save: {draft.draft_id}")
+            by_path[path] = (draft, expected_revision)
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        ordered = sorted(by_path.items(), key=lambda item: str(item[0]))
+        temporary_paths: list[Path] = []
+        with ExitStack() as locks:
+            for path, _operation in ordered:
+                locks.enter_context(
+                    _exclusive_file_lock(
+                        path.with_suffix(".lock"),
+                        timeout_seconds=self.lock_timeout_seconds,
+                    )
+                )
+            for path, (draft, expected_revision) in ordered:
+                current = self._load_path(path, expected_draft_id=draft.draft_id)
+                current_revision = current.revision if current is not None else None
+                if expected_revision != current_revision:
+                    raise OcrReviewDraftRevisionConflict(
+                        expected_revision,
+                        current_revision,
+                    )
+                required_revision = 0 if current is None else current.revision + 1
+                if draft.revision != required_revision:
+                    raise OcrReviewDraftRevisionConflict(draft.revision, required_revision)
+                if current is not None and (
+                    draft.document_id != current.document_id
+                    or draft.base_artifact_id != current.base_artifact_id
+                    or draft.base_artifact_sha256 != current.base_artifact_sha256
+                ):
+                    raise ValueError("OCR review draft source binding is immutable")
+                self._validate_artifact_binding(draft)
+            try:
+                for path, (draft, _expected_revision) in ordered:
+                    temporary = path.with_suffix(".json.tmp")
+                    temporary.write_text(draft.model_dump_json(indent=2), encoding="utf-8")
+                    temporary_paths.append(temporary)
+                for path, _operation in ordered:
+                    os.replace(path.with_suffix(".json.tmp"), path)
+            finally:
+                for temporary in temporary_paths:
+                    with suppress(FileNotFoundError):
+                        temporary.unlink()
+        return tuple(draft for draft, _expected_revision in drafts)
 
     def load(self, draft_id: str) -> OcrReviewDraft:
         """Load a draft and verify that its immutable base artifact still matches."""

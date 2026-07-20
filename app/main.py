@@ -2026,6 +2026,17 @@ def _bound_review_draft_revision_from_row(row: object) -> int | None:
     return draft.revision
 
 
+def _bound_review_draft_revisions(files: list[object]) -> dict[int, int | None]:
+    """Return the exact review-draft revision snapshot for a packet."""
+
+    return {
+        file_id: _bound_review_draft_revision_from_row(row)
+        for row in files
+        if (file_id := _batch_row_id(row)) is not None
+        and _ocr_artifact_reference_from_row(row) is not None
+    }
+
+
 def _stored_review_state(files: list[object]) -> dict[int, dict[str, object]]:
     """Return durable document-review corrections for uploaded files."""
 
@@ -2134,14 +2145,14 @@ def _review_draft_rows(
     return tuple(reviewed), tuple(excluded)
 
 
-def _persist_bound_review_draft(
+def _prepare_bound_review_draft(
     *,
     session_id: str,
     row: object,
     fields: dict[str, object],
     expected_revision: int | None | object = _USE_CURRENT_DRAFT_REVISION,
-) -> OcrReviewDraftReference | None:
-    """Persist one canonical draft when exact immutable OCR evidence is linked."""
+) -> tuple[OcrReviewDraft, OcrReviewDraftReference, int | None] | None:
+    """Build one canonical draft when exact immutable OCR evidence is linked."""
 
     file_id = _batch_row_id(row)
     artifact_reference = _ocr_artifact_reference_from_row(row)
@@ -2206,12 +2217,34 @@ def _persist_bound_review_draft(
         excluded_line_ids=excluded_line_ids,
         confirmed_field_keys=confirmed_field_keys,
     )
-    _ocr_review_draft_store.save(draft, expected_revision=cas_revision)
-    return OcrReviewDraftReference(
+    reference = OcrReviewDraftReference(
         draft_id=draft.draft_id,
         document_id=draft.document_id,
         base_artifact_id=draft.base_artifact_id,
     )
+    return draft, reference, cas_revision
+
+
+def _persist_bound_review_draft(
+    *,
+    session_id: str,
+    row: object,
+    fields: dict[str, object],
+    expected_revision: int | None | object = _USE_CURRENT_DRAFT_REVISION,
+) -> OcrReviewDraftReference | None:
+    """Persist one canonical draft when exact immutable OCR evidence is linked."""
+
+    prepared = _prepare_bound_review_draft(
+        session_id=session_id,
+        row=row,
+        fields=fields,
+        expected_revision=expected_revision,
+    )
+    if prepared is None:
+        return None
+    draft, reference, cas_revision = prepared
+    _ocr_review_draft_store.save(draft, expected_revision=cas_revision)
+    return reference
 
 
 def _persist_review_state(
@@ -2237,6 +2270,8 @@ def _persist_review_state(
         if (file_id := _batch_row_id(row)) is not None
     }
     expected_draft_revisions = expected_draft_revisions or {}
+    pending_updates: dict[int, dict[str, object]] = {}
+    pending_drafts: list[tuple[OcrReviewDraft, int | None]] = []
     for file_id, fields in state.items():
         row = rows_by_id.get(file_id)
         has_bound_draft = bool(
@@ -2260,7 +2295,7 @@ def _persist_review_state(
                 separators=(",", ":"),
             )
         }
-        draft_reference = _persist_bound_review_draft(
+        prepared_draft = _prepare_bound_review_draft(
             session_id=session_id,
             row=row,
             fields=fields,
@@ -2269,8 +2304,15 @@ def _persist_review_state(
                 _USE_CURRENT_DRAFT_REVISION,
             ),
         )
-        if draft_reference is not None:
+        if prepared_draft is not None:
+            draft, draft_reference, cas_revision = prepared_draft
+            pending_drafts.append((draft, cas_revision))
             values["ocr_review_draft_ref_json"] = draft_reference.model_dump_json()
+        pending_updates[file_id] = values
+        changed_ids.add(file_id)
+
+    _ocr_review_draft_store.save_many(tuple(pending_drafts))
+    for file_id, values in pending_updates.items():
         scoped_update = getattr(batch_files, "update_for_owner", None)
         if callable(scoped_update):
             updated = scoped_update(session_id, file_id, values)
@@ -2278,10 +2320,11 @@ def _persist_review_state(
             updated = batch_files.update(values, file_id)
         if updated is False:
             raise RuntimeError("OCR review state could not be linked to batch file")
+
+    for file_id in changed_ids:
         _document_bundle_cache.pop(file_id, None)
         _document_enrichment_complete_ids.discard(file_id)
         _ocr_verified_file_ids.discard(file_id)
-        changed_ids.add(file_id)
     return changed_ids
 
 
@@ -2316,6 +2359,53 @@ def _review_state_from_form(
             if isinstance(key, str) and isinstance(value, (str, int, float, bool))
         }
     return state
+
+
+def _review_draft_revisions_from_form(
+    form,
+    *,
+    active_file_id: int | None,
+) -> dict[int, int | None]:
+    """Parse the submitted all-document draft revision snapshot."""
+
+    raw_revisions = _form_text(form, "draft_review_revisions_json")
+    revisions: dict[int, int | None] = {}
+    if raw_revisions is not None:
+        try:
+            parsed = json.loads(raw_revisions)
+        except json.JSONDecodeError as exc:
+            raise ValueError("invalid OCR review draft revision map") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("OCR review draft revision map must be an object")
+        for raw_file_id, raw_revision in parsed.items():
+            try:
+                file_id = int(raw_file_id)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid OCR review draft file ID") from exc
+            if file_id <= 0 or isinstance(raw_revision, bool) or (
+                raw_revision is not None
+                and (not isinstance(raw_revision, int) or raw_revision < 0)
+            ):
+                raise ValueError("invalid OCR review draft revision")
+            revisions[file_id] = raw_revision
+
+    legacy_revision_text = (_form_text(form, "expected_revision") or "").strip()
+    try:
+        legacy_revision = int(legacy_revision_text) if legacy_revision_text else None
+    except ValueError as exc:
+        raise ValueError("invalid OCR review draft revision") from exc
+    if legacy_revision is not None and legacy_revision < 0:
+        raise ValueError("invalid OCR review draft revision")
+    if active_file_id is not None:
+        if raw_revisions is None:
+            revisions[active_file_id] = legacy_revision
+        elif (
+            legacy_revision_text
+            and revisions.get(active_file_id, _USE_CURRENT_DRAFT_REVISION)
+            != legacy_revision
+        ):
+            raise ValueError("active OCR review draft revision is inconsistent")
+    return revisions
 
 
 def _review_confirmation_truthy(value: object) -> bool:
@@ -6705,6 +6795,7 @@ async def get(session):
         page_results=_ocr_page_result_cache.get(int(primary_file["id"])),
         review_state=review_state,
         draft_revision=_bound_review_draft_revision_from_row(primary_file),
+        draft_revisions=_bound_review_draft_revisions(files),
         batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
             files,
             review_state,
@@ -6760,6 +6851,7 @@ async def post(request, session):
         )
         review_state[file_id] = fields
     _persist_review_state(session_id, files, review_state)
+    files = list(get_session_batch_files(session_id))
     active_file_id = _active_document_id_from_form(form)
     active_file = next(
         (row for row in files if _batch_row_id(row) == active_file_id),
@@ -6789,6 +6881,7 @@ async def post(request, session):
         ),
         review_state=review_state,
         draft_revision=_bound_review_draft_revision_from_row(active_file),
+        draft_revisions=_bound_review_draft_revisions(files),
         batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
             files,
             review_state,
@@ -6898,36 +6991,40 @@ async def post(request, session):
     )
 
     active_file_id = _active_document_id_from_form(form)
-    if active_file_id is not None:
-        previous_text = _ocr_cache.get(active_file_id)
-        _ocr_cache[active_file_id] = ocr_text
-        if previous_text is not None and previous_text != ocr_text:
-            _persist_review_override_page_cache(active_file_id, ocr_text)
-        _document_bundle_cache.pop(active_file_id, None)
-        _document_enrichment_complete_ids.discard(active_file_id)
-        _ocr_verified_file_ids.discard(active_file_id)
-        _session_file_map[active_file_id] = session_id
     review_state = _review_state_from_form(form, files)
-    expected_revision_text = (_form_text(form, "expected_revision") or "").strip()
     try:
-        expected_revision = (
-            int(expected_revision_text) if expected_revision_text else None
+        expected_draft_revisions = _review_draft_revisions_from_form(
+            form,
+            active_file_id=active_file_id,
         )
     except ValueError:
         return JSONResponse(
-            {"status": "invalid", "code": "invalid_ocr_review_draft_revision"},
-            status_code=400,
+            {"status": "conflict", "code": "invalid_ocr_review_draft_revisions"},
+            status_code=409,
+        )
+    required_revision_ids = {
+        file_id
+        for row in files
+        if (file_id := _batch_row_id(row)) is not None
+        and file_id in review_state
+        and _ocr_artifact_reference_from_row(row) is not None
+    }
+    missing_revision_ids = sorted(required_revision_ids - expected_draft_revisions.keys())
+    if missing_revision_ids:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "missing_ocr_review_draft_revisions",
+                "file_ids": missing_revision_ids,
+            },
+            status_code=409,
         )
     try:
         _persist_review_state(
             session_id,
             files,
             review_state,
-            expected_draft_revisions=(
-                {active_file_id: expected_revision}
-                if active_file_id is not None
-                else None
-            ),
+            expected_draft_revisions=expected_draft_revisions,
         )
     except OcrReviewDraftRevisionConflict as exc:
         return JSONResponse(
@@ -6938,6 +7035,15 @@ async def post(request, session):
             },
             status_code=409,
         )
+    if active_file_id is not None:
+        previous_text = _ocr_cache.get(active_file_id)
+        _ocr_cache[active_file_id] = ocr_text
+        if previous_text is not None and previous_text != ocr_text:
+            _persist_review_override_page_cache(active_file_id, ocr_text)
+        _document_bundle_cache.pop(active_file_id, None)
+        _document_enrichment_complete_ids.discard(active_file_id)
+        _ocr_verified_file_ids.discard(active_file_id)
+        _session_file_map[active_file_id] = session_id
     files = list(get_session_batch_files(session_id))
     pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
     confirmed_review_ids = _confirmed_ocr_review_file_ids(files, form, review_state)
@@ -6972,6 +7078,7 @@ async def post(request, session):
                 if target_file is not None
                 else None
             ),
+            draft_revisions=_bound_review_draft_revisions(files),
             batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
                 files,
                 review_state,
