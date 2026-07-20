@@ -11602,6 +11602,8 @@ def _verification_result_matches_segment(
 def _project_authoritative_segment_bundle(
     bundle: DocumentBundle,
     segment: DocumentPageSegment,
+    *,
+    only_segment: bool = False,
 ) -> DocumentBundle:
     """Return a read-only segment projection of the enriched verified bundle."""
 
@@ -11619,6 +11621,8 @@ def _project_authoritative_segment_bundle(
     projected.primary_goods_document_id = (
         document.document_id if projected.primary_goods_document else None
     )
+    if only_segment:
+        return projected
 
     for field_name in (
         "goods_candidates",
@@ -11963,10 +11967,12 @@ def SegmentDetailPanels(
         (segment.segment_id for segment in segments if 1 in segment.page_range),
         segments[0].segment_id,
     )
+    only_segment = len(segments) == 1
     for segment in segments:
         segment_bundle = _project_authoritative_segment_bundle(
             evidence_bundle,
             segment,
+            only_segment=only_segment,
         )
         document = segment_bundle.documents[0] if segment_bundle.documents else None
         schema = get_review_schema(segment.document_type)
