@@ -234,6 +234,7 @@ from customs_assistant.batch.ocr_artifacts import (
     OcrArtifactStore,
     OcrReviewDraft,
     OcrReviewDraftReference,
+    OcrReviewDraftRevisionConflict,
     OcrReviewDraftStore,
     canonicalize_layout_artifact,
 )
@@ -2001,6 +2002,27 @@ def _bound_review_state_from_row(row: object) -> dict[str, object] | None:
     return dict(draft.scalar_corrections)
 
 
+def _bound_review_draft_revision_from_row(row: object) -> int | None:
+    """Return the revision of the exact owner-row-bound OCR review draft."""
+
+    draft_reference = _ocr_review_draft_reference_from_row(row)
+    artifact_reference = _ocr_artifact_reference_from_row(row)
+    if draft_reference is None or artifact_reference is None:
+        return None
+    if draft_reference.base_artifact_id != artifact_reference.artifact_id:
+        return None
+    try:
+        draft = _ocr_review_draft_store.load(draft_reference.draft_id)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    if (
+        draft.document_id != draft_reference.document_id
+        or draft.base_artifact_id != draft_reference.base_artifact_id
+    ):
+        return None
+    return draft.revision
+
+
 def _stored_review_state(files: list[object]) -> dict[int, dict[str, object]]:
     """Return durable document-review corrections for uploaded files."""
 
@@ -2033,6 +2055,7 @@ def _stored_review_state(files: list[object]) -> dict[int, dict[str, object]]:
 
 _REVIEW_DRAFT_CURRENCY_RE = re.compile(r"\b([A-Z]{3})\b")
 _REVIEW_DRAFT_NUMBER_RE = re.compile(r"-?\d[\d\s.,]*")
+_USE_CURRENT_DRAFT_REVISION = object()
 
 
 def _review_draft_exact_number(
@@ -2113,6 +2136,7 @@ def _persist_bound_review_draft(
     session_id: str,
     row: object,
     fields: dict[str, object],
+    expected_revision: int | None | object = _USE_CURRENT_DRAFT_REVISION,
 ) -> OcrReviewDraftReference | None:
     """Persist one canonical draft when exact immutable OCR evidence is linked."""
 
@@ -2162,19 +2186,24 @@ def _persist_bound_review_draft(
         if key in {"field_document_review_confirmed", "field_goods_candidates_reviewed"}
         and _review_confirmation_truthy(value)
     )
-    expected_revision = current.revision if current is not None else None
+    if expected_revision is _USE_CURRENT_DRAFT_REVISION:
+        cas_revision = current.revision if current is not None else None
+    elif expected_revision is None or isinstance(expected_revision, int):
+        cas_revision = expected_revision
+    else:
+        raise TypeError("expected OCR review draft revision must be an integer or None")
     draft = OcrReviewDraft(
         draft_id=draft_id,
         document_id=artifact.document_id,
         base_artifact_id=artifact.artifact_id,
         base_artifact_sha256=artifact.artifact_id,
-        revision=0 if current is None else current.revision + 1,
+        revision=0 if cas_revision is None else cas_revision + 1,
         scalar_corrections=scalar_corrections,
         reviewed_rows=reviewed_rows,
         excluded_line_ids=excluded_line_ids,
         confirmed_field_keys=confirmed_field_keys,
     )
-    _ocr_review_draft_store.save(draft, expected_revision=expected_revision)
+    _ocr_review_draft_store.save(draft, expected_revision=cas_revision)
     return OcrReviewDraftReference(
         draft_id=draft.draft_id,
         document_id=draft.document_id,
@@ -2186,6 +2215,8 @@ def _persist_review_state(
     session_id: str,
     files: list[object],
     state: dict[int, dict[str, object]],
+    *,
+    expected_draft_revisions: dict[int, int | None] | None = None,
 ) -> set[int]:
     """Persist changed reviewer corrections and invalidate derived document caches."""
 
@@ -2202,6 +2233,7 @@ def _persist_review_state(
         for row in files
         if (file_id := _batch_row_id(row)) is not None
     }
+    expected_draft_revisions = expected_draft_revisions or {}
     for file_id, fields in state.items():
         row = rows_by_id.get(file_id)
         has_bound_draft = bool(
@@ -2211,7 +2243,11 @@ def _persist_review_state(
         if (
             file_id not in session_file_ids
             or row is None
-            or (stored.get(file_id) == fields and has_bound_draft)
+            or (
+                stored.get(file_id) == fields
+                and has_bound_draft
+                and file_id not in expected_draft_revisions
+            )
         ):
             continue
         values = {
@@ -2225,6 +2261,10 @@ def _persist_review_state(
             session_id=session_id,
             row=row,
             fields=fields,
+            expected_revision=expected_draft_revisions.get(
+                file_id,
+                _USE_CURRENT_DRAFT_REVISION,
+            ),
         )
         if draft_reference is not None:
             values["ocr_review_draft_ref_json"] = draft_reference.model_dump_json()
@@ -6642,6 +6682,7 @@ async def get(session):
         triage_result=_triage_cache.get(int(primary_file["id"])),
         page_results=_ocr_page_result_cache.get(int(primary_file["id"])),
         review_state=review_state,
+        draft_revision=_bound_review_draft_revision_from_row(primary_file),
         batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
             files,
             review_state,
@@ -6725,6 +6766,7 @@ async def post(request, session):
             review_state,
         ),
         review_state=review_state,
+        draft_revision=_bound_review_draft_revision_from_row(active_file),
         batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
             files,
             review_state,
@@ -6862,6 +6904,7 @@ async def post(request, session):
             t("ocr.manual_review_fallback"),
         )
         warning = t("ocr.pending_review_warning").format(count=len(pending_review_ids))
+        target_file = _get_session_batch_file(session_id, int(target_file_id))
         return OcrVerificationPanel(
             int(target_file_id),
             extracted_text=target_text,
@@ -6872,6 +6915,11 @@ async def post(request, session):
             warning_message=warning,
             confirmed_file_ids=set(confirmed_review_ids),
             review_state=review_state,
+            draft_revision=(
+                _bound_review_draft_revision_from_row(target_file)
+                if target_file is not None
+                else None
+            ),
             batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
                 files,
                 review_state,
@@ -7029,8 +7077,39 @@ async def post(request, session):
     )
     if not active_file:
         return Response(status_code=404)
+    expected_revision_text = (_form_text(form, "expected_revision") or "").strip()
+    try:
+        expected_revision = (
+            int(expected_revision_text) if expected_revision_text else None
+        )
+    except ValueError:
+        return JSONResponse(
+            {"status": "invalid", "code": "invalid_ocr_review_draft_revision"},
+            status_code=400,
+        )
+    if expected_revision is not None and expected_revision < 0:
+        return JSONResponse(
+            {"status": "invalid", "code": "invalid_ocr_review_draft_revision"},
+            status_code=400,
+        )
     review_state = _review_state_from_form(form, files)
-    _persist_review_state(session_id, files, review_state)
+    active_review_state = {file_id: review_state.get(file_id, {})}
+    try:
+        _persist_review_state(
+            session_id,
+            files,
+            active_review_state,
+            expected_draft_revisions={file_id: expected_revision},
+        )
+    except OcrReviewDraftRevisionConflict as exc:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "ocr_review_draft_revision_conflict",
+                "current_revision": exc.current_revision,
+            },
+            status_code=409,
+        )
     raw_text = (
         _form_text(form, "ocr_text_raw")
         or _form_text(form, "ocr_text")
@@ -7043,7 +7122,17 @@ async def post(request, session):
     _ocr_verified_file_ids.discard(file_id)
     _ocr_execution_state.pop(file_id, None)
     _session_file_map[file_id] = session_id
-    return Response(status_code=204)
+    refreshed_file = _get_session_batch_file(session_id, file_id)
+    return JSONResponse(
+        {
+            "status": "saved",
+            "revision": (
+                _bound_review_draft_revision_from_row(refreshed_file)
+                if refreshed_file is not None
+                else None
+            ),
+        }
+    )
 
 
 @rt("/batch/verify/{file_id}")
@@ -7086,6 +7175,7 @@ async def get(file_id: int, session):
             for file_record in files
         ),
         review_state=_stored_review_state(files),
+        draft_revision=_bound_review_draft_revision_from_row(active_file),
     )
 
 

@@ -7913,6 +7913,7 @@ def OcrTextPanel(
     file_is_primary: bool = False,
     primary_file_selected_elsewhere: bool = False,
     review_state: dict[int, dict[str, object]] | None = None,
+    draft_revision: int | None = None,
 ) -> object:
     """Render the structured OCR review panel.
 
@@ -7937,8 +7938,13 @@ def OcrTextPanel(
     var hidden = document.getElementById('ocr-text-hidden');
     var filenameInput = document.getElementById('document-filename');
     var fileIdInput = document.getElementById('document-file-id');
+    var draftRevisionInput = document.getElementById('ocr-draft-expected-revision');
+    var draftStatus = document.getElementById('ocr-draft-save-status');
+    var draftReloadButton = document.getElementById('ocr-draft-conflict-reload');
     var evidenceTimer = null;
     var draftTimer = null;
+    var draftRequestInFlight = false;
+    var pendingDraftText = null;
     window.__batchReviewFieldCache = window.__batchReviewFieldCache || {initial_review_state};
     window.__batchVerifyMode = window.__batchVerifyMode || 'side-by-side';
     window.__batchOcrReviewEditorLabels = {{
@@ -7953,6 +7959,13 @@ def OcrTextPanel(
         sourceRow: {json.dumps(t("batch.source_row"))},
         remove: {json.dumps(t("batch.remove_line_item"))},
         manualLine: {json.dumps(t("batch.manual_line_item"))}
+    }};
+    var draftStatusLabels = {{
+        idle: {json.dumps(t("batch.ocr_draft_autosave_idle"))},
+        saving: {json.dumps(t("batch.ocr_draft_autosave_saving"))},
+        saved: {json.dumps(t("batch.ocr_draft_autosave_saved"))},
+        conflict: {json.dumps(t("batch.ocr_draft_autosave_conflict"))},
+        error: {json.dumps(t("batch.ocr_draft_autosave_failed"))}
     }};
 
     function currentFileId() {{
@@ -8000,15 +8013,64 @@ def OcrTextPanel(
         clearTimeout(draftTimer);
         draftTimer = setTimeout(function() {{
             if (!fileIdInput || !fileIdInput.value) return;
+            if (draftRequestInFlight) {{
+                pendingDraftText = text || '';
+                setDraftSaveState('saving');
+                return;
+            }}
+            sendDraft(text || '');
+        }}, 250);
+    }}
+
+    function setDraftSaveState(state) {{
+        if (!draftStatus) return;
+        draftStatus.setAttribute('data-ocr-draft-save-state', state);
+        draftStatus.setAttribute('role', state === 'conflict' || state === 'error' ? 'alert' : 'status');
+        var label = draftStatus.querySelector('[data-ocr-draft-save-label]');
+        if (label) label.textContent = draftStatusLabels[state] || draftStatusLabels.idle;
+        if (draftReloadButton) draftReloadButton.hidden = state !== 'conflict';
+    }}
+
+    function sendDraft(text) {{
+            draftRequestInFlight = true;
+            window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            window.flushBatchReviewState && window.flushBatchReviewState();
+            setDraftSaveState('saving');
             var payload = new URLSearchParams();
             payload.set('document_file_id', fileIdInput.value);
             payload.set('ocr_text', text || '');
+            payload.set('expected_revision', draftRevisionInput ? draftRevisionInput.value : '');
+            var reviewState = reviewStateInput();
+            if (reviewState) payload.set('field_review_state_json', reviewState.value || '{{}}');
             fetch('/batch/ocr/draft', {{
                 method: 'POST',
                 headers: {{'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'}},
                 body: payload.toString()
-            }}).catch(function() {{}});
-        }}, 250);
+            }}).then(function(resp) {{
+                return resp.json().catch(function() {{ return {{}}; }}).then(function(data) {{
+                    if (resp.status === 409) {{
+                        window.__batchOcrDraftConflict = true;
+                        pendingDraftText = null;
+                        setDraftSaveState('conflict');
+                        return;
+                    }}
+                    if (!resp.ok) throw new Error('OCR draft autosave failed');
+                    if (draftRevisionInput && Number.isInteger(data.revision)) {{
+                        draftRevisionInput.value = String(data.revision);
+                    }}
+                    window.__batchOcrDraftConflict = false;
+                    setDraftSaveState('saved');
+                }});
+            }}).catch(function() {{
+                setDraftSaveState('error');
+            }}).finally(function() {{
+                draftRequestInFlight = false;
+                if (pendingDraftText !== null && !window.__batchOcrDraftConflict) {{
+                    var nextText = pendingDraftText;
+                    pendingDraftText = null;
+                    sendDraft(nextText);
+                }}
+            }});
     }}
     window.refreshBatchDocumentEvidence = refreshEvidencePanel;
     window.syncBatchHiddenText = syncHiddenText;
@@ -8860,6 +8922,10 @@ def OcrTextPanel(
                     window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(e.target.closest('#document-evidence-panel'));
                 }}
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+                var activeHiddenText = document.getElementById('ocr-text-hidden');
+                window.persistBatchOcrDraft && window.persistBatchOcrDraft(
+                    activeHiddenText ? activeHiddenText.value : ''
+                );
                 if (e.target.name === 'field_document_type') {{
                     window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(hidden ? hidden.value : '');
                 }}
@@ -8919,12 +8985,36 @@ def OcrTextPanel(
             id="document-file-id",
             value="" if file_id is None else str(file_id),
         ),
+        Input(
+            type="hidden",
+            name="expected_revision",
+            id="ocr-draft-expected-revision",
+            value="" if draft_revision is None else str(draft_revision),
+        ),
         Textarea(
             normalized_text,
             name="ocr_text",
             id="ocr-text-hidden",
             style="display:none;",
             aria_hidden="true",
+        ),
+        Div(
+            Span(
+                t("batch.ocr_draft_autosave_idle"),
+                data_ocr_draft_save_label="true",
+            ),
+            Button(
+                t("batch.ocr_draft_autosave_reload"),
+                type="button",
+                id="ocr-draft-conflict-reload",
+                cls="btn btn-sm btn-outline-danger",
+                hidden="hidden",
+                onclick="window.location.reload()",
+            ),
+            id="ocr-draft-save-status",
+            cls="vibe-ocr-draft-save-status",
+            data_ocr_draft_save_state="idle",
+            aria_live="polite",
         ),
         Textarea(
             initial_review_state,
@@ -14145,6 +14235,7 @@ def OcrVerificationPanel(
     confirmed_file_ids: set[int] | None = None,
     review_state: dict[int, dict[str, object]] | None = None,
     batch_confirmable_file_ids: set[int] | None = None,
+    draft_revision: int | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -14793,6 +14884,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     file_is_primary=active_file_is_primary,
                     primary_file_selected_elsewhere=primary_file_selected_elsewhere,
                     review_state=review_state,
+                    draft_revision=draft_revision,
                 ),
                 cls="verification-split",
                 id="verification-split",
