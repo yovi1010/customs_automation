@@ -278,6 +278,39 @@ def test_multi_page_layout_combination_retains_page_and_table_ids() -> None:
     assert len({page.page_id for page in combined.pages}) == 2
 
 
+def test_preview_combination_rebases_provider_local_page_and_cell_ids() -> None:
+    """Per-page provider artifacts must retain unique source-page identities."""
+
+    from customs_assistant.batch.ocr_artifacts import combine_layout_artifacts
+
+    extractor = DocumentExtractor()
+    first = _validate_model(_require_layout_model(), invoice_layout_payload())
+    second = _validate_model(_require_layout_model(), invoice_layout_payload())
+    rebased_second = extractor._rebase_preview_layout_artifact(
+        second,
+        page_number=2,
+    )
+
+    assert rebased_second is not None
+    combined = combine_layout_artifacts(
+        [first, rebased_second],
+        source_content=b"synthetic-two-page-preview",
+        run_id="run-preview",
+        normalized_text="selected page one\fselected page two",
+    )
+
+    assert combined.normalized_text == "selected page one\fselected page two"
+    assert [page.page_number for page in combined.pages] == [1, 2]
+    assert [page.page_id for page in combined.pages] == ["page-1", "page-2"]
+    assert len({page.tables[0].table_id for page in combined.pages}) == 2
+    assert combined.pages[1].tables[0].raw_provider_id == "table-1"
+    assert {cell.page_number for cell in combined.pages[1].tables[0].cells} == {2}
+    assert all(
+        cell.cell_id.startswith(combined.pages[1].tables[0].table_id)
+        for cell in combined.pages[1].tables[0].cells
+    )
+
+
 def test_multi_page_combination_retains_failed_page_warning() -> None:
     """A failed page remains explicit instead of disappearing from a packet."""
 

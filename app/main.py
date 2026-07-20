@@ -229,7 +229,11 @@ from customs_assistant.batch.models import (
     UploadedInvoice,
 )
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
-from customs_assistant.batch.ocr_artifacts import OcrArtifactStore, canonicalize_layout_artifact
+from customs_assistant.batch.ocr_artifacts import (
+    OcrArtifactReference,
+    OcrArtifactStore,
+    canonicalize_layout_artifact,
+)
 from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
 from customs_assistant.batch.retention import (
@@ -5838,6 +5842,71 @@ def _ocr_provider_config_version() -> str:
     return get_settings().ocr_provider_config_version
 
 
+def _ocr_artifact_reference_from_row(
+    row: object,
+) -> OcrArtifactReference | None:
+    """Return a validated durable OCR artifact reference from one batch file."""
+
+    raw = str(_batch_row_value(row, "ocr_artifact_ref_json", "") or "")
+    if not raw:
+        return None
+    try:
+        return OcrArtifactReference.model_validate_json(raw)
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid OCR artifact reference for batch file %s",
+            _batch_row_value(row, "id", "unknown"),
+        )
+        return None
+
+
+def _load_persisted_ocr_artifact(row: object) -> OcrLayoutArtifact | None:
+    """Load linked immutable OCR evidence, with legacy source lookup fallback."""
+
+    source_hash = (
+        str(_batch_row_value(row, "checksum_sha256", "") or "")
+        or hashlib.sha256(_batch_file_content(row)).hexdigest()
+    )
+    reference = _ocr_artifact_reference_from_row(row)
+    if reference is not None and reference.source_sha256 == source_hash:
+        try:
+            artifact = _ocr_layout_artifact_store.load(reference.artifact_id)
+        except (OSError, ValueError, json.JSONDecodeError):
+            logger.warning(
+                "Linked OCR artifact could not be loaded for batch file %s",
+                _batch_row_value(row, "id", "unknown"),
+            )
+        else:
+            if (
+                artifact.source_sha256 == source_hash
+                and artifact.schema_version == reference.schema_version
+                and artifact.provider_config_version == _ocr_provider_config_version()
+            ):
+                return artifact
+    return _ocr_layout_artifact_store.find_by_source_sha256(
+        source_hash,
+        provider_config_version=_ocr_provider_config_version(),
+    )
+
+
+def _persist_ocr_artifact_reference(
+    *,
+    session_id: str,
+    file_id: int,
+    reference: OcrArtifactReference,
+) -> None:
+    """Link one owner-scoped batch file to persisted immutable OCR evidence."""
+
+    values = {"ocr_artifact_ref_json": reference.model_dump_json()}
+    scoped_update = getattr(batch_files, "update_for_owner", None)
+    if callable(scoped_update):
+        updated = scoped_update(session_id, file_id, values)
+    else:
+        updated = batch_files.update(values, file_id)
+    if updated is False:
+        raise RuntimeError("OCR artifact reference could not be linked to batch file")
+
+
 def _ocr_content_cache_key(row: object, session_id: str) -> tuple[str, str, str]:
     """Return an owner-scoped content/provider cache key for one upload."""
 
@@ -5939,11 +6008,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     if file_id in _ocr_cache:
         text_data = _ocr_cache[file_id]
         if file_id not in _ocr_layout_artifact_cache:
-            source_hash = hashlib.sha256(_batch_file_content(row)).hexdigest()
-            persisted_artifact = _ocr_layout_artifact_store.find_by_source_sha256(
-                source_hash,
-                provider_config_version=_ocr_provider_config_version(),
-            )
+            persisted_artifact = _load_persisted_ocr_artifact(row)
             if persisted_artifact is not None:
                 _ocr_layout_artifact_cache[file_id] = persisted_artifact
         if file_id not in _triage_cache:
@@ -5968,10 +6033,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     content_cache_key = _ocr_content_cache_key(row, session_id)
     cached_preview = _ocr_content_cache.get(content_cache_key)
     if cached_preview is None:
-        persisted_artifact = _ocr_layout_artifact_store.find_by_source_sha256(
-            content_cache_key[1],
-            provider_config_version=content_cache_key[2],
-        )
+        persisted_artifact = _load_persisted_ocr_artifact(row)
         if persisted_artifact is not None and persisted_artifact.normalized_text.strip():
             cached_preview = _OcrPreviewCacheEntry(
                 text=persisted_artifact.normalized_text,
@@ -6027,7 +6089,12 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
             run_id=f"batch-file-{file_id}-ocr",
             provider_config_version=_ocr_provider_config_version(),
         )
-        _ocr_layout_artifact_store.save(canonical_artifact)
+        artifact_reference = _ocr_layout_artifact_store.save(canonical_artifact)
+        _persist_ocr_artifact_reference(
+            session_id=session_id,
+            file_id=file_id,
+            reference=artifact_reference,
+        )
         _ocr_layout_artifact_cache[file_id] = canonical_artifact
     _ocr_content_cache[content_cache_key] = _OcrPreviewCacheEntry(
         text=text_data,
@@ -6148,6 +6215,7 @@ async def post(files: list[UploadFile], session):
                     size_bytes=intake_record.size_bytes,
                     storage_uri=intake_record.storage_uri or "",
                     immutable_lineage_json=intake_record.lineage_json(),
+                    ocr_artifact_ref_json="",
                     review_state_json="",
                 )
                 existing.append({"filename": validated.filename, "content": validated.content})
