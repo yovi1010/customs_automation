@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import customs_assistant.batch.ocr_artifacts as ocr_artifacts_module
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentInput,
@@ -79,6 +81,67 @@ def test_content_addressed_round_trip_preserves_layout(tmp_path) -> None:
     assert restored.pages[0].reading_order == ["p1-b-title"]
     assert restored.pages[0].tables[0].cells[0].row_span == 2
     assert restored.pages[0].tables[0].cells[0].column_span == 3
+
+
+def test_metadata_only_duplicate_artifact_save_reuses_existing_content(tmp_path) -> None:
+    store = OcrArtifactStore(tmp_path)
+    first = _artifact()
+    duplicate = first.model_copy(
+        update={"run_id": "run-duplicate", "created_at": "2026-07-20T12:00:00+00:00"}
+    )
+    original_reference = store.save(first)
+    original_bytes = (tmp_path / f"{first.artifact_id}.json").read_bytes()
+
+    duplicate_reference = store.save(duplicate)
+
+    assert duplicate_reference == original_reference
+    assert (tmp_path / f"{first.artifact_id}.json").read_bytes() == original_bytes
+
+
+def test_concurrent_duplicate_artifact_saves_publish_once_without_temp_files(
+    tmp_path,
+) -> None:
+    store = OcrArtifactStore(tmp_path)
+    artifact = _artifact()
+    variants = tuple(
+        artifact.model_copy(
+            update={
+                "run_id": f"concurrent-run-{index}",
+                "created_at": f"2026-07-20T12:00:{index:02d}+00:00",
+            }
+        )
+        for index in range(8)
+    )
+
+    with ThreadPoolExecutor(max_workers=len(variants)) as executor:
+        references = tuple(executor.map(store.save, variants))
+
+    assert {reference.artifact_id for reference in references} == {artifact.artifact_id}
+    assert store.load(artifact.artifact_id).artifact_id == artifact.artifact_id
+    assert not tuple(tmp_path.glob("*.tmp"))
+
+
+def test_artifact_identity_collision_with_different_content_fails_closed(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    store = OcrArtifactStore(tmp_path)
+    forced_id = "a" * 64
+    first = _artifact().model_copy(update={"artifact_id": forced_id})
+    different = _mismatched_total_artifact().model_copy(update={"artifact_id": forced_id})
+    monkeypatch.setattr(
+        ocr_artifacts_module,
+        "artifact_content_hash",
+        lambda _artifact: forced_id,
+    )
+    store.save(first)
+    original_bytes = (tmp_path / f"{forced_id}.json").read_bytes()
+
+    with pytest.raises(ValueError, match="different content"):
+        store.save(different)
+
+    assert (tmp_path / f"{forced_id}.json").read_bytes() == original_bytes
+    assert not tuple(tmp_path.glob("*.tmp"))
 
 
 def test_layout_extraction_json_round_trip_preserves_value_and_coverage_identity() -> None:
