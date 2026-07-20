@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import pytest
@@ -144,6 +145,72 @@ def test_review_draft_compare_and_swap_rejects_stale_save(tmp_path: Path) -> Non
     assert conflict.value.expected_revision == 0
     assert conflict.value.current_revision == 1
     assert draft_store.load(initial.draft_id) == updated
+
+
+def test_multi_draft_compare_and_swap_checks_every_revision_before_writing(
+    tmp_path: Path,
+) -> None:
+    artifact_store, draft_store = _stores(tmp_path)
+    artifact = _artifact(artifact_store)
+    first = _draft(artifact).model_copy(update={"draft_id": "packet:first"})
+    second = _draft(artifact).model_copy(update={"draft_id": "packet:second"})
+    draft_store.save_many(((first, None), (second, None)))
+    newer_second = second.model_copy(
+        update={"revision": 1, "scalar_corrections": {"invoice.number": "NEWER"}}
+    )
+    draft_store.save(newer_second, expected_revision=0)
+    proposed_first = first.model_copy(
+        update={"revision": 1, "scalar_corrections": {"invoice.number": "PROPOSED"}}
+    )
+    stale_second = second.model_copy(
+        update={"revision": 1, "scalar_corrections": {"invoice.number": "STALE"}}
+    )
+
+    with pytest.raises(OcrReviewDraftRevisionConflict):
+        draft_store.save_many(((proposed_first, 0), (stale_second, 0)))
+
+    assert draft_store.load(first.draft_id) == first
+    assert draft_store.load(second.draft_id) == newer_second
+
+
+def test_concurrent_multi_draft_saves_use_one_lock_order_without_deadlock(
+    tmp_path: Path,
+) -> None:
+    artifact_store, draft_store = _stores(tmp_path)
+    artifact = _artifact(artifact_store)
+    first = _draft(artifact).model_copy(update={"draft_id": "packet:first"})
+    second = _draft(artifact).model_copy(update={"draft_id": "packet:second"})
+    draft_store.save_many(((first, None), (second, None)))
+
+    def save_pair(label: str, *, reverse: bool) -> str:
+        proposed_first = first.model_copy(
+            update={"revision": 1, "scalar_corrections": {"writer": label}}
+        )
+        proposed_second = second.model_copy(
+            update={"revision": 1, "scalar_corrections": {"writer": label}}
+        )
+        operations = (
+            ((proposed_second, 0), (proposed_first, 0))
+            if reverse
+            else ((proposed_first, 0), (proposed_second, 0))
+        )
+        try:
+            draft_store.save_many(operations)
+        except OcrReviewDraftRevisionConflict:
+            return "conflict"
+        return "saved"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first_result = executor.submit(save_pair, "first", reverse=False)
+        second_result = executor.submit(save_pair, "second", reverse=True)
+        results = {
+            first_result.result(timeout=5),
+            second_result.result(timeout=5),
+        }
+
+    assert results == {"saved", "conflict"}
+    assert draft_store.load(first.draft_id).revision == 1
+    assert draft_store.load(second.draft_id).revision == 1
 
 
 def test_review_draft_never_mutates_or_rewrites_source_ocr_artifact(tmp_path: Path) -> None:
