@@ -15,6 +15,7 @@ from app.pages.batch.fasthtml_routes import (
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentPageSegment,
+    DocumentReconciler,
     DocumentRecord,
     DocumentRole,
     DocumentTriageGroup,
@@ -204,6 +205,68 @@ def test_projection_preserves_only_authoritative_segment_review_state() -> None:
     assert page_2.field_verifications[0].results[0].verdict is FieldVerificationVerdict.NOT_CHECKED
     assert len(bundle.documents) == 2
     assert len(bundle.field_verifications) == 2
+
+
+def test_single_segment_panel_keeps_parent_scoped_deterministic_invoice_data() -> None:
+    """A one-segment review must not discard parent-PDF facts without page IDs."""
+
+    set_lang("en")
+    ocr_text = """
+    COMMERCIAL INVOICE
+    INVOICE NO.: INV-SINGLE-001
+    DATE: AUG.10,2020
+    <table>
+      <tr><th>DESCRIPTION OF GOODS</th><th>QUANTITY</th><th>UNIT PRICE</th><th>AMOUNT</th></tr>
+      <tr><td rowspan="2">PHOSPHORIC ACID 85% FOOD GRADE</td><td>13.3MT/380DRUMS</td><td>USD810/MT</td><td>USD 10,773.00</td></tr>
+      <tr><td>39.6MT/24 IBC DRUMS</td><td>USD785/MT</td><td>USD 31,086.00</td></tr>
+      <tr><td>TOTAL</td><td>52.9MT/404 DRUMS</td><td></td><td>USD 41,859.00</td></tr>
+    </table>
+    """
+    bundle = DocumentReconciler(parallel_enabled=False).reconcile_text(
+        ocr_text,
+        filename=_FILENAME,
+        source_type="mistral_ocr",
+    )
+    assert len(bundle.goods_candidates) == 2
+    assert all(
+        provenance.page_number is None
+        for candidate in bundle.goods_candidates
+        for provenance in candidate.provenance
+    )
+    triage = DocumentTriageResult(
+        filename=_FILENAME,
+        groups=[
+            DocumentTriageGroup(
+                filename=_FILENAME,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                page_range=[1],
+            )
+        ],
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            ocr_text,
+            filename=_FILENAME,
+            file_id=41,
+            evidence_bundle=bundle,
+            triage_result=triage,
+            page_results=[
+                OcrPageResult(
+                    page_number=1,
+                    source="mistral_ocr",
+                    text=ocr_text,
+                )
+            ],
+        )
+    )
+    segment_html = _segment_html(html, "file-41-pages-1")
+
+    assert segment_html.count('data-goods-candidate-item="true"') == 2
+    assert 'value="INV-SINGLE-001"' in segment_html
+    assert "USD 41,859.00" in segment_html
 
 
 def test_segmented_panel_renders_disputed_and_not_checked_states_without_false_clean_copy() -> None:
