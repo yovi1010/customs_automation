@@ -5,16 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, Self
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow  # noqa: TC001
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageLayout
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
 
 class OcrArtifactReference(BaseModel):
@@ -23,6 +26,53 @@ class OcrArtifactReference(BaseModel):
     artifact_id: str
     source_sha256: str
     schema_version: str
+
+
+class OcrReviewDraft(BaseModel):
+    """Durable reviewer edits bound to one immutable OCR artifact revision."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["ocr_review_draft.v1"] = "ocr_review_draft.v1"
+    draft_id: str = Field(min_length=1)
+    document_id: str = Field(min_length=1)
+    base_artifact_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    base_artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    revision: int = Field(ge=0)
+    scalar_corrections: dict[str, str] = Field(default_factory=dict)
+    reviewed_rows: tuple[ReviewedGoodsRow, ...] = ()
+    excluded_line_ids: tuple[str, ...] = ()
+    confirmed_field_keys: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_review_identity(self) -> Self:
+        """Reject ambiguous row and review-state identities."""
+
+        if any(not key for key in self.scalar_corrections):
+            raise ValueError("scalar correction keys must be non-empty")
+        row_ids = [row.line_id for row in self.reviewed_rows]
+        if len(row_ids) != len(set(row_ids)):
+            raise ValueError("reviewed row line_ids must be unique")
+        if any(not line_id for line_id in self.excluded_line_ids):
+            raise ValueError("excluded line IDs must be non-empty")
+        if len(self.excluded_line_ids) != len(set(self.excluded_line_ids)):
+            raise ValueError("excluded line IDs must be unique")
+        if any(not field_key for field_key in self.confirmed_field_keys):
+            raise ValueError("confirmed field keys must be non-empty")
+        if len(self.confirmed_field_keys) != len(set(self.confirmed_field_keys)):
+            raise ValueError("confirmed field keys must be unique")
+        return self
+
+
+class OcrReviewDraftRevisionConflict(RuntimeError):
+    """Raised when an OCR review draft save uses a stale revision."""
+
+    def __init__(self, expected_revision: int | None, current_revision: int | None) -> None:
+        expected = "none" if expected_revision is None else str(expected_revision)
+        current = "none" if current_revision is None else str(current_revision)
+        super().__init__(f"stale OCR review draft revision: expected {expected}, current {current}")
+        self.expected_revision = expected_revision
+        self.current_revision = current_revision
 
 
 def _content_payload(artifact: OcrLayoutArtifact) -> dict[str, object]:
@@ -240,3 +290,109 @@ class OcrArtifactStore:
                 continue
             removed += 1
         return removed
+
+
+class OcrReviewDraftStore:
+    """Atomic filesystem persistence for revisioned OCR review drafts."""
+
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        artifact_store: OcrArtifactStore,
+        lock_timeout_seconds: float = 5.0,
+    ) -> None:
+        """Initialize a draft store bound to its immutable OCR artifact store."""
+
+        self.root = Path(root)
+        self.artifact_store = artifact_store
+        self.lock_timeout_seconds = lock_timeout_seconds
+
+    def save(
+        self,
+        draft: OcrReviewDraft,
+        *,
+        expected_revision: int | None,
+    ) -> OcrReviewDraft:
+        """Create or replace a draft only when its persisted revision matches."""
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self._path(draft.draft_id)
+        with _exclusive_file_lock(
+            path.with_suffix(".lock"),
+            timeout_seconds=self.lock_timeout_seconds,
+        ):
+            current = self._load_path(path, expected_draft_id=draft.draft_id)
+            current_revision = current.revision if current is not None else None
+            if expected_revision != current_revision:
+                raise OcrReviewDraftRevisionConflict(expected_revision, current_revision)
+            required_revision = 0 if current is None else current.revision + 1
+            if draft.revision != required_revision:
+                raise OcrReviewDraftRevisionConflict(draft.revision, required_revision)
+            if current is not None and (
+                draft.document_id != current.document_id
+                or draft.base_artifact_id != current.base_artifact_id
+                or draft.base_artifact_sha256 != current.base_artifact_sha256
+            ):
+                raise ValueError("OCR review draft source binding is immutable")
+            self._validate_artifact_binding(draft)
+            temporary = path.with_suffix(".json.tmp")
+            temporary.write_text(draft.model_dump_json(indent=2), encoding="utf-8")
+            os.replace(temporary, path)
+        return draft
+
+    def load(self, draft_id: str) -> OcrReviewDraft:
+        """Load a draft and verify that its immutable base artifact still matches."""
+
+        draft = self._load_path(self._path(draft_id), expected_draft_id=draft_id)
+        if draft is None:
+            raise FileNotFoundError(f"OCR review draft not found: {draft_id}")
+        self._validate_artifact_binding(draft)
+        return draft
+
+    def _load_path(
+        self,
+        path: Path,
+        *,
+        expected_draft_id: str,
+    ) -> OcrReviewDraft | None:
+        if not path.exists():
+            return None
+        draft = OcrReviewDraft.model_validate_json(path.read_text(encoding="utf-8"))
+        if draft.draft_id != expected_draft_id:
+            raise ValueError("persisted OCR review draft identity mismatch")
+        return draft
+
+    def _validate_artifact_binding(self, draft: OcrReviewDraft) -> None:
+        artifact = self.artifact_store.load(draft.base_artifact_id)
+        if artifact.document_id != draft.document_id:
+            raise ValueError("OCR review draft document does not match its base artifact")
+        if artifact_content_hash(artifact) != draft.base_artifact_sha256:
+            raise ValueError("OCR review draft base artifact hash does not match")
+
+    def _path(self, draft_id: str) -> Path:
+        if not draft_id:
+            raise ValueError("draft_id must be non-empty")
+        safe_id = hashlib.sha256(draft_id.encode("utf-8")).hexdigest()
+        return self.root / f"{safe_id}.json"
+
+
+@contextmanager
+def _exclusive_file_lock(path: Path, *, timeout_seconds: float) -> Iterator[None]:
+    """Serialize draft compare-and-swap writes across worker processes."""
+
+    deadline = time.monotonic() + timeout_seconds
+    descriptor: int | None = None
+    while descriptor is None:
+        try:
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"timed out waiting for OCR review draft lock: {path.name}") from None
+            time.sleep(0.01)
+    try:
+        yield
+    finally:
+        os.close(descriptor)
+        with suppress(FileNotFoundError):
+            path.unlink()

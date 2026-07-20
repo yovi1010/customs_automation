@@ -1074,9 +1074,19 @@ async def set_lang_hook(session):
 
 
 # Initialize logging
-log_file = setup_logging()
+_logging_settings = get_settings()
+log_file = setup_logging(
+    log_level=_logging_settings.log_level,
+    log_dir=_logging_settings.log_dir or str(ROOT_DIR / "logs"),
+    max_bytes=_logging_settings.log_max_bytes,
+    backup_count=_logging_settings.log_backup_count,
+)
 logger = logging.getLogger(__name__)
-logger.info(f"Customs Assistant FastHTML starting - logs: {log_file}")
+logger.info(
+    "application.starting",
+    extra={"event": "application.starting"},
+)
+sys.stderr.write(f"Customs Assistant log file: {log_file}\n")
 
 
 _runtime_readiness_lock = threading.RLock()
