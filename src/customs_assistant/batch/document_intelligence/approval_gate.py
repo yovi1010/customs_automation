@@ -104,6 +104,7 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
         )
     else:
         report = DocumentValidationEngine().validate_for_approval(bundle)
+        reviewed_projection_is_usable = _reviewed_projection_is_usable(snapshot)
         reviewed_rows_are_usable = any(
             row.description.strip()
             and (row.line_value is not None or row.quantity is not None)
@@ -114,6 +115,13 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
             if issue.severity is DocumentValidationSeverity.REVIEW_REQUIRED and issue.issue_id in resolved_warning_ids:
                 continue
             if issue.issue_id == "pre_decision_no_normalized_goods_lines" and reviewed_rows_are_usable:
+                continue
+            if reviewed_projection_is_usable and issue.issue_id in {
+                "invoice_line_extraction_not_checked",
+                "invoice_line_extraction_failed",
+                "invoice_line_coverage_incomplete",
+                "invoice_material_verifier_dispute",
+            }:
                 continue
             blockers.append(
                 MaterialApprovalBlocker(
@@ -203,6 +211,23 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
         checks_performed=checks_performed,
         blockers=deduped,
     )
+
+
+def _reviewed_projection_is_usable(snapshot: object) -> bool:
+    """Return whether a source-bound draft fully owns the reviewed line set."""
+
+    projection = getattr(snapshot, "reviewed_ocr_draft", None)
+    reviewed_rows = getattr(snapshot, "reviewed_rows", ())
+    base_hashes = getattr(snapshot, "base_artifact_hashes", {})
+    if projection is None or not reviewed_rows:
+        return False
+    if "field_goods_candidates_reviewed" not in projection.confirmed_field_keys:
+        return False
+    if base_hashes.get(f"ocr_review_draft:{projection.document_id}") != projection.content_sha256:
+        return False
+    if len(projection.included_source_candidate_ids) != len(reviewed_rows):
+        return False
+    return all(row.description.strip() and row.observation_ids for row in reviewed_rows)
 
 
 __all__ = [

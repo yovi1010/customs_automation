@@ -207,6 +207,9 @@ from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewedGoodsRow,
 )
 from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
+from customs_assistant.batch.document_intelligence.review_draft_projection import (
+    build_reviewed_ocr_draft_projection,
+)
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
@@ -5852,6 +5855,23 @@ def _build_finalized_uploaded_invoice(
         shipment_bundle.primary_goods_document or source_filename or "uploaded_invoice"
     )
     extension = source_filename.rsplit(".", 1)[-1].lower() if "." in source_filename else "pdf"
+    reviewed_ocr_draft = None
+    reviewed_ocr_rows = None
+    draft_reference = _ocr_review_draft_reference_from_row(resolved_primary_file)
+    artifact_reference = _ocr_artifact_reference_from_row(resolved_primary_file)
+    if draft_reference is not None or artifact_reference is not None:
+        if draft_reference is None or artifact_reference is None:
+            raise ValueError("Reviewed OCR state is missing its immutable artifact binding.")
+        if draft_reference.base_artifact_id != artifact_reference.artifact_id:
+            raise ValueError("Reviewed OCR draft and artifact bindings do not match.")
+        draft = _ocr_review_draft_store.load(draft_reference.draft_id)
+        artifact = _ocr_layout_artifact_store.load(artifact_reference.artifact_id)
+        reviewed_ocr_draft, reviewed_ocr_rows = build_reviewed_ocr_draft_projection(
+            draft=draft,
+            artifact=artifact,
+            candidates=shipment_bundle.goods_candidates,
+            declaration_lines=shipment_bundle.declaration_facts.goods.lines,
+        )
     return UploadedInvoice(
         filename=resolved_filename,
         file_type=extension,
@@ -5865,6 +5885,8 @@ def _build_finalized_uploaded_invoice(
         declaration_evidence_lineage=_declaration_lineage_for_files(files),
         document_bundle=shipment_bundle,
         document_validation_report=validation_report,
+        reviewed_ocr_draft=reviewed_ocr_draft,
+        reviewed_ocr_rows=reviewed_ocr_rows,
     )
 
 
@@ -6886,7 +6908,37 @@ async def post(request, session):
         _ocr_verified_file_ids.discard(active_file_id)
         _session_file_map[active_file_id] = session_id
     review_state = _review_state_from_form(form, files)
-    _persist_review_state(session_id, files, review_state)
+    expected_revision_text = (_form_text(form, "expected_revision") or "").strip()
+    try:
+        expected_revision = (
+            int(expected_revision_text) if expected_revision_text else None
+        )
+    except ValueError:
+        return JSONResponse(
+            {"status": "invalid", "code": "invalid_ocr_review_draft_revision"},
+            status_code=400,
+        )
+    try:
+        _persist_review_state(
+            session_id,
+            files,
+            review_state,
+            expected_draft_revisions=(
+                {active_file_id: expected_revision}
+                if active_file_id is not None
+                else None
+            ),
+        )
+    except OcrReviewDraftRevisionConflict as exc:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "ocr_review_draft_revision_conflict",
+                "current_revision": exc.current_revision,
+            },
+            status_code=409,
+        )
+    files = list(get_session_batch_files(session_id))
     pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
     confirmed_review_ids = _confirmed_ocr_review_file_ids(files, form, review_state)
     if pending_review_ids:

@@ -214,6 +214,8 @@ def _ensure_packet_review_state(job: BatchJob) -> None:
         owner_id=job.owner_id,
         bundle=job.document_bundle,
         validation_report=job.document_validation_report,
+        reviewed_ocr_draft=job.reviewed_ocr_draft,
+        reviewed_ocr_rows=job.reviewed_ocr_rows,
     )
     job.packet_snapshot_ledger = ledger
     job.packet_review_command_log = command_log
@@ -869,6 +871,8 @@ class BatchProcessor:
                 job.transport_data = invoice.transport_data
             if invoice.document_bundle is not None:
                 job.document_bundle = invoice.document_bundle
+            job.reviewed_ocr_draft = invoice.reviewed_ocr_draft
+            job.reviewed_ocr_rows = invoice.reviewed_ocr_rows
             if invoice.document_validation_report is not None:
                 job.document_validation_report = invoice.document_validation_report
                 job.packet_review_summary = build_packet_review_summary(

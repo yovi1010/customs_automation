@@ -68,12 +68,98 @@ class ReviewedDocumentRole(_SnapshotModel):
     document_type: str = Field(min_length=1)
 
 
+class ReviewedOcrExcludedRow(_SnapshotModel):
+    """One reviewer-excluded candidate bound to immutable OCR observations."""
+
+    line_id: str = Field(min_length=1)
+    source_candidate_id: str = Field(min_length=1)
+    observation_ids: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_observations(self) -> Self:
+        """Reject ambiguous duplicate source observations."""
+
+        if len(self.observation_ids) != len(set(self.observation_ids)):
+            raise ValueError("excluded OCR row observation IDs must be unique")
+        return self
+
+
+class ReviewedOcrDraftProjection(_SnapshotModel):
+    """Source-bound projection of one exact durable OCR review draft revision."""
+
+    schema_version: Literal["reviewed_ocr_draft_projection.v1"] = (
+        "reviewed_ocr_draft_projection.v1"
+    )
+    draft_id: str = Field(min_length=1)
+    draft_revision: int = Field(ge=0)
+    document_id: str = Field(min_length=1)
+    base_artifact_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    included_source_candidate_ids: tuple[str, ...] = ()
+    excluded_rows: tuple[ReviewedOcrExcludedRow, ...] = ()
+    reviewed_values: dict[str, str] = Field(default_factory=dict)
+    confirmed_field_keys: tuple[str, ...] = ()
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_projection(self) -> Self:
+        """Reject ambiguous dispositions and a forged projection digest."""
+
+        included = self.included_source_candidate_ids
+        excluded = tuple(item.source_candidate_id for item in self.excluded_rows)
+        if len(included) != len(set(included)) or len(excluded) != len(set(excluded)):
+            raise ValueError("OCR review candidate dispositions must be unique")
+        if set(included) & set(excluded):
+            raise ValueError("OCR review candidates cannot be included and excluded")
+        if len(self.confirmed_field_keys) != len(set(self.confirmed_field_keys)):
+            raise ValueError("OCR review confirmed field keys must be unique")
+        if any(not key for key in self.reviewed_values):
+            raise ValueError("OCR review value keys must be non-empty")
+        if self.content_sha256 != _reviewed_ocr_projection_hash(self):
+            raise ValueError("OCR review projection content hash mismatch")
+        object.__setattr__(self, "reviewed_values", _frozen_mapping(self.reviewed_values))
+        return self
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        draft_id: str,
+        draft_revision: int,
+        document_id: str,
+        base_artifact_id: str,
+        included_source_candidate_ids: tuple[str, ...],
+        excluded_rows: tuple[ReviewedOcrExcludedRow, ...],
+        reviewed_values: dict[str, str],
+        confirmed_field_keys: tuple[str, ...],
+    ) -> Self:
+        """Build a deterministic projection digest from reviewer dispositions."""
+
+        provisional = cls.model_construct(
+            schema_version="reviewed_ocr_draft_projection.v1",
+            draft_id=draft_id,
+            draft_revision=draft_revision,
+            document_id=document_id,
+            base_artifact_id=base_artifact_id,
+            included_source_candidate_ids=included_source_candidate_ids,
+            excluded_rows=excluded_rows,
+            reviewed_values=dict(sorted(reviewed_values.items())),
+            confirmed_field_keys=confirmed_field_keys,
+            content_sha256="0" * 64,
+        )
+        return cls.model_validate(
+            provisional.model_copy(
+                update={"content_sha256": _reviewed_ocr_projection_hash(provisional)}
+            )
+        )
+
+
 class ReviewedPacketSnapshot(_SnapshotModel):
     """Immutable, content-addressed projection of reviewed packet evidence."""
 
     schema_version: Literal[
         "reviewed_packet_snapshot.v1",
         "reviewed_packet_snapshot.v2",
+        "reviewed_packet_snapshot.v3",
     ] = "reviewed_packet_snapshot.v1"
     snapshot_id: str
     packet_id: str
@@ -92,6 +178,7 @@ class ReviewedPacketSnapshot(_SnapshotModel):
     reviewed_conflict_field_keys: tuple[str, ...] = ()
     reviewed_document_roles: tuple[ReviewedDocumentRole, ...] = ()
     reviewed_missing_information: tuple[str, ...] = ()
+    reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None
     issues: tuple[SnapshotIssue, ...] = ()
     schema_versions: dict[str, str] = Field(default_factory=dict)
     actor_id: str
@@ -109,6 +196,8 @@ class ReviewedPacketSnapshot(_SnapshotModel):
             or self.reviewed_missing_information
         ):
             raise ValueError("reviewed_packet_snapshot.v1 cannot contain reviewed graph evidence")
+        if self.reviewed_ocr_draft is not None and self.schema_version != "reviewed_packet_snapshot.v3":
+            raise ValueError("reviewed OCR draft projections require snapshot schema v3")
         if self.content_sha256 != _snapshot_content_hash(self):
             raise ValueError("snapshot content hash does not match reviewed content")
         object.__setattr__(self, "base_artifact_hashes", _frozen_mapping(self.base_artifact_hashes))
@@ -138,6 +227,7 @@ class ReviewedPacketSnapshot(_SnapshotModel):
         reviewed_conflict_field_keys: tuple[str, ...] = (),
         reviewed_document_roles: tuple[ReviewedDocumentRole, ...] = (),
         reviewed_missing_information: tuple[str, ...] = (),
+        reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None,
         issues: tuple[SnapshotIssue, ...] = (),
         schema_versions: dict[str, str] | None = None,
     ) -> Self:
@@ -146,7 +236,9 @@ class ReviewedPacketSnapshot(_SnapshotModel):
         versions = schema_versions or {}
         provisional = cls.model_construct(
             schema_version=(
-                "reviewed_packet_snapshot.v2"
+                "reviewed_packet_snapshot.v3"
+                if reviewed_ocr_draft is not None
+                else "reviewed_packet_snapshot.v2"
                 if (
                     reviewed_entities
                     or reviewed_charge_allocations
@@ -187,6 +279,7 @@ class ReviewedPacketSnapshot(_SnapshotModel):
                 )
             ),
             reviewed_missing_information=tuple(sorted(set(reviewed_missing_information))),
+            reviewed_ocr_draft=reviewed_ocr_draft,
             issues=tuple(sorted(issues, key=lambda issue: issue.issue_id)),
             schema_versions=dict(sorted(versions.items())),
             actor_id=actor_id,
@@ -676,6 +769,8 @@ def invalidate_for_snapshot_change(
         changed.add("document.roles")
     if previous.reviewed_missing_information != current.reviewed_missing_information:
         changed.add("document.missing_information")
+    if previous.reviewed_ocr_draft != current.reviewed_ocr_draft:
+        changed.add("document.base_artifacts")
     if previous.line_set_snapshot != current.line_set_snapshot:
         changed.add("goods.identity")
     if previous.issues != current.issues:
@@ -742,7 +837,20 @@ def _snapshot_content_hash(snapshot: ReviewedPacketSnapshot) -> str:
         ]
     if snapshot.reviewed_missing_information:
         payload["reviewed_missing_information"] = sorted(set(snapshot.reviewed_missing_information))
+    if snapshot.reviewed_ocr_draft is not None:
+        payload["reviewed_ocr_draft"] = snapshot.reviewed_ocr_draft.model_dump(mode="json")
     return _sha256(payload)
+
+
+def _reviewed_ocr_projection_hash(projection: ReviewedOcrDraftProjection) -> str:
+    """Return the content digest for one OCR review projection."""
+
+    return _sha256(
+        projection.model_dump(
+            mode="json",
+            exclude={"content_sha256"},
+        )
+    )
 
 
 def _changed_link_field_keys(
