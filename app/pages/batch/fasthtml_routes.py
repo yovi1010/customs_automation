@@ -10240,12 +10240,25 @@ def _material_field_key(key: str) -> str:
     return cleaned or "field"
 
 
-def _confidence_label(confidence: float | None) -> str:
-    """Return compact percentage confidence copy."""
+_REVIEW_SELECT_CLASSES = (
+    "bg-white border border-slate-300 text-slate-700 text-sm rounded-md "
+    "focus:ring-2 focus:ring-blue-500 focus:border-blue-500 py-1.5 px-2 "
+    "form-select vibe-doc-summary-select"
+)
+
+
+def _confidence_label(confidence: float | int | str | None) -> str:
+    """Return compact percentage confidence copy from ratio or percent input."""
 
     if confidence is None:
         return "unknown"
-    return f"{round(max(0.0, min(float(confidence), 1.0)) * 100)}%"
+    try:
+        numeric = float(str(confidence).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return "unknown"
+    if numeric > 1:
+        numeric = numeric / 100
+    return f"{round(max(0.0, min(numeric, 1.0)) * 100)}%"
 
 
 def _source_reference_label(page_number: int | None, table_id: str | None) -> str:
@@ -10271,6 +10284,7 @@ def _material_field_review_metadata(
     if not material and confidence is None and not source_excerpt:
         return None
     safe_key = _material_field_key(field_key)
+    field_label = _field_verification_field_label(field_key)
     provenance_label = _source_reference_label(page_number, table_id)
     confidence_text = _confidence_label(confidence)
     return Div(
@@ -10305,9 +10319,9 @@ def _material_field_review_metadata(
                 Option(t("batch.field_state_corrected"), value="corrected"),
                 Option(t("batch.field_state_unusable"), value="unusable"),
                 name=f"field_material_{safe_key}_state",
-                cls="form-select vibe-doc-summary-select vibe-material-field-state",
+                cls=f"{_REVIEW_SELECT_CLASSES} vibe-material-field-state",
                 data_material_field_state_control="true",
-                aria_label=t("batch.field_state_aria").format(field=field_key),
+                aria_label=t("batch.field_state_aria").format(field=field_label),
             ),
             cls="vibe-material-field-state-wrap",
         ),
@@ -10336,7 +10350,7 @@ def _material_field_review_metadata(
             name=f"field_material_{safe_key}_source_excerpt",
             value=source_excerpt,
         ),
-        cls="vibe-material-field-review",
+        cls="flex items-center justify-between mt-1 vibe-material-field-review",
     )
 
 
@@ -12031,32 +12045,41 @@ def _document_review_issue_rows(
     return rows
 
 
-def _field_verification_status_label(result: FieldVerificationResult) -> str:
-    """Return localized status copy for one verifier result."""
-
-    labels = {
-        FieldVerificationVerdict.CONFIRMED: "batch.verification_confirmed",
-        FieldVerificationVerdict.DISPUTED: "batch.verification_disputed",
-        FieldVerificationVerdict.MISSING: "batch.verification_missing",
-        FieldVerificationVerdict.AMBIGUOUS: "batch.verification_ambiguous",
-        FieldVerificationVerdict.NOT_CHECKED: "batch.verification_not_checked",
-    }
-    return t(labels[result.verdict])
-
-
 def _field_verification_field_label(field_key: str) -> str:
     """Return compact reviewer-facing copy for a material field key."""
 
     labels = {
         "party.buyer": t("batch.buyer"),
+        "party.consignee": t("batch.consignee"),
+        "party.exporter": t("batch.exporter"),
         "party.seller": t("batch.seller"),
         "invoice.goods_value": t("batch.goods_value"),
         "invoice.total_amount": t("batch.invoice_total"),
         "goods.line_value": t("batch.goods_value"),
         "goods.quantity": t("batch.quantity"),
         "country.origin_country": t("batch.origin_country_label"),
+        "origin.proof_type": t("batch.origin_proof_type_label"),
     }
-    return labels.get(field_key, field_key.replace(".", " / ").replace("_", " ").title())
+    normalized_label = field_key.replace(".", " / ").replace("_", " ").title()
+    bleed_labels = {
+        "Party / Exporter": t("batch.exporter"),
+        "Party / Consignee": t("batch.consignee"),
+        "Origin / Proof Type": t("batch.origin_proof_type_label"),
+    }
+    return labels.get(field_key, bleed_labels.get(normalized_label, normalized_label))
+
+
+def _field_verification_error_description(result: FieldVerificationResult) -> str:
+    """Return localized, non-debug copy for field-verification exceptions."""
+
+    raw_text = " ".join(
+        part.strip()
+        for part in (str(result.reason or ""), str(result.evidence_excerpt or ""))
+        if part and part.strip()
+    )
+    if re.search(r"\bField verification disputed\b", raw_text, re.IGNORECASE):
+        return t("batch.verification_conflict_warning")
+    return localize_review_issue("field_verification").consequence
 
 
 def _field_verification_review_row(result: FieldVerificationResult) -> object:
@@ -12065,6 +12088,8 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
     blocking = result.verdict is not FieldVerificationVerdict.CONFIRMED
     source = result.source_provenance[0] if result.source_provenance else None
     source_excerpt = result.evidence_excerpt or (source.excerpt if source is not None else "")
+    if re.search(r"\bField verification disputed\b", source_excerpt, re.IGNORECASE):
+        source_excerpt = ""
     page_number = (
         source.page_number
         if source is not None
@@ -12073,22 +12098,28 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
     safe_key = _material_field_key(result.field_key)
     state_control_name = f"field_verification_{safe_key}_state"
     proposed_value = str(result.verifier_value or "").strip()
+    field_label = _field_verification_field_label(result.field_key)
     return Div(
         Div(
-            Strong(_field_verification_field_label(result.field_key)),
-            Span(
-                _field_verification_status_label(result),
-                cls=(
-                    "vibe-material-field-chip success"
-                    if not blocking
-                    else "vibe-material-field-chip warning"
+            Strong(field_label),
+            Div(
+                Select(
+                    Option(t("batch.field_state_review"), value="", selected=blocking),
+                    Option(t("batch.field_state_verified"), value="verified", selected=not blocking),
+                    Option(t("batch.field_state_corrected"), value="corrected"),
+                    Option(t("batch.field_state_unusable"), value="unusable"),
+                    name=state_control_name,
+                    cls=f"{_REVIEW_SELECT_CLASSES} vibe-verification-state",
+                    data_verification_state_control="true",
+                    aria_label=t("batch.field_state_aria").format(field=field_label),
                 ),
+                cls="vibe-material-field-state-wrap",
             ),
-            cls="d-flex align-items-center justify-content-between gap-2",
+            cls="flex justify-between items-center vibe-field-verification-header",
         ),
         Div(
-            localize_review_issue("field_verification").consequence,
-            cls="vibe-doc-evidence-excerpt",
+            _field_verification_error_description(result),
+            cls="text-xs text-slate-600 bg-slate-50 p-2 rounded vibe-field-verification-error",
         )
         if blocking
         else None,
@@ -12109,23 +12140,8 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
         )
         if source_excerpt
         else None,
-        Div(
-            Select(
-                Option(t("batch.field_state_review"), value="", selected=blocking),
-                Option(t("batch.field_state_verified"), value="verified", selected=not blocking),
-                Option(t("batch.field_state_corrected"), value="corrected"),
-                Option(t("batch.field_state_unusable"), value="unusable"),
-                name=state_control_name,
-                cls="form-select vibe-doc-summary-select vibe-verification-state",
-                data_verification_state_control="true",
-                aria_label=t("batch.field_state_aria").format(field=result.field_key),
-            ),
-            Div(t("batch.verification_review_action"), cls="vibe-doc-evidence-excerpt")
-            if blocking
-            else None,
-            cls="vibe-material-field-state-wrap",
-        ),
         cls=(
+            "flex flex-col gap-2 p-3 mb-3 border border-slate-200 rounded-md bg-white "
             "vibe-doc-evidence-issue vibe-field-verification"
             f" {'blocking' if blocking else 'confirmed'}"
         ),
@@ -14507,7 +14523,8 @@ def DocumentEvidencePanel(
                 primary_file_selected_elsewhere=primary_file_selected_elsewhere,
             ),
             *detail_sections,
-            cls=f"vibe-doc-evidence-card {status_class}",
+            # Review state belongs in the badge and issue cards, not the panel surface.
+            cls="vibe-doc-evidence-card",
         ),
         cls="vibe-doc-evidence-panel",
         id="document-evidence-panel",

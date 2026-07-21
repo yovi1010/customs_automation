@@ -944,8 +944,7 @@ def append_packet_review_command(
         reviewed_missing_information=tuple(sorted(reviewed_missing_information)),
         reviewed_ocr_draft=(
             previous.reviewed_ocr_draft
-            if {row.line_id for row in reviewed_rows}
-            == {row.line_id for row in previous.reviewed_rows}
+            if {row.line_id for row in reviewed_rows} == {row.line_id for row in previous.reviewed_rows}
             else None
         ),
         issues=issues,
