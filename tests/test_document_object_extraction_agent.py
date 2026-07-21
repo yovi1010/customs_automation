@@ -516,6 +516,94 @@ async def test_document_object_agent_enriches_sparse_invoice_bundle() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invoice_first", [False, True])
+async def test_schema_override_targets_selected_document_in_multi_document_bundle(
+    invoice_first: bool,
+) -> None:
+    """Schema enrichment must not mutate the first supporting document."""
+
+    certificate = DocumentRecord(
+        filename="origin-certificate.pdf#pages=1",
+        document_id="certificate-segment",
+        segment_id="certificate-segment",
+        document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+        role=DocumentRole.SUPPORTING_ORIGIN,
+        confidence=0.94,
+    )
+    invoice = DocumentRecord(
+        filename="commercial-invoice.pdf#pages=1",
+        document_id="invoice-segment",
+        segment_id="invoice-segment",
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        confidence=0.91,
+    )
+    documents = [invoice, certificate] if invoice_first else [certificate, invoice]
+    base = DocumentBundle(
+        bundle_id="synthetic-multi-document-packet",
+        documents=documents,
+        primary_goods_document=invoice.filename,
+        primary_goods_document_id=invoice.document_id,
+    )
+
+    enriched = await DocumentObjectExtractionAgent(enabled=False).enrich_bundle(
+        ocr_text=INVOICE_OCR,
+        base_bundle=base,
+        filename=invoice.filename,
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    records = {record.document_id: record for record in enriched.documents}
+    assert records[certificate.document_id].document_type == DocumentType.CERTIFICATE_OF_ORIGIN
+    assert records[certificate.document_id].role == DocumentRole.SUPPORTING_ORIGIN
+    assert records[invoice.document_id].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert records[invoice.document_id].role == DocumentRole.PRIMARY_GOODS_INVOICE
+    assert sum(
+        record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        for record in enriched.documents
+    ) == 1
+
+
+@pytest.mark.asyncio
+async def test_schema_override_fails_closed_when_multi_document_target_is_missing() -> None:
+    """An unresolved multi-document target must not mutate bundle order position zero."""
+
+    base = DocumentBundle(
+        bundle_id="synthetic-unresolved-target",
+        documents=[
+            DocumentRecord(
+                filename="origin-certificate.pdf#pages=1",
+                document_id="certificate-segment",
+                segment_id="certificate-segment",
+                document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+                confidence=0.94,
+            ),
+            DocumentRecord(
+                filename="packing-list.pdf#pages=1",
+                document_id="packing-segment",
+                segment_id="packing-segment",
+                document_type=DocumentType.PACKING_LIST,
+                role=DocumentRole.SUPPORTING_PACKING,
+                confidence=0.9,
+            ),
+        ],
+    )
+
+    enriched = await DocumentObjectExtractionAgent(enabled=False).enrich_bundle(
+        ocr_text=INVOICE_OCR,
+        base_bundle=base,
+        filename="missing-invoice.pdf#pages=1",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert enriched.documents == base.documents
+    assert "schema_extraction_target_unresolved" in enriched.missing_information
+    assert enriched.extraction_run_traces[-1].terminal_status == ExtractionRunStatus.NOT_CHECKED
+    assert "target_document_unresolved" in enriched.extraction_run_traces[-1].issue_codes
+
+
+@pytest.mark.asyncio
 async def test_schema_trace_uses_conservative_finalized_result_status() -> None:
     """A promoted value payload cannot leave a falsely complete run trace."""
 
