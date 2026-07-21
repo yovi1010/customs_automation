@@ -203,6 +203,7 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
 
     client, batch_processor = bg415a_app_client
     job = bind_job_to_client(client, _complete_job())
+    job.status = JobStatus.AWAITING_REVIEW
     batch_processor.jobs[job.job_id] = job
     setup = client.post(
         f"/batch/export/{job.job_id}/xml/setup",
