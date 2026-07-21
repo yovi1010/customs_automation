@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -26,13 +28,19 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 def chromium_browser() -> Iterator[Browser]:
     """Yield the installed Chromium runtime without accessing the network."""
 
-    with sync_playwright() as playwright:
-        try:
-            browser = playwright.chromium.launch(headless=True)
-        except Error as exc:
-            pytest.skip(f"Playwright Chromium is unavailable: {exc}")
-        yield browser
-        browser.close()
+    original_policy = asyncio.get_event_loop_policy()
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+    try:
+        with sync_playwright() as playwright:
+            try:
+                browser = playwright.chromium.launch(headless=True)
+            except Error as exc:
+                pytest.skip(f"Playwright Chromium is unavailable: {exc}")
+            yield browser
+            browser.close()
+    finally:
+        asyncio.set_event_loop_policy(original_policy)
 
 
 def _review_fragment(role: DocumentRole) -> str:
