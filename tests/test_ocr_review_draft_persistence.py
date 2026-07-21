@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -18,7 +19,9 @@ from customs_assistant.batch.ocr_artifacts import (
     OcrReviewDraftRevisionConflict,
     OcrReviewDraftStore,
     _exclusive_file_lock,
+    artifact_content_hash,
     canonicalize_layout_artifact,
+    ocr_artifact_document_id,
 )
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.core.observations import ExactCustomsNumber
@@ -132,6 +135,75 @@ def test_new_review_draft_persists_direct_source_binding(tmp_path: Path) -> None
 
     assert saved.source_sha256 == artifact.source_sha256
     assert json.loads(persisted)["source_sha256"] == artifact.source_sha256
+
+
+def test_canonical_artifact_derives_non_empty_document_id_from_source() -> None:
+    """New artifacts never retain an empty provider document identity."""
+
+    source = b"synthetic-empty-id-source"
+    payload = invoice_layout_payload()
+    payload["document_id"] = ""
+
+    first = canonicalize_layout_artifact(
+        OcrLayoutArtifact.model_validate(payload),
+        source_content=source,
+        run_id="canonical-empty-id-first",
+    )
+    second = canonicalize_layout_artifact(
+        OcrLayoutArtifact.model_validate(payload),
+        source_content=source,
+        run_id="canonical-empty-id-second",
+    )
+
+    assert first.document_id
+    assert first.document_id == second.document_id
+    assert first.document_id == ocr_artifact_document_id(first)
+
+
+def test_legacy_empty_document_id_binds_draft_stably_across_restart(
+    tmp_path: Path,
+) -> None:
+    """A content-addressed legacy artifact receives one stable logical identity."""
+
+    artifact_store, draft_store = _stores(tmp_path)
+    source = b"synthetic-legacy-empty-document-id"
+    source_sha256 = hashlib.sha256(source).hexdigest()
+    payload = invoice_layout_payload()
+    payload.update(
+        {
+            "schema_version": "2.0",
+            "artifact_id": "",
+            "document_id": "",
+            "run_id": "legacy-empty-id",
+            "source_sha256": source_sha256,
+            "provider_config_version": "legacy",
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }
+    )
+    legacy = OcrLayoutArtifact.model_validate(payload)
+    legacy = legacy.model_copy(update={"artifact_id": artifact_content_hash(legacy)})
+    artifact_store.root.mkdir(parents=True)
+    artifact_path = artifact_store.root / f"{legacy.artifact_id}.json"
+    artifact_path.write_text(legacy.model_dump_json(indent=2), encoding="utf-8")
+    rebound_document_id = ocr_artifact_document_id(legacy)
+    draft = OcrReviewDraft(
+        draft_id="legacy-empty-id-review",
+        document_id=rebound_document_id,
+        base_artifact_id=legacy.artifact_id,
+        base_artifact_sha256=legacy.artifact_id,
+        source_sha256=source_sha256,
+        revision=0,
+        scalar_corrections={"field_document_review_confirmed": "true"},
+    )
+
+    draft_store.save(draft, expected_revision=None)
+    restarted_artifact_store, restarted_draft_store = _stores(tmp_path)
+
+    assert restarted_artifact_store.load(legacy.artifact_id).document_id == ""
+    assert restarted_draft_store.load(draft.draft_id).document_id == rebound_document_id
+    assert ocr_artifact_document_id(
+        restarted_artifact_store.load(legacy.artifact_id)
+    ) == rebound_document_id
 
 
 def test_review_draft_compare_and_swap_rejects_stale_save(tmp_path: Path) -> None:

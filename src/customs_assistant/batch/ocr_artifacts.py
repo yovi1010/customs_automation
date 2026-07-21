@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import socket
 import sys
 import time
@@ -32,6 +33,7 @@ class OcrArtifactReference(BaseModel):
     artifact_id: str
     source_sha256: str
     schema_version: str
+    document_id: str = ""
 
 
 class OcrReviewDraftReference(BaseModel):
@@ -95,6 +97,28 @@ class OcrReviewDraftRevisionConflict(RuntimeError):
         self.current_revision = current_revision
 
 
+class OcrReviewDraftBindingError(ValueError):
+    """Raised when a review draft cannot bind to immutable OCR evidence."""
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def ocr_artifact_document_id(artifact: OcrLayoutArtifact) -> str:
+    """Return a stable document identity for current or legacy OCR artifacts."""
+
+    document_id = artifact.document_id.strip()
+    if document_id:
+        return document_id
+    if _SHA256_RE.fullmatch(artifact.source_sha256):
+        return f"ocr-source:{artifact.source_sha256}"
+    if _SHA256_RE.fullmatch(artifact.artifact_id):
+        return f"ocr-artifact:{artifact.artifact_id}"
+    raise OcrReviewDraftBindingError(
+        "OCR artifact has no recoverable immutable document identity"
+    )
+
+
 def _content_payload(artifact: OcrLayoutArtifact) -> dict[str, object]:
     """Return fields covered by the artifact's content address."""
 
@@ -129,10 +153,12 @@ def canonicalize_layout_artifact(
 
     source_sha256 = hashlib.sha256(source_content).hexdigest()
     timestamp = (created_at or datetime.now(UTC)).isoformat()
+    document_id = artifact.document_id.strip() or f"ocr-source:{source_sha256}"
     updated = artifact.model_copy(
         deep=True,
         update={
             "schema_version": "2.0",
+            "document_id": document_id,
             "run_id": run_id,
             "source_sha256": source_sha256,
             "provider_config_version": provider_config_version,
@@ -241,6 +267,7 @@ class OcrArtifactStore:
             artifact_id=artifact.artifact_id,
             source_sha256=artifact.source_sha256,
             schema_version=artifact.schema_version,
+            document_id=ocr_artifact_document_id(artifact),
         )
 
     def _assert_equivalent_content(self, artifact: OcrLayoutArtifact) -> None:
@@ -514,8 +541,10 @@ class OcrReviewDraftStore:
 
     def _validate_artifact_binding(self, draft: OcrReviewDraft) -> None:
         artifact = self.artifact_store.load(draft.base_artifact_id)
-        if artifact.document_id != draft.document_id:
-            raise ValueError("OCR review draft document does not match its base artifact")
+        if ocr_artifact_document_id(artifact) != draft.document_id:
+            raise OcrReviewDraftBindingError(
+                "OCR review draft document does not match its base artifact"
+            )
         if artifact_content_hash(artifact) != draft.base_artifact_sha256:
             raise ValueError("OCR review draft base artifact hash does not match")
         if (
