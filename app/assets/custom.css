@@ -8464,6 +8464,11 @@ button.vibe-approve-selected-btn {
     width: 100% !important;
 }
 
+.vibe-material-field-review .vibe-material-field-meta {
+    flex: 1 1 auto !important;
+}
+
+
 .vibe-material-field-chip,
 .vibe-warning-chip {
     align-items: center !important;
@@ -11496,3 +11501,76 @@ button.vibe-approve-selected-btn {
     }
 }
 
+
+/* UX QA: keep OCR review/status selects consistent with the design-system inputs. */
+.vibe-doc-summary-select,
+.vibe-verification-state,
+.vibe-material-field-state {
+    background: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 6px !important;
+    color: #334155 !important;
+    font-size: 14px !important;
+    padding: 6px 32px 6px 8px !important;
+}
+
+.vibe-doc-summary-select:focus,
+.vibe-verification-state:focus,
+.vibe-material-field-state:focus {
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25) !important;
+    outline: none !important;
+}
+
+/* UX QA: exceptions are stacked cards so long localized text cannot collapse columns. */
+.vibe-doc-evidence-section .vibe-field-verification {
+    align-items: stretch !important;
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    color: #334155 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    margin: 0 0 12px !important;
+    min-width: 0 !important;
+    overflow-wrap: normal !important;
+    padding: 12px !important;
+    white-space: normal !important;
+    width: 100% !important;
+}
+
+.vibe-field-verification-header {
+    align-items: center !important;
+    display: flex !important;
+    gap: 8px !important;
+    justify-content: space-between !important;
+    min-width: 0 !important;
+}
+
+.vibe-field-verification-header strong {
+    color: #0F172A !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    overflow-wrap: anywhere !important;
+}
+
+.vibe-field-verification .vibe-material-field-state-wrap {
+    flex: 0 0 auto !important;
+}
+
+.vibe-field-verification-error {
+    background: #F8FAFC !important;
+    border-radius: 6px !important;
+    color: #475569 !important;
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+    overflow-wrap: anywhere !important;
+    padding: 8px !important;
+}
+
+.verification-right,
+.vibe-doc-evidence-panel,
+.vibe-doc-evidence-card {
+    background: #FFFFFF !important;
+}

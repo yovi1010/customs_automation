@@ -20,6 +20,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
+    FieldVerificationResult,
+    FieldVerificationVerdict,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
@@ -326,6 +328,43 @@ def test_document_evidence_panel_renders_segment_scoped_detail_panels() -> None:
     assert "hidden" in html
     assert 'data-segment-page-summary="true"' not in html
 
+
+
+
+def test_document_exception_cards_localize_backend_keys_and_sanitize_logs() -> None:
+    """Exceptions should render as readable localized cards, not debug grids."""
+
+    from app.pages.batch.fasthtml_routes import _field_verification_review_row
+
+    set_lang("bg")
+    html = to_xml(
+        _field_verification_review_row(
+            FieldVerificationResult(
+                field_key="origin.proof_type",
+                verdict=FieldVerificationVerdict.DISPUTED,
+                reason="Field verification disputed for party.buyer against source values",
+                needs_human_review=True,
+                evidence_excerpt="Field verification disputed for party.buyer",
+            )
+        )
+    )
+
+    assert "flex flex-col gap-2 p-3 mb-3 border border-slate-200 rounded-md bg-white" in html
+    assert "vibe-field-verification-header" in html
+    assert "Тип доказателство за произход" in html
+    assert "Данните в това поле се разминават с други документи. Моля, проверете." in html
+    assert "Field verification disputed" not in html
+    assert "vibe-verification-state" in html
+
+
+def test_confidence_label_accepts_ratios_and_percent_values() -> None:
+    """Material-field confidence should always be formatted as percentage copy."""
+
+    from app.pages.batch.fasthtml_routes import _confidence_label
+
+    assert _confidence_label(0.86) == "86%"
+    assert _confidence_label(86) == "86%"
+    assert _confidence_label("75%") == "75%"
 
 def test_document_evidence_panel_renders_validation_summary() -> None:
     """Blocked validation should return inside the existing evidence panel."""

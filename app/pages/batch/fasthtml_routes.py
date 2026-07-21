@@ -9926,12 +9926,18 @@ def _material_field_key(key: str) -> str:
     return cleaned or "field"
 
 
-def _confidence_label(confidence: float | None) -> str:
-    """Return compact percentage confidence copy."""
+def _confidence_label(confidence: float | int | str | None) -> str:
+    """Return compact percentage confidence copy from ratio or percent input."""
 
     if confidence is None:
         return "unknown"
-    return f"{round(max(0.0, min(float(confidence), 1.0)) * 100)}%"
+    try:
+        numeric = float(str(confidence).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return "unknown"
+    if numeric > 1:
+        numeric = numeric / 100
+    return f"{round(max(0.0, min(numeric, 1.0)) * 100)}%"
 
 
 def _source_reference_label(page_number: int | None, table_id: str | None) -> str:
@@ -11667,14 +11673,38 @@ def _field_verification_field_label(field_key: str) -> str:
 
     labels = {
         "party.buyer": t("batch.buyer"),
+        "party.consignee": "Получател" if get_lang() == "bg" else "Consignee",
+        "party.exporter": "Износител" if get_lang() == "bg" else "Exporter",
         "party.seller": t("batch.seller"),
         "invoice.goods_value": t("batch.goods_value"),
         "invoice.total_amount": t("batch.invoice_total"),
         "goods.line_value": t("batch.goods_value"),
         "goods.quantity": t("batch.quantity"),
         "country.origin_country": t("batch.origin_country_label"),
+        "origin.proof_type": "Тип доказателство за произход" if get_lang() == "bg" else "Origin proof type",
     }
-    return labels.get(field_key, field_key.replace(".", " / ").replace("_", " ").title())
+    normalized_label = field_key.replace(".", " / ").replace("_", " ").title()
+    bleed_labels = {
+        "Party / Exporter": "Износител" if get_lang() == "bg" else "Exporter",
+        "Party / Consignee": "Получател" if get_lang() == "bg" else "Consignee",
+        "Origin / Proof Type": "Тип доказателство за произход" if get_lang() == "bg" else "Origin proof type",
+    }
+    return labels.get(field_key, bleed_labels.get(normalized_label, normalized_label))
+
+
+def _field_verification_error_description(result: FieldVerificationResult) -> str:
+    """Return localized, non-debug copy for field-verification exceptions."""
+
+    raw_text = " ".join(
+        part.strip()
+        for part in (str(result.reason or ""), str(result.evidence_excerpt or ""))
+        if part and part.strip()
+    )
+    if re.search(r"\bField verification disputed\b", raw_text, re.IGNORECASE):
+        if get_lang() == "bg":
+            return "Данните в това поле се разминават с други документи. Моля, проверете."
+        return "Data in this field conflicts with other documents. Please verify."
+    return localize_review_issue("field_verification").consequence
 
 
 def _field_verification_review_row(result: FieldVerificationResult) -> object:
@@ -11683,6 +11713,8 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
     blocking = result.verdict is not FieldVerificationVerdict.CONFIRMED
     source = result.source_provenance[0] if result.source_provenance else None
     source_excerpt = result.evidence_excerpt or (source.excerpt if source is not None else "")
+    if re.search(r"\bField verification disputed\b", source_excerpt, re.IGNORECASE):
+        source_excerpt = ""
     page_number = (
         source.page_number
         if source is not None
@@ -11702,11 +11734,11 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
                     else "vibe-material-field-chip warning"
                 ),
             ),
-            cls="d-flex align-items-center justify-content-between gap-2",
+            cls="flex justify-between items-center vibe-field-verification-header",
         ),
         Div(
-            localize_review_issue("field_verification").consequence,
-            cls="vibe-doc-evidence-excerpt",
+            _field_verification_error_description(result),
+            cls="text-xs text-slate-600 bg-slate-50 p-2 rounded vibe-field-verification-error",
         )
         if blocking
         else None,
@@ -11738,12 +11770,10 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
                 data_verification_state_control="true",
                 aria_label=t("batch.field_state_aria").format(field=result.field_key),
             ),
-            Div(t("batch.verification_review_action"), cls="vibe-doc-evidence-excerpt")
-            if blocking
-            else None,
             cls="vibe-material-field-state-wrap",
         ),
         cls=(
+            "flex flex-col gap-2 p-3 mb-3 border border-slate-200 rounded-md bg-white "
             "vibe-doc-evidence-issue vibe-field-verification"
             f" {'blocking' if blocking else 'confirmed'}"
         ),
