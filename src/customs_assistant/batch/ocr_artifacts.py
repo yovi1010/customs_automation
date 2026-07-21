@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 import uuid
 from contextlib import ExitStack, contextmanager, suppress
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
+_RECLAIM_GUARDS_LOCK = threading.Lock()
+_RECLAIM_THREAD_GUARDS: dict[str, threading.Lock] = {}
 
 
 class OcrArtifactReference(BaseModel):
@@ -600,6 +603,12 @@ def _exclusive_file_lock(
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"timed out waiting for OCR review draft lock: {path.name}") from None
             time.sleep(0.01)
+        except PermissionError:
+            # Windows can report a transient sharing violation while another
+            # contender atomically renames or removes the same lock marker.
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"timed out waiting for OCR review draft lock: {path.name}") from None
+            time.sleep(0.01)
     try:
         yield
     finally:
@@ -610,36 +619,96 @@ def _exclusive_file_lock(
 def _reclaim_stale_lock(path: Path, *, stale_seconds: float) -> bool:
     """Atomically quarantine and remove a stale lock whose owner is not live."""
 
-    try:
-        observed = path.read_bytes()
-        age_seconds = max(0.0, time.time() - path.stat().st_mtime)
-    except (FileNotFoundError, PermissionError):
-        return False
-    if age_seconds < stale_seconds:
-        return False
-    owner = _lock_metadata(observed)
-    if owner is not None and _lock_owner_may_be_live(owner):
-        return False
-
-    recovery = path.with_name(f"{path.name}.reclaim-{uuid.uuid4().hex}")
-    try:
-        os.replace(path, recovery)
-    except (FileNotFoundError, PermissionError):
-        return False
-    try:
-        if recovery.read_bytes() != observed:
-            if not path.exists():
-                os.replace(recovery, path)
+    with _stale_reclaim_guard(path) as guard_acquired:
+        if not guard_acquired:
             return False
-        logger.warning(
-            "Reclaimed stale OCR review draft lock %s after %.3f seconds",
-            path.name,
-            age_seconds,
-        )
-        return True
+        try:
+            observed = path.read_bytes()
+            age_seconds = max(0.0, time.time() - path.stat().st_mtime)
+        except (FileNotFoundError, PermissionError):
+            return False
+        if age_seconds < stale_seconds:
+            return False
+        owner = _lock_metadata(observed)
+        if owner is None and age_seconds < max(stale_seconds, 1.0):
+            # O_EXCL creates the marker before its owner metadata is fully
+            # written. A short conservative floor prevents another contender
+            # from treating that in-flight marker as an orphan.
+            return False
+        if owner is not None and _lock_owner_may_be_live(owner):
+            return False
+
+        recovery = path.with_name(f"{path.name}.reclaim-{uuid.uuid4().hex}")
+        try:
+            os.replace(path, recovery)
+        except (FileNotFoundError, PermissionError):
+            return False
+        try:
+            if recovery.read_bytes() != observed:
+                if not path.exists():
+                    os.replace(recovery, path)
+                return False
+            logger.warning(
+                "Reclaimed stale OCR review draft lock %s after %.3f seconds",
+                path.name,
+                age_seconds,
+            )
+            return True
+        finally:
+            with suppress(FileNotFoundError):
+                recovery.unlink()
+
+
+@contextmanager
+def _stale_reclaim_guard(path: Path, *, blocking: bool = False) -> Iterator[bool]:
+    """Hold a crash-released cross-process guard while reclaiming one lock."""
+
+    guard_key = str(path.resolve(strict=False))
+    with _RECLAIM_GUARDS_LOCK:
+        thread_guard = _RECLAIM_THREAD_GUARDS.setdefault(guard_key, threading.Lock())
+    if not thread_guard.acquire(blocking=blocking):
+        yield False
+        return
+    guard_path = path.with_name(f"{path.name}.reclaim-guard")
+    descriptor: int | None = None
+    acquired = False
+    try:
+        descriptor = os.open(guard_path, os.O_CREAT | os.O_RDWR)
+        if os.fstat(descriptor).st_size == 0:
+            os.write(descriptor, b"\0")
+            os.fsync(descriptor)
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
+                msvcrt.locking(descriptor, mode, 1)
+            else:
+                import fcntl
+
+                mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(descriptor, mode)
+        except OSError:
+            yield False
+            return
+        acquired = True
+        yield True
     finally:
-        with suppress(FileNotFoundError):
-            recovery.unlink()
+        if acquired:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            with suppress(OSError):
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+        if descriptor is not None:
+            os.close(descriptor)
+        thread_guard.release()
 
 
 def _lock_metadata(payload: bytes) -> dict[str, object] | None:
@@ -688,11 +757,12 @@ def _windows_process_is_live(pid: int) -> bool:
 def _unlink_owned_lock(path: Path, owner_token: str) -> None:
     """Remove only the lock marker still carrying this owner's unique token."""
 
-    try:
-        metadata = _lock_metadata(path.read_bytes())
-    except FileNotFoundError:
-        return
-    if metadata is None or metadata.get("owner_token") != owner_token:
-        return
-    with suppress(FileNotFoundError):
-        path.unlink()
+    with _stale_reclaim_guard(path, blocking=True):
+        try:
+            metadata = _lock_metadata(path.read_bytes())
+        except FileNotFoundError:
+            return
+        if metadata is None or metadata.get("owner_token") != owner_token:
+            return
+        with suppress(FileNotFoundError):
+            path.unlink()
