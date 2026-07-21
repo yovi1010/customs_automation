@@ -7,7 +7,7 @@ import json
 import pytest
 from fasthtml.core import to_xml
 
-from app.main import _build_verified_documents_context
+from app.main import _build_verified_documents_context, _ReviewRoleStateConflict
 from app.pages.batch.fasthtml_routes import NoExtractedGoodsState, OcrTextPanel
 from customs_assistant.batch.document_intelligence import (
     DocumentReconciler,
@@ -87,6 +87,7 @@ def test_reviewer_added_goods_line_reaches_bundle_before_validation() -> None:
     filename = "synthetic_commercial_invoice.pdf"
     review_fields = {
         "field_document_review_confirmed": "true",
+        "field_segment_1_segment_id": "segment-main",
         "field_segment_1_document_type": "commercial_invoice",
         "field_segment_1_role": "primary_goods_invoice",
         "field_segment_1_primary": "true",
@@ -124,6 +125,37 @@ def test_reviewer_added_goods_line_reaches_bundle_before_validation() -> None:
     assert candidate.quantity == pytest.approx(22.5)
     assert candidate.unit == "MT"
     assert candidate.value == pytest.approx(20700.0)
+
+
+def test_contradictory_role_payload_stops_before_bundle_construction() -> None:
+    """Finalization must reject stale document and segment role decisions."""
+
+    filename = "synthetic_commercial_invoice.pdf"
+    review_fields = {
+        "field_segment_1_segment_id": "segment-main",
+        "field_segment_1_document_type": "commercial_invoice",
+        "field_segment_1_role": "primary_goods_invoice",
+        "field_segment_1_primary": "true",
+        "field_document_type": "commercial_invoice",
+        "field_document_role": "supporting_goods_detail",
+    }
+    form = {
+        "document_file_id": "1",
+        "document_filename": filename,
+        "field_review_state_json": json.dumps({"1": review_fields}),
+        **review_fields,
+    }
+
+    with pytest.raises(_ReviewRoleStateConflict):
+        _build_verified_documents_context(
+            [{"id": 1, "filename": filename, "is_primary": True}],
+            form,
+            COMMERCIAL_INVOICE_TEXT_WITHOUT_STRUCTURED_ROWS,
+            {1: COMMERCIAL_INVOICE_TEXT_WITHOUT_STRUCTURED_ROWS},
+            {1: _commercial_invoice_triage(filename)},
+            {1: [COMMERCIAL_INVOICE_TEXT_WITHOUT_STRUCTURED_ROWS]},
+            {},
+        )
 
 
 def test_non_selected_invoice_primary_suggestion_is_demoted_in_browser_state() -> None:

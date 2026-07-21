@@ -2416,6 +2416,230 @@ def _review_confirmation_truthy(value: object) -> bool:
 
 
 _REVIEWED_GOODS_DESCRIPTION_RE = re.compile(r"^field_goods_candidate_(\d+)$")
+_REVIEW_SEGMENT_FIELD_RE = re.compile(
+    r"^field_segment_(\d+)_(?:segment_id|document_type|role|primary|ignore)$"
+)
+
+
+class _ReviewRoleStateConflict(ValueError):
+    """Raised when persisted document and segment role decisions disagree."""
+
+    def __init__(self, conflicts: tuple[dict[str, object], ...]) -> None:
+        super().__init__("OCR review role state is contradictory")
+        self.conflicts = conflicts
+
+
+def _validate_review_role_state(
+    files: list[object],
+    review_state: Mapping[int, Mapping[str, object]],
+    *,
+    require_exactly_one_primary: bool,
+) -> int | None:
+    """Validate one canonical role decision per immutable logical segment.
+
+    Returns:
+        File id containing the authoritative primary segment, when exactly one
+        has been selected.
+
+    Raises:
+        _ReviewRoleStateConflict: If document, segment, or primary controls
+            disagree, or final confirmation has no unique primary invoice.
+    """
+
+    file_ids = {
+        file_id
+        for row in files
+        if (file_id := _batch_row_id(row)) is not None
+    }
+    conflicts: list[dict[str, object]] = []
+    primary_segments: list[tuple[int, str]] = []
+    has_role_decisions = False
+    for file_id, raw_fields in sorted(review_state.items()):
+        if file_id not in file_ids:
+            continue
+        fields = dict(raw_fields)
+        segment_indexes = sorted(
+            {
+                int(match.group(1))
+                for key in fields
+                if (match := _REVIEW_SEGMENT_FIELD_RE.fullmatch(str(key))) is not None
+            }
+        )
+        if not segment_indexes:
+            has_role_decisions = has_role_decisions or bool(
+                fields.get("field_document_type")
+                or fields.get("field_document_role")
+            )
+            document_type = _document_type_from_review_value(
+                str(fields.get("field_document_type") or "")
+            )
+            document_role = _document_role_from_review_value(
+                str(fields.get("field_document_role") or "")
+            )
+            if (
+                document_type == DocumentType.COMMERCIAL_INVOICE
+                and document_role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ):
+                primary_segments.append((file_id, f"file:{file_id}"))
+            continue
+
+        has_role_decisions = True
+        for index in segment_indexes:
+            segment_id = str(
+                fields.get(f"field_segment_{index}_segment_id") or ""
+            ).strip()
+            identity = segment_id or f"file:{file_id}:segment:{index}"
+            segment_type = _document_type_from_review_value(
+                str(fields.get(f"field_segment_{index}_document_type") or "")
+            )
+            segment_role = _document_role_from_review_value(
+                str(fields.get(f"field_segment_{index}_role") or "")
+            )
+            ignored = _review_confirmation_truthy(
+                fields.get(f"field_segment_{index}_ignore")
+            )
+
+            namespace = f"segment_review::{segment_id}::" if segment_id else ""
+            comparisons: list[tuple[str, DocumentType | DocumentRole | None, object]] = []
+            if namespace:
+                comparisons.extend(
+                    [
+                        (
+                            "field_document_type",
+                            segment_type,
+                            fields.get(f"{namespace}field_document_type"),
+                        ),
+                        (
+                            "field_document_role",
+                            segment_role,
+                            fields.get(f"{namespace}field_document_role"),
+                        ),
+                    ]
+                )
+            if len(segment_indexes) == 1:
+                comparisons.extend(
+                    [
+                        ("field_document_type", segment_type, fields.get("field_document_type")),
+                        ("field_document_role", segment_role, fields.get("field_document_role")),
+                    ]
+                )
+            for field_name, canonical, raw_value in comparisons:
+                if raw_value in (None, "") or canonical is None:
+                    continue
+                parsed = (
+                    _document_type_from_review_value(str(raw_value))
+                    if field_name == "field_document_type"
+                    else _document_role_from_review_value(str(raw_value))
+                )
+                if parsed != canonical:
+                    conflicts.append(
+                        {
+                            "file_id": file_id,
+                            "segment_id": identity,
+                            "field": field_name,
+                            "code": (
+                                "document_segment_type_mismatch"
+                                if field_name == "field_document_type"
+                                else "document_segment_role_mismatch"
+                            ),
+                        }
+                    )
+
+            is_primary = (
+                not ignored
+                and segment_type == DocumentType.COMMERCIAL_INVOICE
+                and segment_role == DocumentRole.PRIMARY_GOODS_INVOICE
+            )
+            primary_key = f"field_segment_{index}_primary"
+            if primary_key in fields and _review_confirmation_truthy(fields[primary_key]) != is_primary:
+                conflicts.append(
+                    {
+                        "file_id": file_id,
+                        "segment_id": identity,
+                        "field": primary_key,
+                        "code": "segment_primary_role_mismatch",
+                    }
+                )
+            if segment_role == DocumentRole.PRIMARY_GOODS_INVOICE and segment_type not in {
+                None,
+                DocumentType.COMMERCIAL_INVOICE,
+            }:
+                conflicts.append(
+                    {
+                        "file_id": file_id,
+                        "segment_id": identity,
+                        "field": f"field_segment_{index}_role",
+                        "code": "primary_role_requires_commercial_invoice",
+                    }
+                )
+            if is_primary:
+                primary_segments.append((file_id, identity))
+
+    if (
+        require_exactly_one_primary
+        and has_role_decisions
+        and len(primary_segments) != 1
+    ):
+        if primary_segments:
+            conflicts.extend(
+                {
+                    "file_id": file_id,
+                    "segment_id": segment_id,
+                    "field": "field_segment_role",
+                    "code": "multiple_primary_segments",
+                }
+                for file_id, segment_id in primary_segments
+            )
+        else:
+            conflicts.append(
+                {
+                    "file_id": 0,
+                    "segment_id": "",
+                    "field": "field_segment_role",
+                    "code": "primary_segment_missing",
+                }
+            )
+    if conflicts:
+        unique_conflicts = tuple(
+            dict(conflict)
+            for conflict in {
+                (
+                    int(conflict["file_id"]),
+                    str(conflict["segment_id"]),
+                    str(conflict["field"]),
+                    str(conflict["code"]),
+                ): conflict
+                for conflict in conflicts
+            }.values()
+        )
+        raise _ReviewRoleStateConflict(unique_conflicts)
+    return primary_segments[0][0] if len(primary_segments) == 1 else None
+
+
+def _synchronize_review_primary_upload(
+    session_id: str,
+    files: list[object],
+    primary_file_id: int | None,
+) -> None:
+    """Make upload-level primary flags reflect the validated review decision."""
+
+    if primary_file_id is None:
+        return
+    for row in files:
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        selected = file_id == primary_file_id
+        if bool(_batch_row_value(row, "is_primary", False)) == selected:
+            continue
+        scoped_update = getattr(batch_files, "update_for_owner", None)
+        updated = (
+            scoped_update(session_id, file_id, {"is_primary": selected})
+            if callable(scoped_update)
+            else batch_files.update({"is_primary": selected}, file_id)
+        )
+        if updated is False:
+            raise RuntimeError("reviewed primary selection could not be linked to batch file")
 
 
 def _review_fields_for_file(
@@ -3227,6 +3451,11 @@ def _build_verified_documents_context(
         raise ValueError("immutable document identity does not match the display filename")
     submitted_summary = _form_summary_lines(form)
     review_state = _review_state_from_form(form, files)
+    _validate_review_role_state(
+        files,
+        review_state,
+        require_exactly_one_primary=True,
+    )
     if ocr_page_text_cache is not None and triage_cache is not None:
         document_inputs, _segment_text_by_filename = _segment_inputs_from_verified_context(
             files,
@@ -6994,6 +7223,21 @@ async def post(request, session):
     active_file_id = _active_document_id_from_form(form)
     review_state = _review_state_from_form(form, files)
     try:
+        reviewed_primary_file_id = _validate_review_role_state(
+            files,
+            review_state,
+            require_exactly_one_primary=True,
+        )
+    except _ReviewRoleStateConflict as exc:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "review_role_state_conflict",
+                "conflicts": list(exc.conflicts),
+            },
+            status_code=409,
+        )
+    try:
         expected_draft_revisions = _review_draft_revisions_from_form(
             form,
             active_file_id=active_file_id,
@@ -7036,6 +7280,11 @@ async def post(request, session):
             },
             status_code=409,
         )
+    _synchronize_review_primary_upload(
+        session_id,
+        files,
+        reviewed_primary_file_id,
+    )
     if active_file_id is not None:
         previous_text = _ocr_cache.get(active_file_id)
         _ocr_cache[active_file_id] = ocr_text
@@ -7253,6 +7502,21 @@ async def post(request, session):
             status_code=400,
         )
     review_state = _review_state_from_form(form, files)
+    try:
+        _validate_review_role_state(
+            files,
+            review_state,
+            require_exactly_one_primary=False,
+        )
+    except _ReviewRoleStateConflict as exc:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "review_role_state_conflict",
+                "conflicts": list(exc.conflicts),
+            },
+            status_code=409,
+        )
     active_review_state = {file_id: review_state.get(file_id, {})}
     try:
         _persist_review_state(
