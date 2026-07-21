@@ -5,7 +5,19 @@ from starlette.testclient import TestClient
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ProgressiveReviewTable
-from customs_assistant.batch.document_intelligence import DocumentBundle
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+    GoodsLineCandidate,
+)
+from customs_assistant.batch.line_set_integrity import (
+    LineSetIntegrityIssue,
+    LineSetIntegrityReport,
+    LineSetIntegrityStatus,
+)
 from customs_assistant.batch.models import BatchJob, JobStatus
 from tests.batch_session_scope import bind_job_to_client
 
@@ -15,8 +27,8 @@ NO_NORMALIZED_LINES_MESSAGE = (
 )
 
 
-def test_completed_empty_batch_renders_recovery_state() -> None:
-    """A zero-item batch should not show an empty approval grid."""
+def test_completed_empty_batch_without_canonical_blocker_does_not_blame_ocr() -> None:
+    """An unknown zero-row state must not be mislabeled as failed extraction."""
     set_lang("en")
     job = BatchJob(
         job_id="empty-goods",
@@ -28,14 +40,14 @@ def test_completed_empty_batch_renders_recovery_state() -> None:
 
     html = to_xml(ProgressiveReviewTable(job.job_id, job))
 
-    assert "No goods line items extracted" in html
-    assert "Freight, transport, service, and vehicle rows" in html
+    assert "No goods line items extracted" not in html
+    assert "Packet cannot advance" in html
     assert "review-ag-grid" not in html
     assert "approve-selected-btn" not in html
 
 
-def test_batch_status_complete_zero_items_renders_empty_state() -> None:
-    """The status endpoint must visibly render complete jobs with no items."""
+def test_batch_status_complete_zero_items_renders_generic_blocker_state() -> None:
+    """The status endpoint must not infer an extraction failure from zero items."""
     from app.main import app, batch_processor
 
     set_lang("en")
@@ -53,7 +65,8 @@ def test_batch_status_complete_zero_items_renders_empty_state() -> None:
     response = client.get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
-    assert "vibe-empty-state-card" in response.text
+    assert "vibe-packet-blocker-card" in response.text
+    assert "No goods line items extracted" not in response.text
     assert f"/batch/review/{job.job_id}" not in response.text
     assert "Internal Server Error" not in response.text
 
@@ -127,8 +140,8 @@ def test_batch_status_no_normalized_lines_renders_recovery_state() -> None:
     assert "vibe-batch-error-icon" not in response.text
 
 
-def test_batch_status_blocked_before_decision_renders_recovery_state() -> None:
-    """Pre-decision blockers should surface the packet recovery state."""
+def test_batch_status_blocked_before_decision_renders_actual_packet_blocker() -> None:
+    """A generic pre-decision blocker must not impersonate missing goods."""
     from app.main import app, batch_processor
 
     set_lang("bg")
@@ -148,7 +161,103 @@ def test_batch_status_blocked_before_decision_renders_recovery_state() -> None:
     response = client.get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
-    assert "vibe-empty-state-card" in response.text
-    assert "Не са извлечени стокови редове" in response.text
+    assert "vibe-packet-blocker-card" in response.text
+    assert "Пакетът не може да продължи" in response.text
+    assert "Не са извлечени стокови редове" not in response.text
     assert "Packet blocked before decision" not in response.text
     assert "vibe-batch-error-icon" not in response.text
+
+
+def test_multiple_primary_blocker_renders_issue_and_preserves_candidate_count() -> None:
+    """Status, review, and progressive completion show the invoice blocker."""
+
+    from app.main import app, batch_processor
+
+    set_lang("en")
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="multiple_primary_goods_invoices",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="document.primary_goods_document",
+                message="Multiple primary commercial invoice segments are selected.",
+                suggested_action=(
+                    "Keep one primary invoice and set the others to supporting or ignore."
+                ),
+            )
+        ],
+        blocking_issue_count=1,
+        can_process=False,
+    )
+    job = BatchJob(
+        job_id="multiple-primary-blocker",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        total_items=0,
+        processed_items=0,
+        items=[],
+        error="Packet validation blocked before decisions.",
+        document_bundle=DocumentBundle(
+            bundle_id="multiple-primary-bundle",
+            goods_candidates=[
+                GoodsLineCandidate(description="Synthetic goods row A"),
+                GoodsLineCandidate(description="Synthetic goods row B"),
+            ],
+        ),
+        document_validation_report=report,
+    )
+
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert "No goods line items extracted" not in html
+    assert "Multiple primary commercial invoices are selected." in html
+    assert "Keep one primary invoice and set the others to supporting or ignore." in html
+    assert "Extracted candidate rows: 2" in html
+
+    batch_processor.clear_jobs()
+    client = TestClient(app)
+    client.post("/i18n/switch/en")
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
+    for path in (
+        f"/batch/status/{job.job_id}",
+        f"/batch/review/{job.job_id}",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "No goods line items extracted" not in response.text
+        assert "Multiple primary commercial invoices are selected." in response.text
+        assert "Extracted candidate rows: 2" in response.text
+
+
+def test_line_set_blocker_renders_its_review_issue_not_empty_goods() -> None:
+    """Line identity failures retain their own safe issue and reviewer action."""
+
+    set_lang("en")
+    job = BatchJob(
+        job_id="line-set-blocker",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        total_items=0,
+        processed_items=0,
+        items=[],
+        error="Line-set integrity requires review before decisions.",
+        document_bundle=DocumentBundle(bundle_id="line-set-bundle"),
+        line_set_integrity=LineSetIntegrityReport(
+            status=LineSetIntegrityStatus.BLOCKED,
+            issues=(
+                LineSetIntegrityIssue(
+                    issue_id="line_set.review.normalization.unexplained_line_loss.synthetic",
+                    code="unexplained_line_loss",
+                    severity="blocking",
+                    reason="A reviewed source row is missing after normalization.",
+                    reviewer_action="Restore the missing reviewed row before classification.",
+                ),
+            ),
+        ),
+    )
+
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert "No goods line items extracted" not in html
+    assert "The goods rows are incomplete or not verified for declaration use." in html
+    assert "Compare the source rows and confirm or correct every affected goods row." in html
+    assert "line_set_review_normalization_unexplained_line_loss_synthetic" in html

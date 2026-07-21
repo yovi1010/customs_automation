@@ -54,7 +54,10 @@ def localize_review_issue(issue_id: str) -> LocalizedReviewIssue:
     """Return strict reviewer guidance without consulting raw backend text."""
 
     issue_code = stable_packet_review_issue_code(issue_id)
-    category = _ISSUE_CATEGORY_BY_CODE.get(issue_code, "generic")
+    category = _ISSUE_CATEGORY_BY_CODE.get(issue_code)
+    if category is None and issue_code.startswith("line_set_"):
+        category = "line_extraction"
+    category = category or "generic"
     return LocalizedReviewIssue(
         issue_code=issue_code,
         consequence=t_strict(f"batch.review_issue_{category}_consequence"),

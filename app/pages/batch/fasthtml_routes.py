@@ -47,6 +47,7 @@ from customs_assistant.batch.document_intelligence import (
     FieldVerificationResult,
     FieldVerificationVerdict,
     GoodsLineCandidate,
+    PacketDocumentChecklist,
     PacketReviewIssueCard,
     PacketReviewIssueSection,
     PacketReviewIssueSectionSummary,
@@ -7771,6 +7772,173 @@ def NoExtractedGoodsState(job_id: str) -> object:
                     cls="d-flex justify-content-center gap-2 flex-wrap",
                 ),
                 cls="vibe-empty-state-card",
+            ),
+            cls="review-table-card animate-in workflow-content",
+            id="review-table-container",
+        ),
+    )
+
+
+_NO_DECLARABLE_GOODS_ISSUE_CODE = "pre_decision_no_normalized_goods_lines"
+_NO_NORMALIZED_LINES_ERROR_FRAGMENT = "no normalized declaration lines"
+
+
+def _batch_job_issue_ids(job: BatchJob) -> set[str]:
+    """Return stable issue identities retained across packet review projections."""
+
+    issue_ids: set[str] = set()
+    if job.document_validation_report is not None:
+        issue_ids.update(issue.issue_id for issue in job.document_validation_report.issues)
+    if job.packet_review_summary is not None:
+        issue_ids.update(issue.issue_id for issue in job.packet_review_summary.issues)
+    if job.packet_review_queue is not None:
+        issue_ids.update(issue.issue_id for issue in job.packet_review_queue.items)
+    return issue_ids
+
+
+def _job_has_canonical_no_declarable_goods_issue(job: BatchJob) -> bool:
+    """Return whether the packet explicitly reached the no-goods terminal state."""
+
+    if any(
+        stable_packet_review_issue_code(issue_id) == _NO_DECLARABLE_GOODS_ISSUE_CODE
+        for issue_id in _batch_job_issue_ids(job)
+    ):
+        return True
+
+    # Compatibility for persisted jobs created before stable validation issue IDs
+    # were checkpointed. Do not infer this state from a zero item count alone.
+    return (
+        job.status in {JobStatus.ERROR, JobStatus.BLOCKED_BEFORE_DECISION}
+        and job.document_bundle is not None
+        and not job.items
+        and job.total_items == 0
+        and _NO_NORMALIZED_LINES_ERROR_FRAGMENT in (job.error or "").casefold()
+    )
+
+
+def _packet_blocker_validation_report(
+    job: BatchJob,
+) -> DocumentValidationReport | None:
+    """Combine document and line-set blockers for the existing issue panel."""
+
+    base_report = job.document_validation_report
+    issues = list(base_report.issues) if base_report is not None else []
+    known_issue_ids = {issue.issue_id for issue in issues}
+    integrity_issues = job.line_set_integrity.issues if job.line_set_integrity else ()
+    issues.extend(
+        DocumentValidationIssue(
+            issue_id=issue.issue_id,
+            severity=(
+                DocumentValidationSeverity.BLOCKING
+                if issue.severity == "blocking"
+                else DocumentValidationSeverity.REVIEW_REQUIRED
+            ),
+            field_key="goods.line_items",
+            message=issue.reason,
+            suggested_action=issue.reviewer_action,
+        )
+        for issue in integrity_issues
+        if issue.issue_id not in known_issue_ids
+    )
+    if not issues:
+        return None
+    blocking_count = sum(
+        issue.severity == DocumentValidationSeverity.BLOCKING for issue in issues
+    )
+    review_count = len(issues) - blocking_count
+    return DocumentValidationReport(
+        status=(
+            DocumentValidationStatus.BLOCKED
+            if blocking_count
+            else DocumentValidationStatus.REVIEW_REQUIRED
+        ),
+        issues=issues,
+        blocking_issue_count=blocking_count,
+        review_issue_count=review_count,
+        can_process=blocking_count == 0,
+        requires_primary_invoice_confirmation=(
+            base_report.requires_primary_invoice_confirmation
+            if base_report is not None
+            else False
+        ),
+        document_checklist=(
+            base_report.document_checklist
+            if base_report is not None
+            else PacketDocumentChecklist()
+        ),
+    )
+
+
+def _extracted_candidate_count(job: BatchJob) -> int:
+    """Return the strongest retained pre-normalization row count."""
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return 0
+    return max(
+        len(bundle.goods_candidates),
+        len(bundle.invoice_line_extraction.candidates),
+    )
+
+
+def PacketBlockerState(job_id: str, job: BatchJob) -> object:
+    """Render the actual review blocker for a zero-decision-row packet."""
+
+    validation_report = _packet_blocker_validation_report(job)
+    candidate_count = _extracted_candidate_count(job)
+    normalized_count = len(job.normalized_declaration_lines)
+    has_packet_review = (
+        job.packet_review_summary is not None or job.packet_review_queue is not None
+    )
+    return Div(
+        WorkflowHeader("review"),
+        Div(
+            Div(
+                Div(
+                    I(cls="bi bi-exclamation-octagon-fill"),
+                    cls="vibe-empty-state-icon",
+                ),
+                H3(
+                    t("batch.blocked_packet_title"),
+                    cls="h5 font-semibold mb-2 text-slate-900",
+                ),
+                P(t("batch.blocked_packet_body"), cls="text-slate-600 mb-3"),
+                Div(
+                    Span(
+                        t("batch.blocked_packet_candidate_count").format(
+                            count=candidate_count
+                        ),
+                        cls="vibe-validation-badge review",
+                    ),
+                    Span(
+                        t("batch.blocked_packet_normalized_count").format(
+                            count=normalized_count
+                        ),
+                        cls="vibe-validation-badge blocked",
+                    ),
+                    cls="d-flex justify-content-center gap-2 flex-wrap mb-4",
+                ),
+                ValidationSummaryPanel(validation_report),
+                PacketReviewSummaryPanel(job) if has_packet_review else None,
+                Div(
+                    A(
+                        I(cls="bi bi-arrow-left me-1"),
+                        t("batch.empty_goods_start_over"),
+                        href="/batch",
+                        cls="vibe-batch-export-btn",
+                    ),
+                    Button(
+                        I(cls="bi bi-arrow-counterclockwise me-1"),
+                        t("batch.empty_goods_back"),
+                        cls="vibe-batch-export-btn",
+                        hx_get="/batch/ocr/run",
+                        hx_target="#batch-view",
+                        hx_swap="innerHTML",
+                        type="button",
+                    ),
+                    cls="d-flex justify-content-center gap-2 flex-wrap mt-4",
+                ),
+                cls="vibe-empty-state-card vibe-packet-blocker-card",
             ),
             cls="review-table-card animate-in workflow-content",
             id="review-table-container",
@@ -15964,7 +16132,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     items = job.items if job.items else []
     is_processing = job.status == JobStatus.PROCESSING
     if not is_processing and total_items == 0 and not items:
-        return NoExtractedGoodsState(job_id)
+        if _job_has_canonical_no_declarable_goods_issue(job):
+            return NoExtractedGoodsState(job_id)
+        return PacketBlockerState(job_id, job)
 
     # Calculate initial progress
     processed_count = job.processed_items
