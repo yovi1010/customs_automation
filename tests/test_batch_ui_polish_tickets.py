@@ -365,6 +365,11 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
         for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', html)
     )
     assert "vibe-verify-sticky-header" in html
+    assert "vibe-verify-action-group" in html
+    assert html.index('id="ocr-draft-save-status"') < html.index(
+        'id="batch-ocr-confirm-btn"'
+    )
+    assert 'data-ocr-draft-save-state="idle"' in html
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
     assert "verification-review-panels" in html
@@ -912,6 +917,29 @@ def test_ocr_validation_panel_hides_source_drawer_but_preserves_text() -> None:
     assert "seg-btn" not in html
     assert 'id="ocr-text-hidden"' in html
     assert 'name="ocr_text"' in html
+    assert 'id="ocr-draft-save-status"' not in html
+
+
+def test_ocr_review_uses_implicit_field_auditing_and_transient_save_feedback() -> None:
+    """Typing marks corrections and confirmation verifies untouched material fields."""
+
+    routes_source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
+        encoding="utf-8"
+    )
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "syncImplicitMaterialFieldState" in routes_source
+    assert "stateControl.value = 'corrected'" in routes_source
+    assert "markUntouchedBatchReviewFieldsVerified" in main_source
+    assert "window.markUntouchedBatchReviewFieldsVerified" in main_source
+    assert "setTimeout(function()" in routes_source
+    assert "setDraftSaveState('idle')" in routes_source
+    assert '.vibe-ocr-draft-save-status[data-ocr-draft-save-state="idle"]' in css
+    assert "opacity: 0 !important;" in css
+    assert ".vibe-review-low-confidence" in css
+    assert "#batch-ocr-submit-error[hidden]" in css
+    assert "display: none !important;" in css
 
 
 def test_ocr_verify_css_enforces_workspace_compression() -> None:

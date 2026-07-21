@@ -606,10 +606,12 @@ def test_bulgarian_review_controls_hide_source_keys_and_translate_states() -> No
     assert ">Verified<" not in html
     assert ">Corrected<" not in html
     assert ">Unusable<" not in html
-    assert "За преглед" in html
-    assert "Потвърдено" in html
-    assert "Коригирано" in html
-    assert "Неизползваемо" in html
+    assert 'data-material-field-state-control="true"' in html
+    assert 'type="hidden" name="field_material_' in html
+    assert "За преглед" not in html
+    assert "Потвърдено" not in html
+    assert "Коригирано" not in html
+    assert "Неизползваемо" not in html
     assert "INCOTERM NAMED PLACE" not in html
     assert "Място по Инкотермс" in html
 

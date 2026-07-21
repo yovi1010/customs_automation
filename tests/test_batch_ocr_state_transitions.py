@@ -64,6 +64,9 @@ def test_ocr_verification_does_not_nest_batch_view_and_submits_active_document(m
     assert 'id="batch-ocr-confirm-btn"' in html
     assert 'type="button"' in html
     assert "handleBatchOcrReviewSubmit(event)" in html
+    assert 'id="batch-ocr-submit-error"' in html
+    assert 'data-draft-conflict-message=' in html
+    assert 'data-role-conflict-message=' in html
     assert 'id="document-file-id"' in html
     assert 'name="ocr_text"' in html
     assert 'name="ocr_text_raw"' not in html
@@ -407,6 +410,10 @@ def test_ocr_review_submit_gate_runs_after_current_document_confirmation() -> No
     assert body.index("window.setBatchOcrConfirmBusy(true)") < body.index(
         "form.requestSubmit()"
     )
+    assert body.index("flushBatchOcrDraftForFinalSubmit") < body.index(
+        "form.requestSubmit()"
+    )
+    assert "Promise.resolve" in body
     assert "form.requestSubmit()" in body
 
 
@@ -421,6 +428,24 @@ def test_ocr_review_final_submit_gate_resets_after_htmx_failure() -> None:
     assert "htmx:sendError" in main_source
     assert "verification-container" in main_source
     assert "__batchOcrAllowFinalSubmit = false" in main_source
+    assert "window.showBatchOcrFinalSubmitError" in main_source
+    assert "ocr_review_draft_revision_conflict" in main_source
+    assert "review_role_state_conflict" in main_source
+
+
+def test_ocr_review_final_submit_waits_for_latest_draft_revision() -> None:
+    """Final handoff must serialize behind the active document autosave."""
+
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert "window.flushBatchOcrDraftForFinalSubmit" in route_source
+    assert "clearTimeout(draftTimer)" in route_source
+    assert "waitForDraftSaveIdle" in route_source
+    assert "waitForAllBatchOcrDraftSaves" in route_source
+    assert "__batchOcrDraftSavePromises" in route_source
+    assert "updateDraftRevisionSnapshot" in route_source
 
 
 def test_partial_ocr_document_confirmation_blocks_final_handoff() -> None:

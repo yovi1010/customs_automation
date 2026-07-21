@@ -322,8 +322,8 @@ def test_material_fields_display_source_confidence_and_provenance() -> None:
     assert "Page 1" in html or 'data-source-page="1"' in html
 
 
-def test_material_field_review_state_controls_include_verified_corrected_unusable() -> None:
-    """Reviewer controls should support verified, corrected, and unusable states."""
+def test_material_field_review_state_is_implicit_and_preserves_hidden_audit_state() -> None:
+    """Summary fields should preserve audit state without per-field dropdown fatigue."""
 
     set_lang("en")
     html = to_xml(
@@ -332,15 +332,16 @@ def test_material_field_review_state_controls_include_verified_corrected_unusabl
             filename="commercial_invoice.pdf",
             evidence_bundle=_quality_review_bundle(),
         )
-    ).casefold()
+    )
 
     assert 'data-material-field-state-control="true"' in html
-    assert 'value="verified"' in html
-    assert 'value="corrected"' in html
-    assert 'value="unusable"' in html
-    assert "verified" in html
-    assert "corrected" in html
-    assert "unusable" in html
+    assert 'type="hidden" name="field_material_' in html
+    assert 'data-implicit-review-field="true"' in html
+    assert 'data-review-original=' in html
+    assert 'class="form-select vibe-doc-summary-select vibe-material-field-state"' not in html
+    assert '>Verified<' not in html
+    assert '>Corrected<' not in html
+    assert '>Unusable<' not in html
 
 
 def test_terminal_verifier_failure_renders_one_document_blocker() -> None:

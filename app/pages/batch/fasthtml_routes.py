@@ -8073,6 +8073,29 @@ def ReviewTable(
     )
 
 
+def _ocr_draft_save_status() -> object:
+    """Render the transient draft-save state beside the primary review action."""
+
+    return Div(
+        Span(
+            t("batch.ocr_draft_autosave_idle"),
+            data_ocr_draft_save_label="true",
+        ),
+        Button(
+            t("batch.ocr_draft_autosave_reload"),
+            type="button",
+            id="ocr-draft-conflict-reload",
+            cls="btn btn-sm btn-outline-danger",
+            hidden="hidden",
+            onclick="window.location.reload()",
+        ),
+        id="ocr-draft-save-status",
+        cls="vibe-ocr-draft-save-status",
+        data_ocr_draft_save_state="idle",
+        aria_live="polite",
+    )
+
+
 def OcrTextPanel(
     ocr_text: str,
     filename: str = "",
@@ -8114,8 +8137,13 @@ def OcrTextPanel(
     var draftReloadButton = document.getElementById('ocr-draft-conflict-reload');
     var evidenceTimer = null;
     var draftTimer = null;
+    var draftSavedTimer = null;
     var draftRequestInFlight = false;
+    var draftRequestPromise = null;
+    var draftSaveFailed = false;
     var pendingDraftText = null;
+    window.__batchOcrDraftSavePromises = window.__batchOcrDraftSavePromises || {{}};
+    window.__batchOcrDraftSaveErrors = window.__batchOcrDraftSaveErrors || {{}};
     window.__batchReviewFieldCache = window.__batchReviewFieldCache || {initial_review_state};
     window.__batchVerifyMode = window.__batchVerifyMode || 'side-by-side';
     window.__batchOcrReviewEditorLabels = {{
@@ -8208,59 +8236,128 @@ def OcrTextPanel(
 
     function setDraftSaveState(state) {{
         if (!draftStatus) return;
+        clearTimeout(draftSavedTimer);
         draftStatus.setAttribute('data-ocr-draft-save-state', state);
         draftStatus.setAttribute('role', state === 'conflict' || state === 'error' ? 'alert' : 'status');
         var label = draftStatus.querySelector('[data-ocr-draft-save-label]');
         if (label) label.textContent = draftStatusLabels[state] || draftStatusLabels.idle;
         if (draftReloadButton) draftReloadButton.hidden = state !== 'conflict';
+        if (state === 'saved') {{
+            draftSavedTimer = setTimeout(function() {{
+                setDraftSaveState('idle');
+            }}, 2000);
+        }}
     }}
 
     function sendDraft(text) {{
-            draftRequestInFlight = true;
-            window.cacheBatchReviewFields && window.cacheBatchReviewFields();
-            window.flushBatchReviewState && window.flushBatchReviewState();
-            setDraftSaveState('saving');
-            var payload = new URLSearchParams();
-            payload.set('document_file_id', fileIdInput.value);
-            payload.set('ocr_text', text || '');
-            payload.set('expected_revision', draftRevisionInput ? draftRevisionInput.value : '');
-            var reviewState = reviewStateInput();
-            if (reviewState) payload.set('field_review_state_json', reviewState.value || '{{}}');
-            fetch('/batch/ocr/draft', {{
-                method: 'POST',
-                headers: {{'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'}},
-                body: payload.toString()
-            }}).then(function(resp) {{
-                return resp.json().catch(function() {{ return {{}}; }}).then(function(data) {{
-                    if (resp.status === 409) {{
-                        window.__batchOcrDraftConflict = true;
-                        pendingDraftText = null;
-                        setDraftSaveState('conflict');
-                        return;
-                    }}
-                    if (!resp.ok) throw new Error('OCR draft autosave failed');
-                    if (draftRevisionInput && Number.isInteger(data.revision)) {{
-                        draftRevisionInput.value = String(data.revision);
-                    }}
-                    if (Number.isInteger(data.revision)) {{
-                        updateDraftRevisionSnapshot(fileIdInput.value, data.revision);
-                    }}
-                    window.__batchOcrDraftConflict = false;
-                    setDraftSaveState('saved');
-                }});
-            }}).catch(function() {{
-                setDraftSaveState('error');
-            }}).finally(function() {{
-                draftRequestInFlight = false;
-                if (pendingDraftText !== null && !window.__batchOcrDraftConflict) {{
-                    var nextText = pendingDraftText;
+        draftRequestInFlight = true;
+        draftSaveFailed = false;
+        var requestFileId = String(fileIdInput && fileIdInput.value ? fileIdInput.value : '');
+        if (requestFileId) window.__batchOcrDraftSaveErrors[requestFileId] = false;
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+        window.flushBatchReviewState && window.flushBatchReviewState();
+        setDraftSaveState('saving');
+        var payload = new URLSearchParams();
+        payload.set('document_file_id', fileIdInput.value);
+        payload.set('ocr_text', text || '');
+        payload.set('expected_revision', draftRevisionInput ? draftRevisionInput.value : '');
+        var reviewState = reviewStateInput();
+        if (reviewState) payload.set('field_review_state_json', reviewState.value || '{{}}');
+        draftRequestPromise = fetch('/batch/ocr/draft', {{
+            method: 'POST',
+            headers: {{'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'}},
+            body: payload.toString()
+        }}).then(function(resp) {{
+            return resp.json().catch(function() {{ return {{}}; }}).then(function(data) {{
+                if (resp.status === 409) {{
+                    window.__batchOcrDraftConflict = true;
+                    if (requestFileId) window.__batchOcrDraftSaveErrors[requestFileId] = true;
                     pendingDraftText = null;
-                    sendDraft(nextText);
+                    setDraftSaveState('conflict');
+                    return;
+                }}
+                if (!resp.ok) throw new Error('OCR draft autosave failed');
+                if (draftRevisionInput && Number.isInteger(data.revision)) {{
+                    draftRevisionInput.value = String(data.revision);
+                }}
+                if (Number.isInteger(data.revision)) {{
+                    updateDraftRevisionSnapshot(fileIdInput.value, data.revision);
+                }}
+                window.__batchOcrDraftConflict = false;
+                if (requestFileId) window.__batchOcrDraftSaveErrors[requestFileId] = false;
+                setDraftSaveState('saved');
+            }});
+        }}).catch(function() {{
+            draftSaveFailed = true;
+            if (requestFileId) window.__batchOcrDraftSaveErrors[requestFileId] = true;
+            setDraftSaveState('error');
+        }}).finally(function() {{
+            draftRequestInFlight = false;
+            if (pendingDraftText !== null && !window.__batchOcrDraftConflict) {{
+                var nextText = pendingDraftText;
+                pendingDraftText = null;
+                sendDraft(nextText);
+            }} else {{
+                draftRequestPromise = null;
+            }}
+        }});
+        if (requestFileId) {{
+            var trackedRequest = draftRequestPromise;
+            window.__batchOcrDraftSavePromises[requestFileId] = trackedRequest;
+            trackedRequest.finally(function() {{
+                if (window.__batchOcrDraftSavePromises[requestFileId] === trackedRequest) {{
+                    delete window.__batchOcrDraftSavePromises[requestFileId];
                 }}
             }});
+        }}
+        return draftRequestPromise;
+    }}
+
+    function waitForDraftSaveIdle() {{
+        var activeRequest = draftRequestPromise;
+        if (!activeRequest) {{
+            if (window.__batchOcrDraftConflict || draftSaveFailed) {{
+                return Promise.reject(new Error('OCR draft is not ready for final submit'));
+            }}
+            return Promise.resolve();
+        }}
+        return activeRequest.then(function() {{
+            if (draftRequestPromise && draftRequestPromise !== activeRequest) {{
+                return waitForDraftSaveIdle();
+            }}
+            if (window.__batchOcrDraftConflict || draftSaveFailed) {{
+                return Promise.reject(new Error('OCR draft is not ready for final submit'));
+            }}
+        }});
+    }}
+
+    function waitForAllBatchOcrDraftSaves() {{
+        var registry = window.__batchOcrDraftSavePromises || {{}};
+        var activeRequests = Object.keys(registry).map(function(fileId) {{
+            return registry[fileId];
+        }}).filter(Boolean);
+        if (activeRequests.length) {{
+            return Promise.all(activeRequests).then(waitForAllBatchOcrDraftSaves);
+        }}
+        var errors = window.__batchOcrDraftSaveErrors || {{}};
+        var hasFailure = Object.keys(errors).some(function(fileId) {{ return !!errors[fileId]; }});
+        return hasFailure
+            ? Promise.reject(new Error('One or more OCR drafts are not ready for final submit'))
+            : Promise.resolve();
     }}
     window.refreshBatchDocumentEvidence = refreshEvidencePanel;
     window.syncBatchHiddenText = syncHiddenText;
+    window.flushBatchOcrDraftForFinalSubmit = function() {{
+        clearTimeout(draftTimer);
+        var latestText = hidden ? hidden.value : '';
+        if (draftRequestInFlight) {{
+            pendingDraftText = latestText;
+            setDraftSaveState('saving');
+        }} else {{
+            sendDraft(latestText);
+        }}
+        return waitForDraftSaveIdle().then(waitForAllBatchOcrDraftSaves);
+    }};
 
     function renderMd(source) {{
         if (!preview) return;
@@ -9122,6 +9219,7 @@ def OcrTextPanel(
     }}
 
     function handleBatchReviewFieldEvent(e) {{
+            window.syncImplicitMaterialFieldState && window.syncImplicitMaterialFieldState(e.target);
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.hasAttribute('data-goods-candidate-input')) {{
                 window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
@@ -9154,6 +9252,24 @@ def OcrTextPanel(
                 }}
             }}
     }}
+
+    window.syncImplicitMaterialFieldState = function(input) {{
+        if (!input || !input.hasAttribute || !input.hasAttribute('data-implicit-review-field')) return;
+        var scope = input.closest('.vibe-doc-summary-field, [data-goods-candidate-row]');
+        if (!scope) return;
+        var stateControl = scope.querySelector('[data-material-field-state-control="true"]');
+        if (!stateControl) return;
+        var changed = Array.prototype.slice.call(
+            scope.querySelectorAll('[data-implicit-review-field="true"]')
+        ).some(function(field) {{
+            return String(field.value || '').trim() !== String(field.getAttribute('data-review-original') || '').trim();
+        }});
+        if (changed) {{
+            stateControl.value = 'corrected';
+        }} else if (stateControl.value === 'corrected') {{
+            stateControl.value = '';
+        }}
+    }};
 
     if (!window.__batchOcrReviewEditorBound) {{
         window.__batchOcrReviewEditorBound = true;
@@ -9220,24 +9336,6 @@ def OcrTextPanel(
             id="ocr-text-hidden",
             style="display:none;",
             aria_hidden="true",
-        ),
-        Div(
-            Span(
-                t("batch.ocr_draft_autosave_idle"),
-                data_ocr_draft_save_label="true",
-            ),
-            Button(
-                t("batch.ocr_draft_autosave_reload"),
-                type="button",
-                id="ocr-draft-conflict-reload",
-                cls="btn btn-sm btn-outline-danger",
-                hidden="hidden",
-                onclick="window.location.reload()",
-            ),
-            id="ocr-draft-save-status",
-            cls="vibe-ocr-draft-save-status",
-            data_ocr_draft_save_state="idle",
-            aria_live="polite",
         ),
         Textarea(
             initial_review_state,
@@ -10261,12 +10359,18 @@ def _confidence_label(confidence: float | int | str | None) -> str:
     return f"{round(max(0.0, min(numeric, 1.0)) * 100)}%"
 
 
-def _source_reference_label(page_number: int | None, table_id: str | None) -> str:
-    """Return compact source provenance without leaking raw filenames."""
+def _is_low_confidence(confidence: float | int | str | None) -> bool:
+    """Return whether a source confidence is below the review-attention threshold."""
 
-    if page_number is not None:
-        return f"p.{page_number}"
-    return ""
+    if confidence is None:
+        return False
+    try:
+        numeric = float(str(confidence).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return False
+    if numeric > 1:
+        numeric = numeric / 100
+    return numeric < 0.5
 
 
 def _material_field_review_metadata(
@@ -10284,8 +10388,6 @@ def _material_field_review_metadata(
     if not material and confidence is None and not source_excerpt:
         return None
     safe_key = _material_field_key(field_key)
-    field_label = _field_verification_field_label(field_key)
-    provenance_label = _source_reference_label(page_number, table_id)
     confidence_text = _confidence_label(confidence)
     return Div(
         Div(
@@ -10312,18 +10414,11 @@ def _material_field_review_metadata(
             else None,
             cls="vibe-material-field-meta",
         ),
-        Div(
-            Select(
-                Option(t("batch.field_state_review"), value="", selected=True),
-                Option(t("batch.field_state_verified"), value="verified"),
-                Option(t("batch.field_state_corrected"), value="corrected"),
-                Option(t("batch.field_state_unusable"), value="unusable"),
-                name=f"field_material_{safe_key}_state",
-                cls=f"{_REVIEW_SELECT_CLASSES} vibe-material-field-state",
-                data_material_field_state_control="true",
-                aria_label=t("batch.field_state_aria").format(field=field_label),
-            ),
-            cls="vibe-material-field-state-wrap",
+        Input(
+            type="hidden",
+            name=f"field_material_{safe_key}_state",
+            value="",
+            data_material_field_state_control="true",
         ),
         Input(
             type="hidden",
@@ -10350,7 +10445,10 @@ def _material_field_review_metadata(
             name=f"field_material_{safe_key}_source_excerpt",
             value=source_excerpt,
         ),
-        cls="flex items-center justify-between mt-1 vibe-material-field-review",
+        cls=(
+            "flex items-center justify-between mt-1 vibe-material-field-review"
+            + (" vibe-review-low-confidence" if _is_low_confidence(confidence) else "")
+        ),
     )
 
 
@@ -10421,6 +10519,8 @@ def _summary_field(
             placeholder=placeholder or t("batch.not_detected"),
             cls="form-control vibe-doc-summary-input vibe-doc-summary-textarea",
             data_ocr_evidence=source,
+            data_implicit_review_field="true" if review_metadata is not None else None,
+            data_review_original=value if review_metadata is not None else None,
         )
         if multiline
         else Input(
@@ -10433,6 +10533,8 @@ def _summary_field(
                 + (" mono" if mono else "")
             ),
             data_ocr_evidence=source,
+            data_implicit_review_field="true" if review_metadata is not None else None,
+            data_review_original=value if review_metadata is not None else None,
         )
     )
     return Div(
@@ -10629,6 +10731,8 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                         cls="form-control vibe-doc-line-input",
                         data_goods_candidate_input="description",
                         data_ocr_evidence=_evidence_excerpt(excerpt),
+                        data_implicit_review_field="true" if review_metadata is not None else None,
+                        data_review_original=description if review_metadata is not None else None,
                     ),
                     _line_warning_node(candidate),
                     Button(
@@ -10658,6 +10762,8 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                     cls="form-control vibe-doc-line-input vibe-doc-line-subinput",
                     data_goods_candidate_input="origin",
                     data_ocr_evidence=_evidence_excerpt(excerpt),
+                    data_implicit_review_field="true" if review_metadata is not None else None,
+                    data_review_original=origin_country if review_metadata is not None else None,
                 ),
                 cls="vibe-doc-line-cell item description",
             ),
@@ -10669,6 +10775,8 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                     placeholder=_LINE_ITEM_EMPTY_MARK,
                     cls="form-control vibe-doc-line-input mono",
                     data_goods_candidate_input="quantity",
+                    data_implicit_review_field="true" if review_metadata is not None else None,
+                    data_review_original=quantity if review_metadata is not None else None,
                 ),
                 Input(
                     type="text",
@@ -10677,6 +10785,8 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                     placeholder=_LINE_ITEM_EMPTY_MARK,
                     cls="form-control vibe-doc-line-input vibe-doc-line-subinput",
                     data_goods_candidate_input="unit",
+                    data_implicit_review_field="true" if review_metadata is not None else None,
+                    data_review_original=unit if review_metadata is not None else None,
                 ),
                 cls="vibe-doc-line-cell qty-unit",
             ),
@@ -10688,6 +10798,8 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                     placeholder=_LINE_ITEM_EMPTY_MARK,
                     cls="form-control vibe-doc-line-input mono amount",
                     data_goods_candidate_input="value",
+                    data_implicit_review_field="true" if review_metadata is not None else None,
+                    data_review_original=value_label if review_metadata is not None else None,
                 ),
                 cls="vibe-doc-line-cell amount total",
             ),
@@ -15154,20 +15266,24 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         ),
                         cls="vibe-verify-header-controls",
                     ),
-                    Button(
-                        I(cls="bi bi-check-circle me-2", data_batch_ocr_confirm_icon="true"),
-                        Span(confirm_label, id="batch-ocr-confirm-text"),
-                        id="batch-ocr-confirm-btn",
-                        type="button",
-                        data_confirm_template=t("ocr.confirm_document"),
-                        data_confirm_next_label=t("ocr.confirm_next"),
-                        data_complete_label=t("ocr.complete_review"),
-                        data_finish_count_template=t("ocr.finish_review_count"),
-                        data_pending_label=t("ocr.document_pending"),
-                        data_confirmed_label=t("ocr.document_confirmed"),
-                        data_approved_label=t("table.approved"),
-                        onclick="return window.handleBatchOcrReviewSubmit ? window.handleBatchOcrReviewSubmit(event) : true",
-                        cls="vibe-btn-action fw-semibold",
+                    Div(
+                        _ocr_draft_save_status(),
+                        Button(
+                            I(cls="bi bi-check-circle me-2", data_batch_ocr_confirm_icon="true"),
+                            Span(confirm_label, id="batch-ocr-confirm-text"),
+                            id="batch-ocr-confirm-btn",
+                            type="button",
+                            data_confirm_template=t("ocr.confirm_document"),
+                            data_confirm_next_label=t("ocr.confirm_next"),
+                            data_complete_label=t("ocr.complete_review"),
+                            data_finish_count_template=t("ocr.finish_review_count"),
+                            data_pending_label=t("ocr.document_pending"),
+                            data_confirmed_label=t("ocr.document_confirmed"),
+                            data_approved_label=t("table.approved"),
+                            onclick="return window.handleBatchOcrReviewSubmit ? window.handleBatchOcrReviewSubmit(event) : true",
+                            cls="vibe-btn-action fw-semibold",
+                        ),
+                        cls="vibe-verify-action-group",
                     ),
                     Button(
                         I(cls="bi bi-check2-all me-2"),
@@ -15195,6 +15311,18 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             )
             if warning_message
             else None,
+            Div(
+                I(cls="bi bi-exclamation-circle-fill", aria_hidden="true"),
+                Span(id="batch-ocr-submit-error-message"),
+                id="batch-ocr-submit-error",
+                cls="alert alert-danger d-flex align-items-center gap-2 mx-4 mt-3 mb-0",
+                role="alert",
+                aria_live="assertive",
+                hidden="hidden",
+                data_generic_message=t("ocr.final_submit_error"),
+                data_draft_conflict_message=t("ocr.final_submit_draft_conflict"),
+                data_role_conflict_message=t("ocr.final_submit_role_conflict"),
+            ),
             # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
             Div(

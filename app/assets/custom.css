@@ -665,6 +665,28 @@ a.navbar-brand-custom {
     font-size: 1rem !important;
 }
 
+.runtime-environment-pill {
+    align-items: center !important;
+    background: #FEF9C3 !important;
+    border: 1px solid #FDE047 !important;
+    border-radius: 6px !important;
+    color: #854D0E !important;
+    display: inline-flex !important;
+    flex: 0 0 auto !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    gap: 4px !important;
+    line-height: 16px !important;
+    margin-left: 16px !important;
+    padding: 4px 8px !important;
+    white-space: nowrap !important;
+}
+
+.runtime-environment-pill .bi {
+    font-size: 12px !important;
+    line-height: 1 !important;
+}
+
 .vibe-header-back-btn {
     color: rgba(255, 255, 255, 0.65) !important;
     font-size: 0.875rem !important;
@@ -801,6 +823,14 @@ a.navbar-brand-custom {
         overflow: hidden !important;
         text-overflow: ellipsis !important;
         white-space: nowrap !important;
+    }
+
+    .runtime-environment-pill {
+        margin-left: 8px !important;
+    }
+
+    .runtime-environment-pill span {
+        display: none !important;
     }
 
     .header-actions {
@@ -6467,6 +6497,18 @@ button.vibe-approve-selected-btn {
     justify-content: flex-end !important;
 }
 
+.vibe-verify-action-group {
+    align-items: center !important;
+    display: flex !important;
+    flex: 0 0 auto !important;
+    gap: 8px !important;
+    justify-content: flex-end !important;
+}
+
+#batch-ocr-submit-error[hidden] {
+    display: none !important;
+}
+
 .vibe-verify-sticky-header .vibe-btn-action {
     flex: 0 0 auto !important;
     min-width: 184px !important;
@@ -6616,26 +6658,30 @@ button.vibe-approve-selected-btn {
 }
 
 .vibe-ocr-draft-save-status {
-    display: flex !important;
     align-items: center !important;
-    justify-content: space-between !important;
+    display: flex !important;
     gap: 8px !important;
-    padding: 8px 16px !important;
-    border-bottom: 1px solid #E2E8F0 !important;
-    background: #F8FAFC !important;
     color: #64748B !important;
     font-size: 12px !important;
     font-weight: 500 !important;
+    justify-content: flex-end !important;
+    max-width: 240px !important;
+    min-width: 72px !important;
+    opacity: 1 !important;
+    transition: opacity 0.2s ease !important;
+}
+
+.vibe-ocr-draft-save-status[data-ocr-draft-save-state="idle"] {
+    opacity: 0 !important;
+    pointer-events: none !important;
 }
 
 .vibe-ocr-draft-save-status[data-ocr-draft-save-state="saved"] {
-    background: #DCFCE7 !important;
     color: #166534 !important;
 }
 
 .vibe-ocr-draft-save-status[data-ocr-draft-save-state="conflict"],
 .vibe-ocr-draft-save-status[data-ocr-draft-save-state="error"] {
-    background: #FEE2E2 !important;
     color: #991B1B !important;
 }
 
@@ -8306,6 +8352,16 @@ button.vibe-approve-selected-btn {
     box-shadow: none !important;
     outline: 2px solid #2563EB !important;
     outline-offset: 0 !important;
+}
+
+.vibe-doc-summary-field:has(.vibe-review-low-confidence) .vibe-doc-summary-input,
+.vibe-doc-line-grid-row:has(.vibe-review-low-confidence) .vibe-doc-line-input {
+    border-color: #FACC15 !important;
+}
+
+.vibe-doc-summary-field:has(.vibe-review-low-confidence) .vibe-doc-summary-input:focus,
+.vibe-doc-line-grid-row:has(.vibe-review-low-confidence) .vibe-doc-line-input:focus {
+    border-color: #2563EB !important;
 }
 
 .vibe-doc-summary-optional-drawer {

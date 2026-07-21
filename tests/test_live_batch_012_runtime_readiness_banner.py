@@ -9,7 +9,10 @@ from datetime import UTC, datetime
 import pytest
 from fasthtml.core import to_xml
 
-from app.components.runtime_readiness import RuntimeReadinessBanner
+from app.components.runtime_readiness import (
+    RuntimeEnvironmentPill,
+    RuntimeReadinessBanner,
+)
 from app.i18n import set_lang
 from customs_assistant.core.config import DeploymentEnvironment
 from customs_assistant.core.startup_diagnostics import (
@@ -43,34 +46,37 @@ def _report(
 
 
 @pytest.mark.parametrize(
-    ("lang", "expected_title", "expected_notice"),
+    ("lang", "expected_label", "expected_tooltip"),
     [
         (
             "en",
-            "Developer environment — testing only",
-            "Capability status does not approve a declaration or remove required human review.",
+            "TEST ENVIRONMENT",
+            "Production capability requirements are not enforced in this environment.",
         ),
         (
             "bg",
-            "Среда за разработка — само за тестване",
-            "Статусът на системните възможности не одобрява декларация и не премахва задължителния експертен преглед.",
+            "ТЕСТОВА СРЕДА",
+            "Изискванията за производствените възможности не се прилагат в тази среда.",
         ),
     ],
 )
-def test_developer_banner_is_localized_testing_only(
+def test_developer_mode_uses_localized_nav_pill_without_workspace_banner(
     lang: str,
-    expected_title: str,
-    expected_notice: str,
+    expected_label: str,
+    expected_tooltip: str,
 ) -> None:
-    """Developer mode should be blue, explicit, and retain human review."""
+    """Developer mode should warn in global chrome without consuming workspace."""
 
     set_lang(lang)
-    html = to_xml(RuntimeReadinessBanner(_report(ProductionReadinessMode.DEVELOPER)))
+    banner = RuntimeReadinessBanner(_report(ProductionReadinessMode.DEVELOPER))
+    pill_html = to_xml(RuntimeEnvironmentPill(DeploymentEnvironment.DEVELOPMENT))
 
-    assert 'data-readiness-mode="developer"' in html
-    assert "background:#EFF6FF" in html
-    assert expected_title in html
-    assert expected_notice in html
+    assert banner is None
+    assert 'id="runtime-environment-pill"' in pill_html
+    assert 'data-readiness-mode="developer"' in pill_html
+    assert expected_label in pill_html
+    assert f'title="{expected_tooltip}"' in pill_html
+    assert RuntimeEnvironmentPill(DeploymentEnvironment.PRODUCTION) is None
 
 
 @pytest.mark.parametrize(

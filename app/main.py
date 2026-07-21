@@ -101,6 +101,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, RedirectRespons
 import app.state as app_state
 from app.components.banner import build_footer, demo_banner
 from app.components.batch_review_surface import render_packet_review_surface
+from app.components.runtime_readiness import RuntimeEnvironmentPill
 from app.db.safe_delete import safe_delete
 from app.errors import friendly_error
 from app.factory import create_app
@@ -1216,7 +1217,7 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=3.2"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=3.3"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="/assets/pdf-review.js?v=1.1"),
@@ -1370,6 +1371,42 @@ function batchOcrFinalSubmitEventMatches(event) {
     return !!(target.closest && target.closest('#verification-container'));
 }
 
+function batchOcrFinalSubmitErrorCode(event) {
+    var xhr = event && event.detail ? event.detail.xhr : null;
+    if (!xhr || !xhr.responseText) return '';
+    try {
+        var payload = JSON.parse(xhr.responseText);
+        return String(payload && payload.code ? payload.code : '');
+    } catch (_error) {
+        return '';
+    }
+}
+
+window.showBatchOcrFinalSubmitError = function(code) {
+    var alert = document.getElementById('batch-ocr-submit-error');
+    var message = document.getElementById('batch-ocr-submit-error-message');
+    if (!alert || !message) return;
+    var draftCodes = {
+        invalid_ocr_review_draft_revisions: true,
+        missing_ocr_review_draft_revisions: true,
+        ocr_review_draft_binding_unavailable: true,
+        ocr_review_draft_revision_conflict: true
+    };
+    var text = code === 'review_role_state_conflict'
+        ? alert.getAttribute('data-role-conflict-message')
+        : draftCodes[code]
+            ? alert.getAttribute('data-draft-conflict-message')
+            : alert.getAttribute('data-generic-message');
+    message.textContent = text || '';
+    alert.hidden = false;
+    alert.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
+
+window.clearBatchOcrFinalSubmitError = function() {
+    var alert = document.getElementById('batch-ocr-submit-error');
+    if (alert) alert.hidden = true;
+};
+
 window.resetBatchOcrFinalSubmitGate = function() {
     window.__batchOcrAllowFinalSubmit = false;
     window.__batchOcrFinalSubmitInFlight = false;
@@ -1379,10 +1416,20 @@ window.resetBatchOcrFinalSubmitGate = function() {
 if (!window.__batchOcrFinalSubmitResetHandlersRegistered) {
     window.__batchOcrFinalSubmitResetHandlersRegistered = true;
     document.addEventListener('htmx:responseError', function(event) {
-        if (batchOcrFinalSubmitEventMatches(event)) window.resetBatchOcrFinalSubmitGate();
+        if (batchOcrFinalSubmitEventMatches(event)) {
+            if (window.__batchOcrFinalSubmitInFlight) {
+                window.showBatchOcrFinalSubmitError(batchOcrFinalSubmitErrorCode(event));
+            }
+            window.resetBatchOcrFinalSubmitGate();
+        }
     });
     document.addEventListener('htmx:sendError', function(event) {
-        if (batchOcrFinalSubmitEventMatches(event)) window.resetBatchOcrFinalSubmitGate();
+        if (batchOcrFinalSubmitEventMatches(event)) {
+            if (window.__batchOcrFinalSubmitInFlight) {
+                window.showBatchOcrFinalSubmitError('');
+            }
+            window.resetBatchOcrFinalSubmitGate();
+        }
     });
     document.addEventListener('htmx:afterRequest', function(event) {
         if (
@@ -1520,6 +1567,14 @@ window.markBatchOcrDocumentConfirmed = function(fileId) {
     syncBatchOcrConfirmedState();
 };
 
+window.markUntouchedBatchReviewFieldsVerified = function() {
+    var panel = document.getElementById('document-evidence-panel');
+    if (!panel) return;
+    panel.querySelectorAll('[data-material-field-state-control="true"]').forEach(function(stateControl) {
+        if (!String(stateControl.value || '').trim()) stateControl.value = 'verified';
+    });
+};
+
 window.findNextUnconfirmedBatchOcrDocument = function() {
     var options = batchOcrDocumentOptions();
     for (var i = 0; i < options.length; i += 1) {
@@ -1544,10 +1599,12 @@ window.handleBatchOcrReviewSubmit = function(event) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         return false;
     }
+    window.clearBatchOcrFinalSubmitError && window.clearBatchOcrFinalSubmitError();
     if (window.batchOcrActiveReviewHasBlockers && window.batchOcrActiveReviewHasBlockers()) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         return false;
     }
+    window.markUntouchedBatchReviewFieldsVerified && window.markUntouchedBatchReviewFieldsVerified();
     if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
     window.markBatchOcrDocumentConfirmed(batchOcrActiveFileId());
     var nextOption = window.findNextUnconfirmedBatchOcrDocument();
@@ -1559,9 +1616,24 @@ window.handleBatchOcrReviewSubmit = function(event) {
         if (form) {
             window.__batchOcrFinalSubmitInFlight = true;
             window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(true);
-            window.__batchOcrAllowFinalSubmit = true;
-            if (typeof form.requestSubmit === 'function') form.requestSubmit();
-            else form.submit();
+            var flushBatchOcrDraftForFinalSubmit = window.flushBatchOcrDraftForFinalSubmit;
+            var submitFinalReview = function() {
+                window.__batchOcrAllowFinalSubmit = true;
+                if (typeof form.requestSubmit === 'function') form.requestSubmit();
+                else form.submit();
+            };
+            if (typeof flushBatchOcrDraftForFinalSubmit === 'function') {
+                Promise.resolve(flushBatchOcrDraftForFinalSubmit()).then(
+                    submitFinalReview
+                ).catch(function() {
+                    window.showBatchOcrFinalSubmitError && window.showBatchOcrFinalSubmitError(
+                        'ocr_review_draft_revision_conflict'
+                    );
+                    window.resetBatchOcrFinalSubmitGate && window.resetBatchOcrFinalSubmitGate();
+                });
+            } else {
+                submitFinalReview();
+            }
         }
         return false;
     }
@@ -4009,6 +4081,7 @@ def create_header(show_back: bool = False, show_new_session: bool = True):
                     cls="navbar-brand-custom",
                     href="/",
                 ),
+                RuntimeEnvironmentPill(_DEPLOYMENT_ENVIRONMENT),
                 # App navigation items
                 Div(
                     Ul(

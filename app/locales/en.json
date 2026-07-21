@@ -11,6 +11,7 @@
         "human_review_notice": "Capability status does not approve a declaration or remove required human review.",
         "developer": {
             "title": "Developer environment — testing only",
+            "pill": "TEST ENVIRONMENT",
             "impact": "Production capability requirements are not enforced in this environment.",
             "action": "Use this environment for testing only; do not rely on it for production declaration preparation."
         },
@@ -399,6 +400,9 @@
         "confirm_next": "Confirm & Next",
         "complete_review": "Complete Review",
         "finish_review_count": "Finish Review ({count}/{total})",
+        "final_submit_error": "The review could not be completed. Check the document review state and try again.",
+        "final_submit_draft_conflict": "A newer review draft exists or the latest changes could not be saved. Reload the review before continuing.",
+        "final_submit_role_conflict": "The document roles are inconsistent. Select exactly one primary commercial invoice, then try again.",
         "pending_review_warning": "Finish reviewing all documents before approval: {count} document(s) still need OCR verification.",
         "confirm_all": "Confirm All & Process",
         "verify_docs": "Verify Documents",
@@ -1161,8 +1165,8 @@
         "preference_none": "No preference claimed",
         "preference_claimed": "Preference claimed",
         "ocr_draft_autosave_idle": "Changes save automatically.",
-        "ocr_draft_autosave_saving": "Saving review changes…",
-        "ocr_draft_autosave_saved": "Review changes saved.",
+        "ocr_draft_autosave_saving": "Saving…",
+        "ocr_draft_autosave_saved": "✓ Saved",
         "ocr_draft_autosave_conflict": "A newer saved review exists. Your edits are still here; reload and reconcile before continuing.",
         "ocr_draft_autosave_failed": "Review changes could not be saved. Keep this page open and try again.",
         "ocr_draft_autosave_reload": "Reload saved review",

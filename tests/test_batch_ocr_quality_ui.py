@@ -388,8 +388,8 @@ def test_confidence_label_accepts_ratios_and_percent_values() -> None:
     assert _confidence_label("75%") == "75%"
 
 
-def test_material_field_metadata_aligns_percentage_and_styled_review_select() -> None:
-    """Confidence metadata and review controls should share one aligned row."""
+def test_material_field_metadata_aligns_percentage_and_hidden_audit_state() -> None:
+    """Confidence metadata should retain audit state without a visible status select."""
 
     from app.pages.batch.fasthtml_routes import _material_field_review_metadata
 
@@ -404,12 +404,10 @@ def test_material_field_metadata_aligns_percentage_and_styled_review_select() ->
 
     assert 'class="flex items-center justify-between mt-1 vibe-material-field-review"' in html
     assert ">86%</span>" in html
-    assert 'aria-label="Seller review state"' in html
-    assert (
-        "bg-white border border-slate-300 text-slate-700 text-sm rounded-md "
-        "focus:ring-2 focus:ring-blue-500 focus:border-blue-500 py-1.5 px-2"
-        in html
-    )
+    assert 'type="hidden" name="field_material_party_seller_state"' in html
+    assert 'data-material-field-state-control="true"' in html
+    assert "vibe-material-field-state" not in html
+    assert "form-select" not in html
 
 
 def test_conflict_state_does_not_color_the_document_review_panel() -> None:
