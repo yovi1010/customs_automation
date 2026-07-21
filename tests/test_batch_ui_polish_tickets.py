@@ -548,6 +548,8 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
         css, ".vibe-doc-line-header-cell.amount,\n.vibe-doc-line-cell.amount {"
     )
     primary_rule = _css_rule(css, ".vibe-doc-line-primary {")
+    primary_children_rule = _css_rule(css, ".vibe-doc-line-primary > * {")
+    source_toggle_rule = _css_rule(css, ".vibe-doc-source-toggle {")
     amount_input_rule = _css_rule(css, ".vibe-doc-line-input.amount {")
     material_review_rule = _css_rule(css, ".vibe-material-field-review {")
 
@@ -583,6 +585,11 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     assert ".vibe-doc-line-grid-row > .vibe-material-field-review" in css
     assert ".vibe-doc-source-toggle" in css
     assert ".vibe-doc-line-grid-item:hover .vibe-doc-source-toggle" in css
+    assert "pointer-events: none !important;" in primary_rule
+    assert "pointer-events: auto !important;" in primary_children_rule
+    assert "pointer-events: auto !important;" in source_toggle_rule
+    assert "position: relative !important;" in source_toggle_rule
+    assert "z-index: 2 !important;" in source_toggle_rule
 
     routes_source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
         encoding="utf-8"

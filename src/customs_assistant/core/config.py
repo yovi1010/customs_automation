@@ -789,8 +789,19 @@ class CustomsConfig(BaseModel):
     )
 
     # Logging
-    log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
-    log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", ""))
+    log_level: str = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_LOG_LEVEL", "INFO")
+    )
+    log_dir: str = Field(default_factory=lambda: os.getenv("CUSTOMS_LOG_DIR", ""))
+    log_max_bytes: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_LOG_MAX_BYTES", 5 * 1024 * 1024),
+        ge=1024,
+    )
+    log_backup_count: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_LOG_BACKUP_COUNT", 5),
+        ge=1,
+        le=100,
+    )
     log_content_mode: LogContentMode = Field(default_factory=_env_log_content_mode)
     local_forensic_debug_enabled: bool = Field(
         default_factory=lambda: _env_bool("CUSTOMS_LOCAL_FORENSIC_DEBUG", False)
@@ -1012,9 +1023,12 @@ class CustomsConfig(BaseModel):
     schema_agent_always_verify_high_impact_fields: bool = Field(
         default_factory=lambda: _env_bool(
             "CUSTOMS_MATERIAL_FIELD_VERIFIER_ALWAYS_CHECK_HIGH_IMPACT",
-            _env_bool("CUSTOMS_SCHEMA_AGENT_ALWAYS_VERIFY_HIGH_IMPACT_FIELDS", True),
+            _env_bool("CUSTOMS_SCHEMA_AGENT_ALWAYS_VERIFY_HIGH_IMPACT_FIELDS", False),
         ),
-        description="Always verify narrow high-impact invoice and line-item fields when material verification is enabled.",
+        description=(
+            "Explicitly verify high-confidence high-impact invoice and line-item "
+            "fields when material verification is enabled."
+        ),
     )
     schema_agent_verification_confidence_threshold: float = Field(
         default_factory=lambda: _env_float(

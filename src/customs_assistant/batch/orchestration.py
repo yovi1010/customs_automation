@@ -60,6 +60,10 @@ class LeaseLostError(RuntimeError):
     """A worker no longer owns a stage lease."""
 
 
+class ApprovalChangedError(RuntimeError):
+    """The approved packet revision changed before a decision-stage commit."""
+
+
 def _same_processed_source(persisted: ProcessedLineItem, incoming: ProcessedLineItem) -> bool:
     """Compare content-bound identities, failing closed for legacy ordinal IDs."""
 
@@ -942,6 +946,82 @@ class DurableStageOrchestrator:
             c.execute(
                 "UPDATE stages SET state=?,artifact_digest=?,lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE job_id=? AND stage=? AND input_key=?",
                 (StageState.COMPLETED, digest, now, a.job_id, a.stage, a.input_key),
+            )
+        return self.get(a.job_id, a.stage, a.input_key)
+
+    def commit_approved_decision(
+        self,
+        a: StageAttempt,
+        output: object,
+        *,
+        job: BatchJob,
+        approval_id: str,
+        snapshot_id: str,
+        snapshot_sha256: str,
+    ) -> StageAttempt:
+        """Atomically commit decisions only while the bound approval is current."""
+
+        if job.job_id != a.job_id:
+            raise ValueError("stage attempt does not belong to batch job")
+        payload = _canon(output)
+        digest = hashlib.sha256(payload).hexdigest()
+        now = _iso(_now())
+        with self.repository._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._owner(connection, a)
+            row = connection.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job.job_id, job.owner_id, job.tenant_id),
+            ).fetchone()
+            if row is None:
+                raise PermissionError("batch job is not accessible")
+            persisted = BatchJob.model_validate_json(row["payload"])
+            ledger = persisted.packet_snapshot_ledger
+            active = ledger.active_approval if ledger is not None else None
+            if (
+                persisted.status
+                not in {JobStatus.AWAITING_REVIEW, JobStatus.PROCESSING}
+                or active is None
+                or active.approval_id != approval_id
+                or active.snapshot_id != snapshot_id
+                or active.snapshot_sha256 != snapshot_sha256
+            ):
+                raise ApprovalChangedError(
+                    "approved packet revision changed before decision commit"
+                )
+            connection.execute(
+                "INSERT OR IGNORE INTO artifacts VALUES(?,?,?)",
+                (digest, payload, now),
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO artifact_scopes(digest,job_id) VALUES(?,?)",
+                (digest, a.job_id),
+            )
+            updated = connection.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (
+                    job.model_dump_json(exclude_none=False),
+                    now,
+                    job.job_id,
+                    job.owner_id,
+                    job.tenant_id,
+                ),
+            )
+            if not updated.rowcount:
+                raise PermissionError("batch job is not accessible")
+            connection.execute(
+                "UPDATE stages SET state=?,artifact_digest=?,lease_token=NULL,"
+                "lease_expires_at=NULL,updated_at=? "
+                "WHERE job_id=? AND stage=? AND input_key=?",
+                (
+                    StageState.COMPLETED,
+                    digest,
+                    now,
+                    a.job_id,
+                    a.stage,
+                    a.input_key,
+                ),
             )
         return self.get(a.job_id, a.stage, a.input_key)
 

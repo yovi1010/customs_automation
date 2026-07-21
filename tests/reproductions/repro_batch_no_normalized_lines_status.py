@@ -8,6 +8,7 @@ from app.i18n import set_lang
 from app.main import app, batch_processor
 from customs_assistant.batch.document_intelligence import DocumentBundle
 from customs_assistant.batch.models import BatchJob, JobStatus
+from tests.batch_session_scope import bind_job_to_client
 
 
 NO_NORMALIZED_LINES_MESSAGE = (
@@ -30,9 +31,10 @@ def main() -> None:
         error=NO_NORMALIZED_LINES_MESSAGE,
         document_bundle=DocumentBundle(bundle_id="repro-bundle"),
     )
-    batch_processor.jobs[job.job_id] = job
+    client = TestClient(app)
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
-    response = TestClient(app).get(f"/batch/status/{job.job_id}")
+    response = client.get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
     assert "vibe-empty-state-card" in response.text

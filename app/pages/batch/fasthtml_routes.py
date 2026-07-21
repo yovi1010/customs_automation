@@ -47,6 +47,7 @@ from customs_assistant.batch.document_intelligence import (
     FieldVerificationResult,
     FieldVerificationVerdict,
     GoodsLineCandidate,
+    PacketDocumentChecklist,
     PacketReviewIssueCard,
     PacketReviewIssueSection,
     PacketReviewIssueSectionSummary,
@@ -54,6 +55,9 @@ from customs_assistant.batch.document_intelligence import (
     PacketReviewSummary,
     ReviewFieldSpec,
     get_review_schema,
+)
+from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueueItem as PacketReviewQueueItem,
@@ -6880,6 +6884,7 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
     total = job.total_items or len(items)
     processed = getattr(job, "processed_items", 0) or 0
     is_complete = job.status in {
+        JobStatus.AWAITING_REVIEW,
         JobStatus.COMPLETE,
         JobStatus.BLOCKED_BEFORE_DECISION,
     }
@@ -7774,6 +7779,173 @@ def NoExtractedGoodsState(job_id: str) -> object:
     )
 
 
+_NO_DECLARABLE_GOODS_ISSUE_CODE = "pre_decision_no_normalized_goods_lines"
+_NO_NORMALIZED_LINES_ERROR_FRAGMENT = "no normalized declaration lines"
+
+
+def _batch_job_issue_ids(job: BatchJob) -> set[str]:
+    """Return stable issue identities retained across packet review projections."""
+
+    issue_ids: set[str] = set()
+    if job.document_validation_report is not None:
+        issue_ids.update(issue.issue_id for issue in job.document_validation_report.issues)
+    if job.packet_review_summary is not None:
+        issue_ids.update(issue.issue_id for issue in job.packet_review_summary.issues)
+    if job.packet_review_queue is not None:
+        issue_ids.update(issue.issue_id for issue in job.packet_review_queue.items)
+    return issue_ids
+
+
+def _job_has_canonical_no_declarable_goods_issue(job: BatchJob) -> bool:
+    """Return whether the packet explicitly reached the no-goods terminal state."""
+
+    if any(
+        stable_packet_review_issue_code(issue_id) == _NO_DECLARABLE_GOODS_ISSUE_CODE
+        for issue_id in _batch_job_issue_ids(job)
+    ):
+        return True
+
+    # Compatibility for persisted jobs created before stable validation issue IDs
+    # were checkpointed. Do not infer this state from a zero item count alone.
+    return (
+        job.status in {JobStatus.ERROR, JobStatus.BLOCKED_BEFORE_DECISION}
+        and job.document_bundle is not None
+        and not job.items
+        and job.total_items == 0
+        and _NO_NORMALIZED_LINES_ERROR_FRAGMENT in (job.error or "").casefold()
+    )
+
+
+def _packet_blocker_validation_report(
+    job: BatchJob,
+) -> DocumentValidationReport | None:
+    """Combine document and line-set blockers for the existing issue panel."""
+
+    base_report = job.document_validation_report
+    issues = list(base_report.issues) if base_report is not None else []
+    known_issue_ids = {issue.issue_id for issue in issues}
+    integrity_issues = job.line_set_integrity.issues if job.line_set_integrity else ()
+    issues.extend(
+        DocumentValidationIssue(
+            issue_id=issue.issue_id,
+            severity=(
+                DocumentValidationSeverity.BLOCKING
+                if issue.severity == "blocking"
+                else DocumentValidationSeverity.REVIEW_REQUIRED
+            ),
+            field_key="goods.line_items",
+            message=issue.reason,
+            suggested_action=issue.reviewer_action,
+        )
+        for issue in integrity_issues
+        if issue.issue_id not in known_issue_ids
+    )
+    if not issues:
+        return None
+    blocking_count = sum(
+        issue.severity == DocumentValidationSeverity.BLOCKING for issue in issues
+    )
+    review_count = len(issues) - blocking_count
+    return DocumentValidationReport(
+        status=(
+            DocumentValidationStatus.BLOCKED
+            if blocking_count
+            else DocumentValidationStatus.REVIEW_REQUIRED
+        ),
+        issues=issues,
+        blocking_issue_count=blocking_count,
+        review_issue_count=review_count,
+        can_process=blocking_count == 0,
+        requires_primary_invoice_confirmation=(
+            base_report.requires_primary_invoice_confirmation
+            if base_report is not None
+            else False
+        ),
+        document_checklist=(
+            base_report.document_checklist
+            if base_report is not None
+            else PacketDocumentChecklist()
+        ),
+    )
+
+
+def _extracted_candidate_count(job: BatchJob) -> int:
+    """Return the strongest retained pre-normalization row count."""
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return 0
+    return max(
+        len(bundle.goods_candidates),
+        len(bundle.invoice_line_extraction.candidates),
+    )
+
+
+def PacketBlockerState(job_id: str, job: BatchJob) -> object:
+    """Render the actual review blocker for a zero-decision-row packet."""
+
+    validation_report = _packet_blocker_validation_report(job)
+    candidate_count = _extracted_candidate_count(job)
+    normalized_count = len(job.normalized_declaration_lines)
+    has_packet_review = (
+        job.packet_review_summary is not None or job.packet_review_queue is not None
+    )
+    return Div(
+        WorkflowHeader("review"),
+        Div(
+            Div(
+                Div(
+                    I(cls="bi bi-exclamation-octagon-fill"),
+                    cls="vibe-empty-state-icon",
+                ),
+                H3(
+                    t("batch.blocked_packet_title"),
+                    cls="h5 font-semibold mb-2 text-slate-900",
+                ),
+                P(t("batch.blocked_packet_body"), cls="text-slate-600 mb-3"),
+                Div(
+                    Span(
+                        t("batch.blocked_packet_candidate_count").format(
+                            count=candidate_count
+                        ),
+                        cls="vibe-validation-badge review",
+                    ),
+                    Span(
+                        t("batch.blocked_packet_normalized_count").format(
+                            count=normalized_count
+                        ),
+                        cls="vibe-validation-badge blocked",
+                    ),
+                    cls="d-flex justify-content-center gap-2 flex-wrap mb-4",
+                ),
+                ValidationSummaryPanel(validation_report),
+                PacketReviewSummaryPanel(job) if has_packet_review else None,
+                Div(
+                    A(
+                        I(cls="bi bi-arrow-left me-1"),
+                        t("batch.empty_goods_start_over"),
+                        href="/batch",
+                        cls="vibe-batch-export-btn",
+                    ),
+                    Button(
+                        I(cls="bi bi-arrow-counterclockwise me-1"),
+                        t("batch.empty_goods_back"),
+                        cls="vibe-batch-export-btn",
+                        hx_get="/batch/ocr/run",
+                        hx_target="#batch-view",
+                        hx_swap="innerHTML",
+                        type="button",
+                    ),
+                    cls="d-flex justify-content-center gap-2 flex-wrap mt-4",
+                ),
+                cls="vibe-empty-state-card vibe-packet-blocker-card",
+            ),
+            cls="review-table-card animate-in workflow-content",
+            id="review-table-container",
+        ),
+    )
+
+
 def ReviewTable(
     job_id: str,
     items: list,
@@ -7912,6 +8084,7 @@ def OcrTextPanel(
     file_is_primary: bool = False,
     primary_file_selected_elsewhere: bool = False,
     review_state: dict[int, dict[str, object]] | None = None,
+    draft_revision: int | None = None,
 ) -> object:
     """Render the structured OCR review panel.
 
@@ -7936,8 +8109,13 @@ def OcrTextPanel(
     var hidden = document.getElementById('ocr-text-hidden');
     var filenameInput = document.getElementById('document-filename');
     var fileIdInput = document.getElementById('document-file-id');
+    var draftRevisionInput = document.getElementById('ocr-draft-expected-revision');
+    var draftStatus = document.getElementById('ocr-draft-save-status');
+    var draftReloadButton = document.getElementById('ocr-draft-conflict-reload');
     var evidenceTimer = null;
     var draftTimer = null;
+    var draftRequestInFlight = false;
+    var pendingDraftText = null;
     window.__batchReviewFieldCache = window.__batchReviewFieldCache || {initial_review_state};
     window.__batchVerifyMode = window.__batchVerifyMode || 'side-by-side';
     window.__batchOcrReviewEditorLabels = {{
@@ -7953,6 +8131,13 @@ def OcrTextPanel(
         remove: {json.dumps(t("batch.remove_line_item"))},
         manualLine: {json.dumps(t("batch.manual_line_item"))}
     }};
+    var draftStatusLabels = {{
+        idle: {json.dumps(t("batch.ocr_draft_autosave_idle"))},
+        saving: {json.dumps(t("batch.ocr_draft_autosave_saving"))},
+        saved: {json.dumps(t("batch.ocr_draft_autosave_saved"))},
+        conflict: {json.dumps(t("batch.ocr_draft_autosave_conflict"))},
+        error: {json.dumps(t("batch.ocr_draft_autosave_failed"))}
+    }};
 
     function currentFileId() {{
         return fileIdInput && fileIdInput.value ? fileIdInput.value : '';
@@ -7960,6 +8145,19 @@ def OcrTextPanel(
 
     function reviewStateInput() {{
         return document.getElementById('field-review-state-json');
+    }}
+
+    function draftRevisionsInput() {{
+        return document.getElementById('draft-review-revisions-json');
+    }}
+
+    function updateDraftRevisionSnapshot(fileId, revision) {{
+        var input = draftRevisionsInput();
+        if (!input || !fileId) return;
+        var revisions = {{}};
+        try {{ revisions = JSON.parse(input.value || '{{}}'); }} catch (_error) {{}}
+        revisions[String(fileId)] = Number.isInteger(revision) ? revision : null;
+        input.value = JSON.stringify(revisions);
     }}
 
     function syncHiddenText(text) {{
@@ -7999,15 +8197,67 @@ def OcrTextPanel(
         clearTimeout(draftTimer);
         draftTimer = setTimeout(function() {{
             if (!fileIdInput || !fileIdInput.value) return;
+            if (draftRequestInFlight) {{
+                pendingDraftText = text || '';
+                setDraftSaveState('saving');
+                return;
+            }}
+            sendDraft(text || '');
+        }}, 250);
+    }}
+
+    function setDraftSaveState(state) {{
+        if (!draftStatus) return;
+        draftStatus.setAttribute('data-ocr-draft-save-state', state);
+        draftStatus.setAttribute('role', state === 'conflict' || state === 'error' ? 'alert' : 'status');
+        var label = draftStatus.querySelector('[data-ocr-draft-save-label]');
+        if (label) label.textContent = draftStatusLabels[state] || draftStatusLabels.idle;
+        if (draftReloadButton) draftReloadButton.hidden = state !== 'conflict';
+    }}
+
+    function sendDraft(text) {{
+            draftRequestInFlight = true;
+            window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            window.flushBatchReviewState && window.flushBatchReviewState();
+            setDraftSaveState('saving');
             var payload = new URLSearchParams();
             payload.set('document_file_id', fileIdInput.value);
             payload.set('ocr_text', text || '');
+            payload.set('expected_revision', draftRevisionInput ? draftRevisionInput.value : '');
+            var reviewState = reviewStateInput();
+            if (reviewState) payload.set('field_review_state_json', reviewState.value || '{{}}');
             fetch('/batch/ocr/draft', {{
                 method: 'POST',
                 headers: {{'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'}},
                 body: payload.toString()
-            }}).catch(function() {{}});
-        }}, 250);
+            }}).then(function(resp) {{
+                return resp.json().catch(function() {{ return {{}}; }}).then(function(data) {{
+                    if (resp.status === 409) {{
+                        window.__batchOcrDraftConflict = true;
+                        pendingDraftText = null;
+                        setDraftSaveState('conflict');
+                        return;
+                    }}
+                    if (!resp.ok) throw new Error('OCR draft autosave failed');
+                    if (draftRevisionInput && Number.isInteger(data.revision)) {{
+                        draftRevisionInput.value = String(data.revision);
+                    }}
+                    if (Number.isInteger(data.revision)) {{
+                        updateDraftRevisionSnapshot(fileIdInput.value, data.revision);
+                    }}
+                    window.__batchOcrDraftConflict = false;
+                    setDraftSaveState('saved');
+                }});
+            }}).catch(function() {{
+                setDraftSaveState('error');
+            }}).finally(function() {{
+                draftRequestInFlight = false;
+                if (pendingDraftText !== null && !window.__batchOcrDraftConflict) {{
+                    var nextText = pendingDraftText;
+                    pendingDraftText = null;
+                    sendDraft(nextText);
+                }}
+            }});
     }}
     window.refreshBatchDocumentEvidence = refreshEvidencePanel;
     window.syncBatchHiddenText = syncHiddenText;
@@ -8396,6 +8646,44 @@ def OcrTextPanel(
         }}
     }}
 
+    function syncSegmentDetailSummaryFromRow(row) {{
+        if (!row) return;
+        var panel = row.closest('#document-evidence-panel');
+        var segmentId = row.getAttribute('data-segment-id') || '';
+        if (!panel || !segmentId) return;
+        var detail = Array.prototype.slice.call(
+            panel.querySelectorAll('[data-segment-detail-panel]')
+        ).find(function(candidate) {{
+            return candidate.getAttribute('data-segment-id') === segmentId;
+        }});
+        if (!detail) return;
+        var rowType = row.querySelector('[name$="_document_type"]');
+        var rowRole = row.querySelector('[name$="_role"]');
+        var detailType = detail.querySelector('[name="field_document_type"]');
+        var detailRole = detail.querySelector('[name="field_document_role"]');
+        if (rowType && detailType) detailType.value = rowType.value || '';
+        if (rowRole && detailRole) detailRole.value = rowRole.value || '';
+    }}
+
+    function syncSegmentRowFromDetailField(input) {{
+        var detail = input && input.closest('[data-segment-detail-panel]');
+        var panel = detail && detail.closest('#document-evidence-panel');
+        var segmentId = detail && detail.getAttribute('data-segment-id');
+        if (!panel || !segmentId) return null;
+        var row = Array.prototype.slice.call(
+            panel.querySelectorAll('[data-document-segment-row]')
+        ).find(function(candidate) {{
+            return candidate.getAttribute('data-segment-id') === segmentId;
+        }});
+        if (!row) return null;
+        var suffix = input.name === 'field_document_type' ? '_document_type' : '_role';
+        var canonical = row.querySelector('[name$="' + suffix + '"]');
+        if (canonical) canonical.value = input.value || '';
+        syncSegmentPrimaryFromRole(row);
+        syncSegmentDetailSummaryFromRow(row);
+        return row;
+    }}
+
     function demoteConflictingAutoPrimary(row) {{
         if (!row || row.getAttribute('data-auto-primary-candidate') !== 'true') return;
         var primary = row.querySelector('[name$="_primary"]');
@@ -8417,17 +8705,7 @@ def OcrTextPanel(
             var primary = row.querySelector('[name$="_primary"]');
             if (role && role.value === 'primary_goods_invoice') role.value = 'supporting_goods_detail';
             if (primary) primary.value = '';
-        }});
-        var selectedFileId = currentFileId();
-        Object.keys(window.__batchReviewFieldCache || {{}}).forEach(function(fileId) {{
-            if (String(fileId) === String(selectedFileId)) return;
-            var fields = window.__batchReviewFieldCache[fileId] || {{}};
-            Object.keys(fields).forEach(function(name) {{
-                if (!/^field_segment_\\d+_role$/.test(name)) return;
-                if (fields[name] !== 'primary_goods_invoice') return;
-                fields[name] = 'supporting_goods_detail';
-                fields[name.replace(/_role$/, '_primary')] = '';
-            }});
+            syncSegmentDetailSummaryFromRow(row);
         }});
     }}
 
@@ -8484,6 +8762,7 @@ def OcrTextPanel(
         Array.prototype.slice.call(root.querySelectorAll('[data-document-segment-row]')).forEach(function(row) {{
             demoteConflictingAutoPrimary(row);
             syncSegmentPrimaryFromRole(row);
+            syncSegmentDetailSummaryFromRow(row);
             var ignored = segmentIsIgnored(row);
             row.classList.toggle('ignored', ignored);
             updateSegmentCardPageLabel(row);
@@ -8849,16 +9128,27 @@ def OcrTextPanel(
             }}
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
                 var segmentRow = e.target.closest('[data-document-segment-row]');
+                if (
+                    !segmentRow &&
+                    (e.target.name === 'field_document_role' || e.target.name === 'field_document_type')
+                ) {{
+                    segmentRow = syncSegmentRowFromDetailField(e.target);
+                }}
                 if (segmentRow && /_role$|_document_type$|_primary$/.test(e.target.name || '')) {{
                     if (/_role$/.test(e.target.name || '') && e.target.value === 'primary_goods_invoice') {{
                         demoteOtherPrimarySelections(segmentRow);
                     }}
                     syncSegmentPrimaryFromRole(segmentRow);
+                    syncSegmentDetailSummaryFromRow(segmentRow);
                 }}
                 if (e.target.hasAttribute('data-segment-ignore-select')) {{
                     window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(e.target.closest('#document-evidence-panel'));
                 }}
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+                var activeHiddenText = document.getElementById('ocr-text-hidden');
+                window.persistBatchOcrDraft && window.persistBatchOcrDraft(
+                    activeHiddenText ? activeHiddenText.value : ''
+                );
                 if (e.target.name === 'field_document_type') {{
                     window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(hidden ? hidden.value : '');
                 }}
@@ -8918,12 +9208,36 @@ def OcrTextPanel(
             id="document-file-id",
             value="" if file_id is None else str(file_id),
         ),
+        Input(
+            type="hidden",
+            name="expected_revision",
+            id="ocr-draft-expected-revision",
+            value="" if draft_revision is None else str(draft_revision),
+        ),
         Textarea(
             normalized_text,
             name="ocr_text",
             id="ocr-text-hidden",
             style="display:none;",
             aria_hidden="true",
+        ),
+        Div(
+            Span(
+                t("batch.ocr_draft_autosave_idle"),
+                data_ocr_draft_save_label="true",
+            ),
+            Button(
+                t("batch.ocr_draft_autosave_reload"),
+                type="button",
+                id="ocr-draft-conflict-reload",
+                cls="btn btn-sm btn-outline-danger",
+                hidden="hidden",
+                onclick="window.location.reload()",
+            ),
+            id="ocr-draft-save-status",
+            cls="vibe-ocr-draft-save-status",
+            data_ocr_draft_save_state="idle",
+            aria_live="polite",
         ),
         Textarea(
             initial_review_state,
@@ -11525,6 +11839,9 @@ def _verification_result_matches_segment(
 def _project_authoritative_segment_bundle(
     bundle: DocumentBundle,
     segment: DocumentPageSegment,
+    *,
+    only_segment: bool = False,
+    include_unscoped_terminal_verification: bool = True,
 ) -> DocumentBundle:
     """Return a read-only segment projection of the enriched verified bundle."""
 
@@ -11542,6 +11859,8 @@ def _project_authoritative_segment_bundle(
     projected.primary_goods_document_id = (
         document.document_id if projected.primary_goods_document else None
     )
+    if only_segment:
+        return projected
 
     for field_name in (
         "goods_candidates",
@@ -11577,6 +11896,7 @@ def _project_authoritative_segment_bundle(
         )
 
     projected.field_verifications = []
+    terminal_messages: set[str] = set()
     for batch in bundle.field_verifications:
         batch_matches = (
             bool(batch.document_id and batch.document_id == document.document_id)
@@ -11595,9 +11915,37 @@ def _project_authoritative_segment_bundle(
         ]
         if not results and not batch_matches:
             continue
+        review_issues = [issue.model_copy(deep=True) for issue in batch.review_issues]
+        if not include_unscoped_terminal_verification and not results:
+            terminal_messages.update(
+                issue.message
+                for issue in review_issues
+                if issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            )
+            review_issues = [
+                issue
+                for issue in review_issues
+                if issue.field_key != MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            ]
+        if not results and not review_issues:
+            continue
         projected.field_verifications.append(
-            batch.model_copy(deep=True, update={"results": results})
+            batch.model_copy(
+                deep=True,
+                update={"results": results, "review_issues": review_issues},
+            )
         )
+    if terminal_messages:
+        projected.missing_information = [
+            item
+            for item in projected.missing_information
+            if item not in terminal_messages
+        ]
+        projected.confirmation_requests = [
+            confirmation
+            for confirmation in projected.confirmation_requests
+            if confirmation.field_key != MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+        ]
     return projected
 
 
@@ -11629,9 +11977,41 @@ def _document_review_issue_rows(
 
     rows: list[object] = []
     for batch in bundle.field_verifications:
+        terminal_issue = next(
+            (
+                issue
+                for issue in batch.review_issues
+                if issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            ),
+            None,
+        )
+        if terminal_issue is not None:
+            rows.append(
+                _field_verification_review_row(
+                    FieldVerificationResult(
+                        field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+                        verdict=FieldVerificationVerdict.NOT_CHECKED,
+                        reason=terminal_issue.message,
+                        needs_human_review=True,
+                        source_document=batch.filename,
+                    )
+                )
+            )
         for result in batch.results:
+            if (
+                terminal_issue is not None
+                and result.verdict is FieldVerificationVerdict.NOT_CHECKED
+            ):
+                continue
             rows.append(_field_verification_review_row(result))
     for missing in bundle.missing_information:
+        if any(
+            issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            and issue.message == missing
+            for batch in bundle.field_verifications
+            for issue in batch.review_issues
+        ):
+            continue
         if not _document_missing_information_relevant(missing, document, schema):
             continue
         rows.append(
@@ -11642,6 +12022,8 @@ def _document_review_issue_rows(
             )
         )
     for confirmation in bundle.confirmation_requests:
+        if confirmation.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY:
+            continue
         if not _document_confirmation_relevant(confirmation, document, schema):
             continue
         rows.append(
@@ -11888,14 +12270,17 @@ def SegmentDetailPanels(
         (segment.segment_id for segment in segments if 1 in segment.page_range),
         segments[0].segment_id,
     )
+    only_segment = len(segments) == 1
     for segment in segments:
+        active_default = segment.segment_id == active_segment_id
         segment_bundle = _project_authoritative_segment_bundle(
             evidence_bundle,
             segment,
+            only_segment=only_segment,
+            include_unscoped_terminal_verification=active_default,
         )
         document = segment_bundle.documents[0] if segment_bundle.documents else None
         schema = get_review_schema(segment.document_type)
-        active_default = segment.segment_id == active_segment_id
         page_label = _page_range_text(segment.page_range)
         inactive_attrs = (
             {}
@@ -14161,6 +14546,8 @@ def OcrVerificationPanel(
     confirmed_file_ids: set[int] | None = None,
     review_state: dict[int, dict[str, object]] | None = None,
     batch_confirmable_file_ids: set[int] | None = None,
+    draft_revision: int | None = None,
+    draft_revisions: dict[int, int | None] | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -14186,6 +14573,13 @@ def OcrVerificationPanel(
         in {"1", "true", "yes", "on", "confirmed"}
     )
     active_file_is_primary = bool(active_file.get("is_primary"))
+    revision_snapshot = dict(draft_revisions or {})
+    revision_snapshot.setdefault(active_file_id, draft_revision)
+    revision_snapshot_json = json.dumps(
+        {str(file_id): revision for file_id, revision in revision_snapshot.items()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     primary_file_selected_elsewhere = any(
         bool(file_record.get("is_primary"))
         and int(file_record.get("id", -1)) != int(active_file.get("id", -1))
@@ -14643,6 +15037,13 @@ if (!window.__pdfDragHandlers[{fid}]) {{
 
     return Div(
         Form(
+            Textarea(
+                revision_snapshot_json,
+                name="draft_review_revisions_json",
+                id="draft-review-revisions-json",
+                style="display:none;",
+                aria_hidden="true",
+            ),
             Div(
                 Div(
                     Div(
@@ -14809,6 +15210,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     file_is_primary=active_file_is_primary,
                     primary_file_selected_elsewhere=primary_file_selected_elsewhere,
                     review_state=review_state,
+                    draft_revision=draft_revision,
                 ),
                 cls="verification-split",
                 id="verification-split",
@@ -15747,7 +16149,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     items = job.items if job.items else []
     is_processing = job.status == JobStatus.PROCESSING
     if not is_processing and total_items == 0 and not items:
-        return NoExtractedGoodsState(job_id)
+        if _job_has_canonical_no_declarable_goods_issue(job):
+            return NoExtractedGoodsState(job_id)
+        return PacketBlockerState(job_id, job)
 
     # Calculate initial progress
     processed_count = job.processed_items

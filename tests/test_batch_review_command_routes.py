@@ -434,6 +434,58 @@ def test_htmx_route_accepts_allocation_approval(monkeypatch) -> None:
     )
 
 
+def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch) -> None:
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    from types import SimpleNamespace
+
+    import app.main as main
+    import app.routes.batch_review_surface as review_route
+
+    job = _job()
+    job.status = "awaiting_review"
+    surface = build_packet_review_surface(job).model_copy(
+        update={"readiness": "ready", "approval_blockers": ()}
+    )
+    scheduled: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
+    monkeypatch.setattr(
+        review_route,
+        "build_material_approval_gate",
+        lambda _job: SimpleNamespace(can_approve=True, blockers=()),
+    )
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: None,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        main.batch_processor,
+        "schedule_approved_job_resume",
+        lambda job_id, *, owner_id, tenant_id="default": scheduled.append(
+            (job_id, owner_id, tenant_id)
+        ),
+        raising=False,
+    )
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/batch/packet-review/packet-1/commands",
+            data={
+                "expected_revision": "0",
+                "command_type": "approve_domain",
+                "target_id": "packet",
+                "reason": "All material evidence reviewed",
+                "idempotency_key": "approve-packet-revision-0",
+            },
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    assert scheduled == [("packet-1", "owner-1", "default")]
+
+
 def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> None:
     """The HTTP adapter uses the scoped lookup and returns a visible stale banner."""
 
