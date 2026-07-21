@@ -13,6 +13,7 @@ from customs_assistant.batch.document_intelligence.review_commands import (
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedDocumentRole,
+    ReviewedOcrDraftProjection,
     ReviewedPacketSnapshot,
     SnapshotIssue,
 )
@@ -39,6 +40,8 @@ def initialize_packet_review_state(
     validation_report: DocumentValidationReport | None = None,
     actor_id: str = "packet-pipeline",
     created_at: datetime | None = None,
+    reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None,
+    reviewed_ocr_rows: tuple[ReviewedGoodsRow, ...] | None = None,
 ) -> tuple[PacketSnapshotLedger, PacketReviewCommandLog]:
     """Create deterministic revision zero from a reconciled document bundle."""
 
@@ -52,10 +55,23 @@ def initialize_packet_review_state(
         for fact in bundle.declaration_facts.all_facts()
         if id(fact) not in goods_facts and fact.value is not None
     }
-    rows = tuple(_reviewed_row(line) for line in bundle.declaration_facts.goods.lines)
+    rows = (
+        reviewed_ocr_rows
+        if reviewed_ocr_rows is not None
+        else tuple(_reviewed_row(line) for line in bundle.declaration_facts.goods.lines)
+    )
+    if reviewed_ocr_draft is not None:
+        base_hashes[f"ocr_review_draft:{reviewed_ocr_draft.document_id}"] = (
+            reviewed_ocr_draft.content_sha256
+        )
+        values.update(reviewed_ocr_draft.reviewed_values)
     issue_severities = {
         issue.issue_id: ("blocking" if issue.severity.value == "blocking" else "warning")
         for issue in (validation_report.issues if validation_report else ())
+        if not (
+            reviewed_ocr_draft is not None
+            and issue.issue_id == "pre_decision_no_normalized_goods_lines"
+        )
     }
     for issue in bundle.entity_graph.migration_issues:
         severity = "blocking" if issue.severity == "blocking" else "warning"
@@ -82,8 +98,20 @@ def initialize_packet_review_state(
         reviewed_conflict_field_keys=tuple(conflict.field_key for conflict in bundle.conflicts),
         reviewed_document_roles=_reviewed_document_roles(bundle),
         reviewed_missing_information=tuple(bundle.missing_information),
+        reviewed_ocr_draft=reviewed_ocr_draft,
         issues=issues,
-        schema_versions=_packet_schema_versions(bundle),
+        schema_versions={
+            **_packet_schema_versions(bundle),
+            **(
+                {
+                    "ocr_review_draft_projection": (
+                        reviewed_ocr_draft.schema_version
+                    )
+                }
+                if reviewed_ocr_draft is not None
+                else {}
+            ),
+        },
         actor_id=actor_id,
         created_at=timestamp,
     )

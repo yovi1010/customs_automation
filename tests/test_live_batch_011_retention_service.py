@@ -1093,6 +1093,45 @@ def test_background_retention_marshals_active_task_cancellation_to_runtime_loop(
     asyncio.run(exercise())
 
 
+def test_retention_purges_review_drafts_before_ocr_artifacts(monkeypatch) -> None:
+    """Source-bound drafts remain discoverable until their purge has completed."""
+
+    import app.main as app_main
+
+    order: list[tuple[str, str]] = []
+    source_sha256 = "a" * 64
+
+    class DraftStore:
+        def delete_by_source_sha256(self, checksum: str) -> int:
+            order.append(("draft", checksum))
+            return 2
+
+    class ArtifactStore:
+        def delete_by_source_sha256(self, checksum: str) -> int:
+            order.append(("artifact", checksum))
+            return 1
+
+    monkeypatch.setattr(app_main, "_retention_runtime_loop", None)
+    monkeypatch.setattr(app_main, "_purge_runtime_retention_artifacts", lambda _: None)
+    monkeypatch.setattr(
+        app_main,
+        "batch_files",
+        SimpleNamespace(is_checksum_referenced=lambda _: False),
+    )
+    monkeypatch.setattr(app_main, "_ocr_review_draft_store", DraftStore())
+    monkeypatch.setattr(app_main, "_ocr_layout_artifact_store", ArtifactStore())
+
+    app_main._purge_retention_artifacts(
+        RetentionArtifactPurgeRequest(
+            owner_id="retention-order-owner",
+            tenant_id="default",
+            source_sha256=(source_sha256,),
+        )
+    )
+
+    assert order == [("draft", source_sha256), ("artifact", source_sha256)]
+
+
 def test_cancelled_finalization_generation_cannot_continue(monkeypatch) -> None:
     """A worker from an older owner generation stops before invoking its stage."""
 

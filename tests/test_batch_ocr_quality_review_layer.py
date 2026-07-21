@@ -20,7 +20,11 @@ from customs_assistant.batch.document_intelligence import (
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
+    FieldVerificationBatch,
+    FieldVerificationResult,
+    FieldVerificationVerdict,
     GoodsLineCandidate,
+    SchemaValidationIssue,
 )
 from customs_assistant.batch.document_intelligence.segments import build_document_page_segments
 from customs_assistant.batch.ocr import DocumentExtractor
@@ -337,6 +341,54 @@ def test_material_field_review_state_controls_include_verified_corrected_unusabl
     assert "verified" in html
     assert "corrected" in html
     assert "unusable" in html
+
+
+def test_terminal_verifier_failure_renders_one_document_blocker() -> None:
+    """A verifier outage should render one acknowledgement, not one per field."""
+
+    set_lang("en")
+    bundle = _quality_review_bundle()
+    message = (
+        "Material-field verification could not complete for 2 candidate(s); "
+        "review the deterministic OCR values."
+    )
+    bundle.field_verifications = [
+        FieldVerificationBatch(
+            filename="commercial_invoice.pdf",
+            results=[
+                FieldVerificationResult(
+                    field_key="invoice.goods_value",
+                    verdict=FieldVerificationVerdict.NOT_CHECKED,
+                    needs_human_review=True,
+                ),
+                FieldVerificationResult(
+                    field_key="invoice.total_amount",
+                    verdict=FieldVerificationVerdict.NOT_CHECKED,
+                    needs_human_review=True,
+                ),
+            ],
+            review_issues=[
+                SchemaValidationIssue(
+                    field_key="document.material_field_verification",
+                    message=message,
+                    severity="review_required",
+                )
+            ],
+        )
+    ]
+    bundle.missing_information.append(message)
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nTotal EUR 25,712.50",
+            filename="commercial_invoice.pdf",
+            evidence_bundle=bundle,
+        )
+    )
+
+    assert html.count('data-verification-blocking="true"') == 1
+    assert 'data-verification-field-key="invoice.goods_value"' not in html
+    assert 'data-verification-field-key="invoice.total_amount"' not in html
 
 
 def test_unusable_material_goods_candidate_state_blocks_downstream_item() -> None:

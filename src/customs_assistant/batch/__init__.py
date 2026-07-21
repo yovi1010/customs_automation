@@ -67,13 +67,27 @@ from .declaration_valuation import (
     value_declaration_lines_from_bundle,
 )
 from .filing_readiness import evaluate_batch_line_filing_readiness, update_filing_readiness
-from .models import BatchJob, ConfidenceLevel, ItemStatus, JobStatus, ProcessedLineItem, UploadedInvoice
+from .models import (
+    ApprovedStageResumeRequest,
+    ApprovedStageResumeResult,
+    ApprovedStageResumeStatus,
+    BatchJob,
+    ConfidenceLevel,
+    ItemStatus,
+    JobStatus,
+    ProcessedLineItem,
+    UploadedInvoice,
+)
 from .ocr import DocumentExtractor
 from .origin import OcrDocumentFields, OriginBatchItemResult, OriginBatchProcessor, build_ocr_fields_from_context
-from .processor import BatchProcessor
+from .processor import ApprovedStageResumeBlockedError, BatchProcessor
 from .valuation import BatchValuator
 
 __all__ = [
+    "ApprovedStageResumeBlockedError",
+    "ApprovedStageResumeRequest",
+    "ApprovedStageResumeResult",
+    "ApprovedStageResumeStatus",
     "BatchClassifier",
     "BatchDecisionSynthesis",
     "BatchJob",

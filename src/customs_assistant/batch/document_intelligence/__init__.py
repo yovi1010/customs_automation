@@ -204,6 +204,9 @@ from customs_assistant.batch.document_intelligence.segment_authority import (
     segment_hard_negative_reason,
     summarize_file_role,
 )
+from customs_assistant.batch.document_intelligence.review_draft_projection import (
+    build_reviewed_ocr_draft_projection,
+)
 from customs_assistant.batch.document_intelligence.snapshots import (
     ApprovedPacketSnapshot,
     DerivedArtifact,
@@ -211,6 +214,8 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     InvalidationResult,
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
+    ReviewedOcrDraftProjection,
+    ReviewedOcrExcludedRow,
     SnapshotAuditEvent,
     SnapshotIssue,
     compute_invalidation,
@@ -373,6 +378,8 @@ __all__ = [
     "ReviewTotalsPolicy",
     "ReviewUiSection",
     "ReviewedPacketSnapshot",
+    "ReviewedOcrDraftProjection",
+    "ReviewedOcrExcludedRow",
     "SchemaExtractionResult",
     "SchemaFieldValue",
     "SchemaLineItem",
@@ -381,6 +388,7 @@ __all__ = [
     "ShipmentDeclarationFacts",
     "SnapshotAuditEvent",
     "SnapshotIssue",
+    "build_reviewed_ocr_draft_projection",
     "StructuredDocumentExtraction",
     "StructuredDocumentLineItem",
     "SupportingDocumentEvidenceItem",

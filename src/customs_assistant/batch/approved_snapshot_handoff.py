@@ -136,7 +136,7 @@ def build_approved_extraction_snapshot_handoff(
             action="Enable the approved handoff version and resume this packet; do not use raw candidates.",
         )
     if approval is None:
-        return _blocked(
+        return _needs_review(
             **common,
             issue_id="approved_handoff.snapshot_not_approved",
             reason="The current reviewed packet snapshot is not approved.",
@@ -308,3 +308,47 @@ def _blocked(
             draft_export="blocked",
         ),
     )
+
+
+def _needs_review(
+    *,
+    algorithm_version: str,
+    snapshot_id: str,
+    snapshot_sha256: str,
+    approval_id: str | None,
+    schema_versions: dict[str, str],
+    issue_id: str,
+    reason: str,
+    action: str,
+) -> ApprovedExtractionSnapshotHandoff:
+    """Return an explicit review gate without claiming any domain was checked."""
+
+    return ApprovedExtractionSnapshotHandoff(
+        algorithm_version=algorithm_version,
+        status="needs_review",
+        snapshot_id=snapshot_id,
+        snapshot_sha256=snapshot_sha256,
+        approval_id=approval_id,
+        schema_versions=schema_versions,
+        issues=(
+            ApprovedHandoffIssue(
+                issue_id=issue_id,
+                reason=reason,
+                reviewer_action=action,
+            ),
+        ),
+        domain_states=HandoffDomainStates(),
+    )
+
+
+def requires_approved_extraction_handoff(
+    ledger: PacketSnapshotLedger | None,
+) -> bool:
+    """Return whether a current packet snapshot belongs to the review-gated path."""
+
+    if ledger is None or not ledger.snapshots:
+        return False
+    if ledger.active_approval is not None:
+        return True
+    versions = ledger.current_snapshot.schema_versions
+    return "schema_extraction_result" in versions

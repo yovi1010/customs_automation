@@ -2875,6 +2875,7 @@ _EXTRACTION_TRACE_CODES = frozenset(
         "repair_succeeded",
         "repair_unresolved",
         "schema_has_no_line_columns",
+        "target_document_unresolved",
         "validated",
         "validation_failed",
     }

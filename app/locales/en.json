@@ -1158,6 +1158,12 @@
         "preference_select": "Select claim state",
         "preference_none": "No preference claimed",
         "preference_claimed": "Preference claimed",
+        "ocr_draft_autosave_idle": "Changes save automatically.",
+        "ocr_draft_autosave_saving": "Saving review changes…",
+        "ocr_draft_autosave_saved": "Review changes saved.",
+        "ocr_draft_autosave_conflict": "A newer saved review exists. Your edits are still here; reload and reconcile before continuing.",
+        "ocr_draft_autosave_failed": "Review changes could not be saved. Keep this page open and try again.",
+        "ocr_draft_autosave_reload": "Reload saved review",
         "empty_goods_title": "No goods line items extracted",
         "empty_goods_body": "The system did not find declarable product lines in the uploaded document. Freight, transport, service, and vehicle rows are intentionally excluded from TARIC classification.",
         "empty_goods_commercial_invoice": "Upload the commercial invoice or packing list that contains the actual goods.",
@@ -1165,6 +1171,10 @@
         "empty_goods_review_ocr": "Go back and correct the OCR text if product lines were missed.",
         "empty_goods_transport_note": "Transport, freight, service, and customs-helper rows are ignored during goods-line extraction.",
         "empty_goods_start_over": "Upload documents",
-        "empty_goods_back": "Back to OCR"
+        "empty_goods_back": "Back to OCR",
+        "blocked_packet_title": "Packet cannot advance",
+        "blocked_packet_body": "Extracted evidence is preserved, but a review blocker must be resolved before customs decisions can run.",
+        "blocked_packet_candidate_count": "Extracted candidate rows: {count}",
+        "blocked_packet_normalized_count": "Reviewed/normalized rows: {count}"
     }
 }

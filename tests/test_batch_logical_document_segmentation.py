@@ -6,10 +6,13 @@ import pytest
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
-from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel
+from app.main import _ReviewRoleStateConflict, _validate_review_role_state
+from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel, OcrTextPanel
 from customs_assistant.batch.document_intelligence import (
     DocumentRole,
     DocumentTriageClassifier,
+    DocumentTriageGroup,
+    DocumentTriageResult,
     DocumentType,
 )
 from tests.fixtures.batch_page_segmentation_case import (
@@ -152,3 +155,151 @@ async def test_segment_review_ui_exposes_page_ranges_and_correction_controls() -
     assert 'name="field_segment_1_ignore"' in html
     assert "bi-scissors" in html
     assert "bi-arrows-collapse" in html
+
+
+def test_three_document_role_state_has_one_canonical_primary_segment() -> None:
+    """A primary invoice, certificate, and supporting invoice are unambiguous."""
+
+    files = [
+        {"id": 1, "filename": "main-invoice.pdf", "is_primary": True},
+        {"id": 2, "filename": "origin.pdf", "is_primary": False},
+        {"id": 3, "filename": "supporting-invoice.pdf", "is_primary": False},
+    ]
+    state = {
+        1: _single_segment_role_fields(
+            "segment-main",
+            document_type="commercial_invoice",
+            role="primary_goods_invoice",
+        ),
+        2: _single_segment_role_fields(
+            "segment-origin",
+            document_type="certificate_of_origin",
+            role="supporting_origin",
+        ),
+        3: _single_segment_role_fields(
+            "segment-supporting",
+            document_type="commercial_invoice",
+            role="supporting_goods_detail",
+        ),
+    }
+
+    assert _validate_review_role_state(
+        files,
+        state,
+        require_exactly_one_primary=True,
+    ) == 1
+
+
+def test_contradictory_document_and_segment_roles_are_rejected_with_identity() -> None:
+    """A crafted stale summary cannot override the canonical segment role."""
+
+    files = [{"id": 7, "filename": "supporting-invoice.pdf", "is_primary": False}]
+    fields = _single_segment_role_fields(
+        "segment-supporting",
+        document_type="commercial_invoice",
+        role="supporting_goods_detail",
+    )
+    fields["field_document_role"] = "primary_goods_invoice"
+    state = {7: fields}
+
+    with pytest.raises(_ReviewRoleStateConflict) as caught:
+        _validate_review_role_state(
+            files,
+            state,
+            require_exactly_one_primary=False,
+        )
+
+    assert caught.value.conflicts == (
+        {
+            "file_id": 7,
+            "segment_id": "segment-supporting",
+            "field": "field_document_role",
+            "code": "document_segment_role_mismatch",
+        },
+    )
+
+
+def test_two_explicit_primary_segments_are_rejected_without_silent_demotion() -> None:
+    """The server reports both reviewer-selected primaries instead of guessing."""
+
+    files = [
+        {"id": 1, "filename": "main-invoice.pdf", "is_primary": True},
+        {"id": 3, "filename": "supporting-invoice.pdf", "is_primary": False},
+    ]
+    state = {
+        1: _single_segment_role_fields(
+            "segment-main",
+            document_type="commercial_invoice",
+            role="primary_goods_invoice",
+        ),
+        3: _single_segment_role_fields(
+            "segment-supporting",
+            document_type="commercial_invoice",
+            role="primary_goods_invoice",
+        ),
+    }
+
+    with pytest.raises(_ReviewRoleStateConflict) as caught:
+        _validate_review_role_state(
+            files,
+            state,
+            require_exactly_one_primary=True,
+        )
+
+    assert {
+        (conflict["file_id"], conflict["segment_id"], conflict["code"])
+        for conflict in caught.value.conflicts
+    } == {
+        (1, "segment-main", "multiple_primary_segments"),
+        (3, "segment-supporting", "multiple_primary_segments"),
+    }
+
+
+def test_role_controls_expose_atomic_document_segment_synchronization() -> None:
+    """Both editable role surfaces must synchronize one segment decision."""
+
+    filename = "main-invoice.pdf"
+    html = to_xml(
+        OcrTextPanel(
+            "COMMERCIAL INVOICE\nTOTAL EUR 100.00",
+            filename=filename,
+            file_id=11,
+            triage_result=DocumentTriageResult(
+                filename=filename,
+                groups=[
+                    DocumentTriageGroup(
+                        filename=filename,
+                        document_type=DocumentType.COMMERCIAL_INVOICE,
+                        role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                        confidence=0.93,
+                        page_range=[1],
+                    )
+                ],
+            ),
+            file_is_primary=True,
+        )
+    )
+
+    assert "syncSegmentDetailSummaryFromRow" in html
+    assert "syncSegmentRowFromDetailField" in html
+
+
+def _single_segment_role_fields(
+    segment_id: str,
+    *,
+    document_type: str,
+    role: str,
+) -> dict[str, str]:
+    """Return one internally consistent synthetic role decision."""
+
+    primary = document_type == "commercial_invoice" and role == "primary_goods_invoice"
+    return {
+        "field_segment_1_segment_id": segment_id,
+        "field_segment_1_document_type": document_type,
+        "field_segment_1_role": role,
+        "field_segment_1_primary": "true" if primary else "",
+        "field_document_type": document_type,
+        "field_document_role": role,
+        f"segment_review::{segment_id}::field_document_type": document_type,
+        f"segment_review::{segment_id}::field_document_role": role,
+    }

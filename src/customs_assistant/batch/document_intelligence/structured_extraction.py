@@ -55,6 +55,7 @@ from customs_assistant.batch.document_intelligence.extraction_shadow import (
     run_extraction_shadow,
 )
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
     MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.models import (
@@ -2099,9 +2100,37 @@ class DocumentObjectExtractionAgent:
 
         document_type = document_type_override or self._bundle_document_type(base_bundle)
         schema = get_review_schema(document_type)
+        target_record = self._target_document_record(base_bundle, filename=filename)
+        if base_bundle.documents and target_record is None:
+            unresolved_bundle = base_bundle.model_copy(deep=True)
+            if "schema_extraction_target_unresolved" not in unresolved_bundle.missing_information:
+                unresolved_bundle.missing_information.append(
+                    "schema_extraction_target_unresolved"
+                )
+            trace_builder = self._new_trace_builder(
+                bundle=unresolved_bundle,
+                filename=filename,
+                ocr_text=ocr_text,
+                schema=schema,
+                layout_artifact=layout_artifact,
+            )
+            eligibility_started = trace_builder.start_event()
+            trace_builder.add_event(
+                stage=ExtractionStage.ELIGIBILITY,
+                status=ExtractionRunStatus.NOT_CHECKED,
+                reason_codes=["target_document_unresolved"],
+                started=eligibility_started,
+                issue_codes=["target_document_unresolved"],
+            )
+            return self._finalize_trace_bundle(
+                unresolved_bundle,
+                trace_builder,
+                ExtractionRunStatus.NOT_CHECKED,
+            )
         schema_base = self._apply_schema_record(
             base_bundle,
             schema,
+            filename=filename,
             document_type_override=document_type_override,
         )
         trace_builder = self._new_trace_builder(
@@ -2732,10 +2761,7 @@ class DocumentObjectExtractionAgent:
     ) -> _ExtractionTraceBuilder:
         """Return a trace builder bound to opaque document and artifact IDs."""
 
-        record = next(
-            (item for item in bundle.documents if item.filename == filename or item.parent_filename == filename),
-            bundle.documents[0] if bundle.documents else None,
-        )
+        record = self._target_document_record(bundle, filename=filename)
         document_identity = filename
         segment_id: str | None = None
         artifact_ids: list[str] = []
@@ -3792,6 +3818,14 @@ class DocumentObjectExtractionAgent:
         """Attach verifier results as audit data and review-required actions."""
 
         bundle.field_verifications.append(batch.model_copy(deep=True))
+        terminal_issue = next(
+            (
+                issue
+                for issue in batch.review_issues
+                if issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            ),
+            None,
+        )
         line_verdicts: dict[int, FieldVerificationVerdict] = {}
         for result in batch.results:
             if result.line_index is not None:
@@ -3812,6 +3846,8 @@ class DocumentObjectExtractionAgent:
                     fact.verification_status = result.verdict
             if not result.needs_human_review:
                 continue
+            if terminal_issue is not None and result.verdict is FieldVerificationVerdict.NOT_CHECKED:
+                continue
             message = self._field_verification_review_message(result)
             if message not in bundle.missing_information:
                 bundle.missing_information.append(message)
@@ -3827,6 +3863,26 @@ class DocumentObjectExtractionAgent:
                     ),
                     question=message,
                     reason=result.reason or "Material field verification requires reviewer confirmation.",
+                    required=False,
+                )
+            )
+        if terminal_issue is not None:
+            message = terminal_issue.message
+            if message not in bundle.missing_information:
+                bundle.missing_information.append(message)
+            bundle.confirmation_requests.append(
+                ConfirmationRequest(
+                    confirmation_id=(
+                        "field-verification-document-"
+                        f"{len(bundle.confirmation_requests) + 1}"
+                    ),
+                    field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+                    proposed_value=None,
+                    question=message,
+                    reason=(
+                        "The bounded verifier exhausted its retry; deterministic OCR "
+                        "values remain available for human review."
+                    ),
                     required=False,
                 )
             )
@@ -4310,7 +4366,12 @@ class DocumentObjectExtractionAgent:
         if schema_extraction.extractor_profile_version == CANDIDATE_EXTRACTOR_PROFILE:
             bundle = base_bundle.model_copy(deep=True)
             self._append_schema_extraction_result(bundle, schema_extraction)
-            self._apply_document_record(bundle, schema_extraction, review_schema)
+            self._apply_document_record(
+                bundle,
+                schema_extraction,
+                review_schema,
+                filename=filename,
+            )
             self._apply_validation_issues(bundle, schema_extraction)
             if (
                 review_schema.document_type == DocumentType.COMMERCIAL_INVOICE
@@ -4451,7 +4512,12 @@ class DocumentObjectExtractionAgent:
         )
         bundle = base_bundle.model_copy(deep=True)
         self._append_schema_extraction_result(bundle, schema_extraction)
-        self._apply_document_record(bundle, schema_extraction, review_schema)
+        self._apply_document_record(
+            bundle,
+            schema_extraction,
+            review_schema,
+            filename=filename,
+        )
         self._apply_field_values(bundle, schema_extraction, review_schema, filename, source_type)
         accepted_rows = self._apply_line_items(
             bundle,
@@ -8024,6 +8090,7 @@ OCR text:
         base_bundle: DocumentBundle,
         schema: DocumentReviewSchema,
         *,
+        filename: str,
         document_type_override: DocumentType | None,
     ) -> DocumentBundle:
         """Return a copy whose active document follows the selected schema."""
@@ -8039,7 +8106,9 @@ OCR text:
                 )
             )
             return bundle
-        document = bundle.documents[0]
+        document = self._target_document_record(bundle, filename=filename)
+        if document is None:
+            return bundle
         if document_type_override is not None:
             if document.document_type != document_type_override:
                 document.provenance.append(
@@ -8062,6 +8131,8 @@ OCR text:
         bundle: DocumentBundle,
         extraction: SchemaExtractionResult,
         schema: DocumentReviewSchema,
+        *,
+        filename: str,
     ) -> None:
         """Use schema type/role only when deterministic classification is missing."""
 
@@ -8075,12 +8146,57 @@ OCR text:
                 )
             )
             return
-        document = bundle.documents[0]
+        document = self._target_document_record(bundle, filename=filename)
+        if document is None:
+            return
         if document.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
             document.document_type = schema.document_type
             document.role = schema.role
             document.confidence = min(extraction.confidence, 0.72)
             document.title = schema.title
+
+    @staticmethod
+    def _target_document_record(
+        bundle: DocumentBundle,
+        *,
+        filename: str,
+    ) -> DocumentRecord | None:
+        """Resolve one enrichment target without relying on document order."""
+
+        exact_matches = [
+            record for record in bundle.documents if record.filename == filename
+        ]
+        if len(exact_matches) == 1:
+            return exact_matches[0]
+        if len(exact_matches) > 1:
+            return None
+
+        if (
+            bundle.primary_goods_document == filename
+            and bundle.primary_goods_document_id
+        ):
+            identity_matches = [
+                record
+                for record in bundle.documents
+                if bundle.primary_goods_document_id
+                in {record.document_id, record.segment_id}
+            ]
+            if len(identity_matches) == 1:
+                return identity_matches[0]
+            if len(identity_matches) > 1:
+                return None
+
+        parent_matches = [
+            record
+            for record in bundle.documents
+            if record.parent_filename == filename
+        ]
+        if len(parent_matches) == 1:
+            return parent_matches[0]
+        if len(parent_matches) > 1:
+            return None
+
+        return bundle.documents[0] if len(bundle.documents) == 1 else None
 
     def _apply_field_values(
         self,

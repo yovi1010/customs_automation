@@ -25,7 +25,10 @@ from customs_assistant.batch.document_intelligence.models import (
 from customs_assistant.batch.document_intelligence.packet_readiness import (
     PacketReadinessState,
 )
-from customs_assistant.batch.document_intelligence.review_commands import PacketReviewCommandLog
+from customs_assistant.batch.document_intelligence.review_commands import (
+    PacketReviewCommandLog,
+    ReviewedGoodsRow,
+)
 from customs_assistant.batch.document_intelligence.review_corrections import (
     HumanCorrectionEvent,
 )
@@ -34,6 +37,7 @@ from customs_assistant.batch.document_intelligence.review_summary import PacketR
 from customs_assistant.batch.document_intelligence.snapshots import (
     DerivedArtifact,
     PacketSnapshotLedger,
+    ReviewedOcrDraftProjection,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.batch.domain_readiness import BatchReadinessAggregate
@@ -82,9 +86,48 @@ class ProviderStageIdentity(BaseModel):
 
 class JobStatus(StrEnum):
     PROCESSING = "processing"
+    AWAITING_REVIEW = "awaiting_review"
     COMPLETE = "complete"
     BLOCKED_BEFORE_DECISION = "blocked_before_decision"
     ERROR = "error"
+
+
+class ApprovedStageResumeStatus(StrEnum):
+    """Outcome of one idempotent approved-stage resume request."""
+
+    COMPLETED = "completed"
+    ALREADY_COMPLETED = "already_completed"
+    IN_PROGRESS = "in_progress"
+
+
+class ApprovedStageResumeRequest(BaseModel):
+    """Content-bound durable input for the post-approval decision stage."""
+
+    schema_version: Literal["approved_stage_resume_request.v1"] = (
+        "approved_stage_resume_request.v1"
+    )
+    job_id: str
+    owner_id: str
+    tenant_id: str
+    snapshot_id: str
+    snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval_id: str
+
+
+class ApprovedStageResumeResult(BaseModel):
+    """Typed result returned by the durable approved-stage resume service."""
+
+    schema_version: Literal["approved_stage_resume_result.v1"] = (
+        "approved_stage_resume_result.v1"
+    )
+    job_id: str
+    owner_id: str
+    tenant_id: str
+    snapshot_id: str
+    snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval_id: str
+    status: ApprovedStageResumeStatus
+    job_status: JobStatus
 
 
 class PacketFinalizationStage(StrEnum):
@@ -735,6 +778,8 @@ class UploadedInvoice(BaseModel):
     declaration_evidence_lineage: list[DeclarationEvidenceLineage] = Field(default_factory=list)
     document_bundle: DocumentBundle | None = None
     document_validation_report: DocumentValidationReport | None = None
+    reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None
+    reviewed_ocr_rows: tuple[ReviewedGoodsRow, ...] | None = None
 
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
@@ -1076,6 +1121,8 @@ class BatchJob(BaseModel):
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
     packet_snapshot_ledger: PacketSnapshotLedger | None = None
+    reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None
+    reviewed_ocr_rows: tuple[ReviewedGoodsRow, ...] | None = None
     packet_review_command_log: PacketReviewCommandLog | None = None
     derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
     approved_extraction_handoff: ApprovedExtractionSnapshotHandoff | None = None
