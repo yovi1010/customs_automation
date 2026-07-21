@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
@@ -26,9 +26,6 @@ from customs_assistant.batch.ocr_artifacts import (
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.core.observations import ExactCustomsNumber
 from tests.fixtures.ocr_layout_customs_case import invoice_layout_payload
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _artifact(
@@ -410,6 +407,40 @@ def test_fresh_orphan_lock_times_out_before_stale_threshold(tmp_path: Path) -> N
         pytest.fail("a fresh unknown lock must not be reclaimed")
 
     assert lock_path.exists()
+
+
+def test_transient_lock_sharing_violation_retries_until_acquired(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Windows-style sharing violation remains bounded lock contention."""
+
+    lock_path = tmp_path / "sharing-violation.lock"
+    original_open = os.open
+    attempts = 0
+
+    def open_with_one_sharing_violation(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+    ) -> int:
+        nonlocal attempts
+        if Path(path) == lock_path and flags & os.O_EXCL and attempts == 0:
+            attempts += 1
+            raise PermissionError("synthetic Windows sharing violation")
+        return original_open(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", open_with_one_sharing_violation)
+
+    with _exclusive_file_lock(
+        lock_path,
+        timeout_seconds=0.2,
+        stale_seconds=60,
+    ):
+        assert lock_path.exists()
+
+    assert attempts == 1
+    assert not lock_path.exists()
 
 
 def test_review_draft_never_mutates_or_rewrites_source_ocr_artifact(tmp_path: Path) -> None:
