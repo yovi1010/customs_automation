@@ -30,7 +30,6 @@ except ValueError as exc:
     sys.exit(1)
 
 _CHAT_TABS = {"classification", "origin", "valuation"}
-_NO_NORMALIZED_LINES_ERROR_FRAGMENT = "no normalized declaration lines"
 
 if (
     _DEPLOYMENT_ENVIRONMENT is DeploymentEnvironment.DEVELOPMENT
@@ -129,6 +128,7 @@ from app.pages.batch.fasthtml_routes import (
     VerifyContextStrip,
     WorkflowHeader,
     _build_review_rows,
+    _job_has_canonical_no_declarable_goods_issue,
     _origin_proof_missing_for_data,
     _review_grid_money_payload,
     _valuation_review_blocker_labels_from_data,
@@ -5875,14 +5875,7 @@ def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
         normalizable declaration rows, requiring OCR/document review.
     """
 
-    error_text = (job.error or "").casefold()
-    return (
-        job.status in {JobStatus.ERROR, JobStatus.BLOCKED_BEFORE_DECISION}
-        and job.document_bundle is not None
-        and not job.items
-        and job.total_items == 0
-        and _NO_NORMALIZED_LINES_ERROR_FRAGMENT in error_text
-    )
+    return _job_has_canonical_no_declarable_goods_issue(job)
 
 
 async def _triage_ocr_text_for_file(
