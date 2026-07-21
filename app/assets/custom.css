@@ -8795,7 +8795,13 @@ button.vibe-approve-selected-btn {
     gap: 4px !important;
     grid-template-columns: 20px minmax(0, 1fr) 20px 20px 20px !important;
     min-width: 0 !important;
+    pointer-events: none !important;
+    position: relative !important;
     width: 100% !important;
+}
+
+.vibe-doc-line-primary > * {
+    pointer-events: auto !important;
 }
 
 .vibe-doc-line-primary .vibe-doc-line-input {
@@ -8813,14 +8819,20 @@ button.vibe-approve-selected-btn {
     height: 20px !important;
     justify-content: center !important;
     padding: 2px !important;
+    pointer-events: auto !important;
+    position: relative !important;
     transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease !important;
     width: 20px !important;
+    z-index: 2 !important;
 }
 
-.vibe-doc-source-toggle,
 .vibe-doc-line-primary .vibe-doc-remove-line-item {
     opacity: 0 !important;
     pointer-events: none !important;
+}
+
+.vibe-doc-source-toggle {
+    opacity: 0 !important;
 }
 
 .vibe-doc-line-grid-item:hover .vibe-doc-source-toggle,
@@ -8838,7 +8850,8 @@ button.vibe-approve-selected-btn {
     color: #2563EB !important;
 }
 
-.vibe-doc-source-toggle:focus {
+.vibe-doc-source-toggle:focus,
+.vibe-doc-source-toggle:focus-visible {
     outline: 2px solid #2563EB !important;
     outline-offset: 0 !important;
 }
