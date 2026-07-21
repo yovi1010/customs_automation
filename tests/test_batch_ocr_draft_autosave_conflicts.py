@@ -207,6 +207,60 @@ def test_normal_autosave_returns_revision_and_restart_renders_bound_draft(
     assert 'id="draft-review-revisions-json"' in full_panel.text
 
 
+def test_autosave_rejects_contradictory_document_and_segment_role_state(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """A stale document summary cannot overwrite a canonical segment role."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as batch_app
+
+    with TestClient(batch_app.app) as client:
+        owner_id = _client_session_id(client)
+        row, repository, _draft_store = _configure_bound_file(
+            tmp_path,
+            monkeypatch,
+            owner_id=owner_id,
+        )
+        file_id = int(row["id"])
+        fields = {
+            "field_segment_1_segment_id": "segment-main",
+            "field_segment_1_document_type": "commercial_invoice",
+            "field_segment_1_role": "primary_goods_invoice",
+            "field_segment_1_primary": "true",
+            "field_document_type": "commercial_invoice",
+            "field_document_role": "supporting_goods_detail",
+        }
+
+        rejected = client.post(
+            "/batch/ocr/draft",
+            data={
+                "document_file_id": str(file_id),
+                "expected_revision": "",
+                "ocr_text": "Synthetic commercial invoice OCR",
+                "field_review_state_json": json.dumps({str(file_id): fields}),
+            },
+        )
+        persisted = repository.get_for_owner(owner_id, file_id)
+
+    assert rejected.status_code == 409
+    assert rejected.json() == {
+        "status": "conflict",
+        "code": "review_role_state_conflict",
+        "conflicts": [
+            {
+                "file_id": file_id,
+                "segment_id": "segment-main",
+                "field": "field_document_role",
+                "code": "document_segment_role_mismatch",
+            }
+        ],
+    }
+    assert persisted is not None
+    assert persisted["ocr_review_draft_ref_json"] == ""
+
+
 def test_stale_two_writer_autosave_returns_safe_409_without_overwriting(
     tmp_path: Path,
     monkeypatch,

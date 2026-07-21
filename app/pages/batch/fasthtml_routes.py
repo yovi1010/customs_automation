@@ -8478,6 +8478,44 @@ def OcrTextPanel(
         }}
     }}
 
+    function syncSegmentDetailSummaryFromRow(row) {{
+        if (!row) return;
+        var panel = row.closest('#document-evidence-panel');
+        var segmentId = row.getAttribute('data-segment-id') || '';
+        if (!panel || !segmentId) return;
+        var detail = Array.prototype.slice.call(
+            panel.querySelectorAll('[data-segment-detail-panel]')
+        ).find(function(candidate) {{
+            return candidate.getAttribute('data-segment-id') === segmentId;
+        }});
+        if (!detail) return;
+        var rowType = row.querySelector('[name$="_document_type"]');
+        var rowRole = row.querySelector('[name$="_role"]');
+        var detailType = detail.querySelector('[name="field_document_type"]');
+        var detailRole = detail.querySelector('[name="field_document_role"]');
+        if (rowType && detailType) detailType.value = rowType.value || '';
+        if (rowRole && detailRole) detailRole.value = rowRole.value || '';
+    }}
+
+    function syncSegmentRowFromDetailField(input) {{
+        var detail = input && input.closest('[data-segment-detail-panel]');
+        var panel = detail && detail.closest('#document-evidence-panel');
+        var segmentId = detail && detail.getAttribute('data-segment-id');
+        if (!panel || !segmentId) return null;
+        var row = Array.prototype.slice.call(
+            panel.querySelectorAll('[data-document-segment-row]')
+        ).find(function(candidate) {{
+            return candidate.getAttribute('data-segment-id') === segmentId;
+        }});
+        if (!row) return null;
+        var suffix = input.name === 'field_document_type' ? '_document_type' : '_role';
+        var canonical = row.querySelector('[name$="' + suffix + '"]');
+        if (canonical) canonical.value = input.value || '';
+        syncSegmentPrimaryFromRole(row);
+        syncSegmentDetailSummaryFromRow(row);
+        return row;
+    }}
+
     function demoteConflictingAutoPrimary(row) {{
         if (!row || row.getAttribute('data-auto-primary-candidate') !== 'true') return;
         var primary = row.querySelector('[name$="_primary"]');
@@ -8499,17 +8537,7 @@ def OcrTextPanel(
             var primary = row.querySelector('[name$="_primary"]');
             if (role && role.value === 'primary_goods_invoice') role.value = 'supporting_goods_detail';
             if (primary) primary.value = '';
-        }});
-        var selectedFileId = currentFileId();
-        Object.keys(window.__batchReviewFieldCache || {{}}).forEach(function(fileId) {{
-            if (String(fileId) === String(selectedFileId)) return;
-            var fields = window.__batchReviewFieldCache[fileId] || {{}};
-            Object.keys(fields).forEach(function(name) {{
-                if (!/^field_segment_\\d+_role$/.test(name)) return;
-                if (fields[name] !== 'primary_goods_invoice') return;
-                fields[name] = 'supporting_goods_detail';
-                fields[name.replace(/_role$/, '_primary')] = '';
-            }});
+            syncSegmentDetailSummaryFromRow(row);
         }});
     }}
 
@@ -8566,6 +8594,7 @@ def OcrTextPanel(
         Array.prototype.slice.call(root.querySelectorAll('[data-document-segment-row]')).forEach(function(row) {{
             demoteConflictingAutoPrimary(row);
             syncSegmentPrimaryFromRole(row);
+            syncSegmentDetailSummaryFromRow(row);
             var ignored = segmentIsIgnored(row);
             row.classList.toggle('ignored', ignored);
             updateSegmentCardPageLabel(row);
@@ -8931,11 +8960,18 @@ def OcrTextPanel(
             }}
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
                 var segmentRow = e.target.closest('[data-document-segment-row]');
+                if (
+                    !segmentRow &&
+                    (e.target.name === 'field_document_role' || e.target.name === 'field_document_type')
+                ) {{
+                    segmentRow = syncSegmentRowFromDetailField(e.target);
+                }}
                 if (segmentRow && /_role$|_document_type$|_primary$/.test(e.target.name || '')) {{
                     if (/_role$/.test(e.target.name || '') && e.target.value === 'primary_goods_invoice') {{
                         demoteOtherPrimarySelections(segmentRow);
                     }}
                     syncSegmentPrimaryFromRole(segmentRow);
+                    syncSegmentDetailSummaryFromRow(segmentRow);
                 }}
                 if (e.target.hasAttribute('data-segment-ignore-select')) {{
                     window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(e.target.closest('#document-evidence-panel'));
