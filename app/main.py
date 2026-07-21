@@ -236,10 +236,12 @@ from customs_assistant.batch.ocr_artifacts import (
     OcrArtifactReference,
     OcrArtifactStore,
     OcrReviewDraft,
+    OcrReviewDraftBindingError,
     OcrReviewDraftReference,
     OcrReviewDraftRevisionConflict,
     OcrReviewDraftStore,
     canonicalize_layout_artifact,
+    ocr_artifact_document_id,
 )
 from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
@@ -2160,29 +2162,53 @@ def _prepare_bound_review_draft(
         return None
     try:
         artifact = _ocr_layout_artifact_store.load(artifact_reference.artifact_id)
-    except (OSError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
         logger.warning(
             "Linked OCR artifact unavailable while saving review for batch file %s",
             file_id,
         )
-        return None
+        raise OcrReviewDraftBindingError(
+            "linked OCR artifact is unavailable"
+        ) from exc
     if (
         artifact.source_sha256 != artifact_reference.source_sha256
         or artifact.schema_version != artifact_reference.schema_version
     ):
         logger.warning("Linked OCR artifact mismatch for batch file %s", file_id)
-        return None
-
-    current_reference = _ocr_review_draft_reference_from_row(row)
-    current: OcrReviewDraft | None = None
+        raise OcrReviewDraftBindingError("linked OCR artifact reference is inconsistent")
+    document_id = ocr_artifact_document_id(artifact)
     if (
-        current_reference is not None
-        and current_reference.base_artifact_id == artifact.artifact_id
+        artifact_reference.document_id
+        and artifact_reference.document_id != document_id
     ):
+        raise OcrReviewDraftBindingError(
+            "linked OCR artifact document identity is inconsistent"
+        )
+
+    raw_current_reference = str(
+        _batch_row_value(row, "ocr_review_draft_ref_json", "") or ""
+    )
+    current_reference = _ocr_review_draft_reference_from_row(row)
+    if raw_current_reference and current_reference is None:
+        raise OcrReviewDraftBindingError(
+            "linked OCR review draft reference is invalid"
+        )
+    current: OcrReviewDraft | None = None
+    if current_reference is not None:
+        if current_reference.base_artifact_id != artifact.artifact_id:
+            raise OcrReviewDraftBindingError(
+                "linked OCR review draft references another artifact"
+            )
         try:
             current = _ocr_review_draft_store.load(current_reference.draft_id)
-        except (OSError, ValueError, json.JSONDecodeError):
-            current = None
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise OcrReviewDraftBindingError(
+                "linked OCR review draft is unavailable"
+            ) from exc
+        if current.document_id != current_reference.document_id:
+            raise OcrReviewDraftBindingError(
+                "linked OCR review draft document identity is inconsistent"
+            )
     draft_id = (
         current.draft_id
         if current is not None
@@ -2208,7 +2234,7 @@ def _prepare_bound_review_draft(
         raise TypeError("expected OCR review draft revision must be an integer or None")
     draft = OcrReviewDraft(
         draft_id=draft_id,
-        document_id=artifact.document_id,
+        document_id=document_id,
         base_artifact_id=artifact.artifact_id,
         base_artifact_sha256=artifact.artifact_id,
         source_sha256=artifact.source_sha256,
@@ -2309,6 +2335,11 @@ def _persist_review_state(
             draft, draft_reference, cas_revision = prepared_draft
             pending_drafts.append((draft, cas_revision))
             values["ocr_review_draft_ref_json"] = draft_reference.model_dump_json()
+            artifact_reference = _ocr_artifact_reference_from_row(row)
+            if artifact_reference is not None and not artifact_reference.document_id:
+                values["ocr_artifact_ref_json"] = artifact_reference.model_copy(
+                    update={"document_id": draft.document_id}
+                ).model_dump_json()
         pending_updates[file_id] = values
         changed_ids.add(file_id)
 
@@ -2987,7 +3018,11 @@ def _persist_review_override_page_cache(file_id: int, text: str) -> None:
     source = prior.source if prior is not None else "review_override"
     _ocr_layout_artifact_cache[file_id] = canonicalize_layout_artifact(
         OcrLayoutArtifact(
-            document_id=prior.document_id if prior is not None else str(file_id),
+            document_id=(
+                prior.document_id
+                if prior is not None and prior.document_id.strip()
+                else f"batch-file:{file_id}"
+            ),
             provider=provider,
             source=source,
             normalized_text=text,
@@ -6711,8 +6746,13 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     _ocr_page_text_cache[file_id] = page_texts
     _ocr_page_result_cache[file_id] = page_results
     if ocr_result.layout_artifact is not None:
+        source_artifact = ocr_result.layout_artifact
+        if not source_artifact.document_id.strip():
+            source_artifact = source_artifact.model_copy(
+                update={"document_id": f"batch-file:{file_id}"}
+            )
         canonical_artifact = canonicalize_layout_artifact(
-            ocr_result.layout_artifact,
+            source_artifact,
             source_content=_batch_file_content(row),
             run_id=f"batch-file-{file_id}-ocr",
             provider_config_version=_ocr_provider_config_version(),
@@ -7280,6 +7320,14 @@ async def post(request, session):
             },
             status_code=409,
         )
+    except OcrReviewDraftBindingError:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "ocr_review_draft_binding_unavailable",
+            },
+            status_code=409,
+        )
     _synchronize_review_primary_upload(
         session_id,
         files,
@@ -7531,6 +7579,14 @@ async def post(request, session):
                 "status": "conflict",
                 "code": "ocr_review_draft_revision_conflict",
                 "current_revision": exc.current_revision,
+            },
+            status_code=409,
+        )
+    except OcrReviewDraftBindingError:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "ocr_review_draft_binding_unavailable",
             },
             status_code=409,
         )

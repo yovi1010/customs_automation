@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from typing import TYPE_CHECKING
 
+import pytest
 from itsdangerous import TimestampSigner
 from starlette.testclient import TestClient
 
 from app.db.batch_files import BatchFileRepository
 from customs_assistant.batch.document_intelligence import DocumentBundle
 from customs_assistant.batch.ocr_artifacts import (
+    OcrArtifactReference,
     OcrArtifactStore,
     OcrReviewDraftReference,
     OcrReviewDraftStore,
+    artifact_content_hash,
     canonicalize_layout_artifact,
+    ocr_artifact_document_id,
 )
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.batch.processor import BatchProcessor
@@ -142,6 +147,73 @@ def _insert_bound_file(
     )
 
 
+def _configure_legacy_empty_id_file(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    owner_id: str,
+) -> tuple[dict[str, object], BatchFileRepository, OcrReviewDraftStore]:
+    """Persist an integrity-valid pre-migration artifact with no document id."""
+
+    import app.main as batch_app
+    import app.pages.batch.fasthtml_routes as batch_routes
+
+    source = b"synthetic legacy empty document id"
+    source_sha256 = hashlib.sha256(source).hexdigest()
+    payload = invoice_layout_payload()
+    payload.update(
+        {
+            "schema_version": "2.0",
+            "artifact_id": "",
+            "document_id": "",
+            "run_id": "legacy-empty-document-id",
+            "source_sha256": source_sha256,
+            "provider_config_version": "legacy",
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }
+    )
+    artifact = OcrLayoutArtifact.model_validate(payload)
+    artifact = artifact.model_copy(
+        update={"artifact_id": artifact_content_hash(artifact)}
+    )
+    artifact_store = OcrArtifactStore(tmp_path / "legacy-ocr-layout")
+    artifact_store.root.mkdir(parents=True)
+    (artifact_store.root / f"{artifact.artifact_id}.json").write_text(
+        artifact.model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    artifact_reference = OcrArtifactReference(
+        artifact_id=artifact.artifact_id,
+        source_sha256=source_sha256,
+        schema_version="2.0",
+    )
+    draft_store = OcrReviewDraftStore(
+        tmp_path / "legacy-review-drafts",
+        artifact_store=artifact_store,
+    )
+    repository = BatchFileRepository(tmp_path / "legacy-batch-files.sqlite")
+    row = repository.insert(
+        filename="legacy-commercial-invoice.pdf",
+        content=source,
+        is_primary=True,
+        session_id=owner_id,
+        checksum_sha256=source_sha256,
+        intake_job_id="intake-legacy-empty-id",
+        evidence_id="evidence-legacy-empty-id",
+        mime_type="application/pdf",
+        size_bytes=len(source),
+        immutable_lineage_json="{}",
+        ocr_artifact_ref_json=artifact_reference.model_dump_json(),
+        ocr_review_draft_ref_json="",
+        review_state_json="",
+    )
+    monkeypatch.setattr(batch_app, "batch_files", repository)
+    monkeypatch.setattr(batch_routes, "batch_files", repository)
+    monkeypatch.setattr(batch_app, "_ocr_layout_artifact_store", artifact_store)
+    monkeypatch.setattr(batch_app, "_ocr_review_draft_store", draft_store)
+    return row, repository, draft_store
+
+
 def test_normal_autosave_returns_revision_and_restart_renders_bound_draft(
     tmp_path: Path,
     monkeypatch,
@@ -205,6 +277,127 @@ def test_normal_autosave_returns_revision_and_restart_renders_bound_draft(
     assert full_panel.status_code == 200
     assert 'name="draft_review_revisions_json"' in full_panel.text
     assert 'id="draft-review-revisions-json"' in full_panel.text
+
+
+def test_legacy_empty_artifact_document_id_autosaves_with_stable_rebinding(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Recoverable legacy artifacts must not turn review autosave into HTTP 500."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as batch_app
+
+    launched: list[object] = []
+    monkeypatch.setattr(batch_app, "_launch_confirmed_batch_finalization", launched.append)
+    monkeypatch.setattr(batch_app, "batch_processor", BatchProcessor())
+    with TestClient(batch_app.app) as client:
+        owner_id = _client_session_id(client)
+        row, repository, draft_store = _configure_legacy_empty_id_file(
+            tmp_path,
+            monkeypatch,
+            owner_id=owner_id,
+        )
+        file_id = int(row["id"])
+
+        saved = client.post(
+            "/batch/ocr/draft",
+            data=_autosave_payload(
+                file_id,
+                expected_revision=None,
+                seller="Reviewer correction",
+            ),
+        )
+        persisted = repository.get_for_owner(owner_id, file_id)
+        assert persisted is not None
+        reference = OcrReviewDraftReference.model_validate_json(
+            persisted["ocr_review_draft_ref_json"]
+        )
+        rebound_artifact_reference = OcrArtifactReference.model_validate_json(
+            persisted["ocr_artifact_ref_json"]
+        )
+        draft = draft_store.load(reference.draft_id)
+        artifact = draft_store.artifact_store.load(draft.base_artifact_id)
+        restarted_store = OcrReviewDraftStore(
+            draft_store.root,
+            artifact_store=OcrArtifactStore(draft_store.artifact_store.root),
+        )
+        confirmed_fields = {
+            "field_seller": "Reviewer correction",
+            "field_document_review_confirmed": "true",
+            "field_goods_candidates_reviewed": "true",
+        }
+        confirmation_payload = _autosave_payload(
+            file_id,
+            expected_revision=0,
+            seller="Reviewer correction",
+        )
+        confirmation_payload.update(confirmed_fields)
+        confirmation_payload["field_review_state_json"] = json.dumps(
+            {str(file_id): confirmed_fields}
+        )
+        confirmation_payload["draft_review_revisions_json"] = json.dumps(
+            {str(file_id): 0}
+        )
+        accepted = client.post("/batch/process/confirmed", data=confirmation_payload)
+
+    batch_app._ocr_cache.pop(file_id, None)
+    batch_app._ocr_page_result_cache.pop(file_id, None)
+    batch_app._ocr_layout_artifact_cache.pop(file_id, None)
+    assert saved.status_code == 200
+    assert saved.json() == {"status": "saved", "revision": 0}
+    assert reference.document_id == ocr_artifact_document_id(artifact)
+    assert rebound_artifact_reference.document_id == reference.document_id
+    assert draft.document_id == reference.document_id
+    assert restarted_store.load(reference.draft_id).document_id == reference.document_id
+    assert accepted.status_code == 202
+    assert len(launched) == 1
+
+
+@pytest.mark.parametrize("route", ["/batch/ocr/draft", "/batch/process/confirmed"])
+def test_unrecoverable_artifact_binding_returns_409_without_state_mutation(
+    tmp_path: Path,
+    monkeypatch,
+    route: str,
+) -> None:
+    """Missing immutable evidence fails closed before draft or OCR cache writes."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as batch_app
+
+    with TestClient(batch_app.app) as client:
+        owner_id = _client_session_id(client)
+        row, repository, draft_store = _configure_bound_file(
+            tmp_path,
+            monkeypatch,
+            owner_id=owner_id,
+        )
+        file_id = int(row["id"])
+        artifact_reference = batch_app._ocr_artifact_reference_from_row(row)
+        assert artifact_reference is not None
+        (draft_store.artifact_store.root / f"{artifact_reference.artifact_id}.json").unlink()
+        before = repository.get_for_owner(owner_id, file_id)
+        batch_app._ocr_cache[file_id] = "Preserved OCR cache"
+
+        rejected = client.post(
+            route,
+            data=_autosave_payload(
+                file_id,
+                expected_revision=None,
+                seller="Must not persist",
+                ocr_text="Must not replace cache",
+            ),
+        )
+        after = repository.get_for_owner(owner_id, file_id)
+
+    cached = batch_app._ocr_cache.pop(file_id, None)
+    assert rejected.status_code == 409
+    assert rejected.json() == {
+        "status": "conflict",
+        "code": "ocr_review_draft_binding_unavailable",
+    }
+    assert after == before
+    assert cached == "Preserved OCR cache"
 
 
 def test_autosave_rejects_contradictory_document_and_segment_role_state(
