@@ -8099,10 +8099,6 @@ button.vibe-approve-selected-btn {
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
 }
 
-.vibe-doc-evidence-card.warning {
-    border-color: #FDE68A !important;
-}
-
 .vibe-doc-evidence-title {
     display: flex !important;
     align-items: center !important;
@@ -11550,8 +11546,10 @@ button.vibe-approve-selected-btn {
 
 .vibe-field-verification-header strong {
     color: #0F172A !important;
+    flex: 1 1 auto !important;
     font-size: 14px !important;
     font-weight: 600 !important;
+    min-width: 0 !important;
     overflow-wrap: anywhere !important;
 }
 
@@ -11569,8 +11567,7 @@ button.vibe-approve-selected-btn {
     padding: 8px !important;
 }
 
-.verification-right,
-.vibe-doc-evidence-panel,
-.vibe-doc-evidence-card {
+/* Document status is shown by badges and issue cards; the panel surface stays neutral. */
+.vibe-doc-evidence-panel {
     background: #FFFFFF !important;
 }

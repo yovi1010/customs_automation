@@ -438,7 +438,9 @@ def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
         )
     )
     assert "vibe-ocr-warning-banner" not in warning_html
-    assert "vibe-doc-evidence-card warning" in warning_html
+    assert 'class="vibe-doc-evidence-card"' in warning_html
+    assert "vibe-doc-evidence-card warning" not in warning_html
+    assert "vibe-doc-evidence-badge warning" in warning_html
     assert "OCR Warnings" in warning_html
     assert "View OCR Warnings" not in warning_html
     assert "vibe-ocr-warning-accordion" in warning_html
@@ -564,7 +566,7 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     assert 'name="field_goods_candidate_1_quantity"' in html
     row_start = html.index('class="vibe-doc-line-grid-row"')
     detail_start = html.index('class="vibe-doc-line-source-detail"', row_start)
-    metadata_start = html.index('class="vibe-material-field-review"', row_start)
+    metadata_start = html.index("vibe-material-field-review", row_start)
     assert metadata_start < detail_start
     assert "overflow-x: auto" not in line_grid_rule
     assert "min-width: 736px" not in line_row_rule

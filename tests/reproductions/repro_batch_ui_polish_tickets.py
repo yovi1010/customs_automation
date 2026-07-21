@@ -268,7 +268,9 @@ def _ocr_fallback_and_warning_contract() -> None:
     assert "Data present in raw text but could not be automatically structured." in html
     assert "vibe-doc-evidence-empty-actionable" in html
     assert "vibe-ocr-warning-banner" not in warning_html
-    assert "vibe-doc-evidence-card warning" in warning_html
+    assert 'class="vibe-doc-evidence-card"' in warning_html
+    assert "vibe-doc-evidence-card warning" not in warning_html
+    assert "vibe-doc-evidence-badge warning" in warning_html
     assert "OCR Warnings" in warning_html
     assert "View OCR Warnings" not in warning_html
     assert "vibe-ocr-warning-accordion" in warning_html

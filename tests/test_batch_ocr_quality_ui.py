@@ -33,6 +33,7 @@ from customs_assistant.batch.ocr_quality import (
     OcrPageResult,
     detect_page_quality_issues,
 )
+from customs_assistant.core.models import EvidenceConflict
 
 
 def test_detected_document_cards_show_page_routing_and_quality_metadata() -> None:
@@ -334,7 +335,10 @@ def test_document_evidence_panel_renders_segment_scoped_detail_panels() -> None:
 def test_document_exception_cards_localize_backend_keys_and_sanitize_logs() -> None:
     """Exceptions should render as readable localized cards, not debug grids."""
 
-    from app.pages.batch.fasthtml_routes import _field_verification_review_row
+    from app.pages.batch.fasthtml_routes import (
+        _field_verification_field_label,
+        _field_verification_review_row,
+    )
 
     set_lang("bg")
     html = to_xml(
@@ -355,6 +359,23 @@ def test_document_exception_cards_localize_backend_keys_and_sanitize_logs() -> N
     assert "Данните в това поле се разминават с други документи. Моля, проверете." in html
     assert "Field verification disputed" not in html
     assert "vibe-verification-state" in html
+    assert re.search(
+        r'<div class="[^"]*vibe-field-verification-header[^"]*">.*?'
+        r'<strong>Тип доказателство за произход</strong>.*?'
+        r'<div class="vibe-material-field-state-wrap">\s*<select.*?</select>\s*</div>\s*</div>',
+        html,
+        re.DOTALL,
+    )
+    assert (
+        'aria-label="Състояние за преглед на Тип доказателство за произход"' in html
+    )
+    assert "origin.proof_type review state" not in html
+    assert _field_verification_field_label("party.exporter") == "Износител"
+    assert _field_verification_field_label("Party / Consignee") == "Получател"
+    assert (
+        _field_verification_field_label("Origin / Proof Type")
+        == "Тип доказателство за произход"
+    )
 
 
 def test_confidence_label_accepts_ratios_and_percent_values() -> None:
@@ -365,6 +386,56 @@ def test_confidence_label_accepts_ratios_and_percent_values() -> None:
     assert _confidence_label(0.86) == "86%"
     assert _confidence_label(86) == "86%"
     assert _confidence_label("75%") == "75%"
+
+
+def test_material_field_metadata_aligns_percentage_and_styled_review_select() -> None:
+    """Confidence metadata and review controls should share one aligned row."""
+
+    from app.pages.batch.fasthtml_routes import _material_field_review_metadata
+
+    set_lang("en")
+    html = to_xml(
+        _material_field_review_metadata(
+            field_key="party.seller",
+            confidence=0.86,
+            source_excerpt="Synthetic seller evidence",
+        )
+    )
+
+    assert 'class="flex items-center justify-between mt-1 vibe-material-field-review"' in html
+    assert ">86%</span>" in html
+    assert 'aria-label="Seller review state"' in html
+    assert (
+        "bg-white border border-slate-300 text-slate-700 text-sm rounded-md "
+        "focus:ring-2 focus:ring-blue-500 focus:border-blue-500 py-1.5 px-2"
+        in html
+    )
+
+
+def test_conflict_state_does_not_color_the_document_review_panel() -> None:
+    """Document conflicts should affect the badge, not the whole panel surface."""
+
+    bundle = DocumentBundle(
+        conflicts=[
+            EvidenceConflict(
+                field_key="party.buyer",
+                values=["Synthetic buyer A", "Synthetic buyer B"],
+                explanation="Synthetic conflict",
+            )
+        ]
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nSynthetic buyer data",
+            filename="synthetic.pdf",
+            evidence_bundle=bundle,
+        )
+    )
+
+    assert 'class="vibe-doc-evidence-card"' in html
+    assert "vibe-doc-evidence-card danger" not in html
+    assert "vibe-doc-evidence-badge danger" in html
 
 def test_document_evidence_panel_renders_validation_summary() -> None:
     """Blocked validation should return inside the existing evidence panel."""
