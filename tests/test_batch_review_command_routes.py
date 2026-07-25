@@ -13,6 +13,7 @@ from app.components.batch_review_surface import (
     ReviewRow,
     render_packet_review_surface,
 )
+from app.i18n import set_lang
 from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
@@ -650,9 +651,7 @@ def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch)
     monkeypatch.setattr(
         main.batch_processor,
         "schedule_approved_job_resume",
-        lambda job_id, *, owner_id, tenant_id="default": scheduled.append(
-            (job_id, owner_id, tenant_id)
-        ),
+        lambda job_id, *, owner_id, tenant_id="default": scheduled.append((job_id, owner_id, tenant_id)),
         raising=False,
     )
 
@@ -688,6 +687,7 @@ def test_approved_packet_surface_hides_duplicate_approval_and_retry_is_idempoten
 ) -> None:
     """An exact active approval must render as state, not as a repeatable command."""
 
+    set_lang("en")
     monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
     import app.main as main
 

@@ -154,11 +154,7 @@ def build_packet_review_surface(
         if id(fact) not in goods_fact_ids
     )
     deleted_review_row_ids: set[str] = set()
-    for command in (
-        job.packet_review_command_log.commands
-        if job.packet_review_command_log is not None
-        else ()
-    ):
+    for command in job.packet_review_command_log.commands if job.packet_review_command_log is not None else ():
         if command.command_type is ReviewCommandType.DELETE_GOODS_ROW:
             deleted_review_row_ids.add(command.target_id)
         elif command.command_type in {
@@ -200,20 +196,8 @@ def build_packet_review_surface(
     )
     approval_gate = build_material_approval_gate(job)
     readiness = job.domain_readiness
-    blocker_ids = tuple(
-        sorted(
-            item.issue_id
-            for item in approval_gate.blockers
-            if item.severity == "blocking"
-        )
-    )
-    review_ids = tuple(
-        sorted(
-            item.issue_id
-            for item in approval_gate.blockers
-            if item.severity == "review"
-        )
-    )
+    blocker_ids = tuple(sorted(item.issue_id for item in approval_gate.blockers if item.severity == "blocking"))
+    review_ids = tuple(sorted(item.issue_id for item in approval_gate.blockers if item.severity == "review"))
     domain_statuses = tuple(
         f"{_enum_value(state.dimension)}: {_enum_value(state.status)}"
         for state in (readiness.dimensions if readiness else ())
@@ -860,16 +844,12 @@ def append_packet_review_command(
     if command_type == ReviewCommandType.APPROVE_DOMAIN:
         job.packet_review_command_log = updated_log
         if target_id == "packet":
-            issue_stages = {
-                item.issue_id: item.blocks_stage for item in approval_gate.blockers
-            }
+            issue_stages = {item.issue_id: item.blocks_stage for item in approval_gate.blockers}
             approval_issues = tuple(
                 issue.model_copy(
                     update={
                         "severity": (
-                            "blocking"
-                            if issue_stages.get(issue.issue_id) == "evidence_approval"
-                            else "warning"
+                            "blocking" if issue_stages.get(issue.issue_id) == "evidence_approval" else "warning"
                         )
                     }
                 )
@@ -938,15 +918,9 @@ def append_packet_review_command(
         )
     if command_type == ReviewCommandType.CORRECT_FACT and after_value is not None:
         values[target_id] = after_value
-        reviewed_conflicts = tuple(
-            conflict
-            for conflict in reviewed_conflicts
-            if conflict.field_key != target_id
-        )
+        reviewed_conflicts = tuple(conflict for conflict in reviewed_conflicts if conflict.field_key != target_id)
         reviewed_conflict_field_keys = tuple(
-            field_key
-            for field_key in reviewed_conflict_field_keys
-            if field_key != target_id
+            field_key for field_key in reviewed_conflict_field_keys if field_key != target_id
         )
     elif (
         command_type
@@ -985,18 +959,11 @@ def append_packet_review_command(
     if command_type is ReviewCommandType.CORRECT_FACT:
         corrected_conflict_issue_ids = {
             issue.issue_id
-            for issue in (
-                job.document_validation_report.issues
-                if job.document_validation_report is not None
-                else ()
-            )
-            if issue.field_key == target_id
-            and issue.issue_id.startswith("bundle_conflict:")
+            for issue in (job.document_validation_report.issues if job.document_validation_report is not None else ())
+            if issue.field_key == target_id and issue.issue_id.startswith("bundle_conflict:")
         }
         issues = tuple(
-            issue.model_copy(update={"resolved": True})
-            if issue.issue_id in corrected_conflict_issue_ids
-            else issue
+            issue.model_copy(update={"resolved": True}) if issue.issue_id in corrected_conflict_issue_ids else issue
             for issue in issues
         )
     if (
@@ -1199,9 +1166,7 @@ def _rerun_review_validation(
         bundle.invoice_line_extraction = InvoiceLineExtractionResult.model_validate(payload)
     ledger = job.packet_snapshot_ledger
     effective_bundle = (
-        project_reviewed_packet(bundle, ledger.current_snapshot)
-        if ledger is not None and ledger.snapshots
-        else bundle
+        project_reviewed_packet(bundle, ledger.current_snapshot) if ledger is not None and ledger.snapshots else bundle
     )
     report = DocumentValidationEngine().validate(effective_bundle)
     job.document_validation_report = report
@@ -1397,19 +1362,13 @@ def _updated_reviewed_goods_row(
     """Apply all editable grid fields to one immutable reviewed row."""
 
     normalized_currency = (
-        normalize_iso_currency_code(currency)
-        if currency is not None and currency.strip()
-        else row.currency
+        normalize_iso_currency_code(currency) if currency is not None and currency.strip() else row.currency
     )
     if currency is not None and currency.strip() and normalized_currency is None:
         raise ValueError("reviewed currency must be a supported ISO 4217 code")
     updates: dict[str, object] = {
         "description": description.strip() if description is not None else row.description,
-        "quantity": (
-            _optional_reviewed_exact_number(quantity)
-            if quantity is not None
-            else row.quantity
-        ),
+        "quantity": (_optional_reviewed_exact_number(quantity) if quantity is not None else row.quantity),
         "unit": (unit.strip() or None) if unit is not None else row.unit,
         "unit_price": (
             _optional_reviewed_exact_number(unit_price, currency=normalized_currency)
@@ -1423,9 +1382,7 @@ def _updated_reviewed_goods_row(
         ),
         "currency": normalized_currency,
         "origin_country": (
-            origin_country.strip().upper() or None
-            if origin_country is not None
-            else row.origin_country
+            origin_country.strip().upper() or None if origin_country is not None else row.origin_country
         ),
     }
     if not str(updates["description"]).strip():
@@ -1588,7 +1545,9 @@ def _unchanged_review_successor(
         reviewed_document_roles=previous.reviewed_document_roles,
         reviewed_missing_information=previous.reviewed_missing_information,
         reviewed_ocr_draft=previous.reviewed_ocr_draft,
-        issues=issues if issues is not None else (
+        issues=issues
+        if issues is not None
+        else (
             tuple(issue.model_copy(update={"resolved": True}) for issue in previous.issues)
             if resolve_issues
             else previous.issues
@@ -1705,11 +1664,7 @@ def _review_fact(
     return ReviewFact(
         field_key=fact.key,
         label=fact.label or fact.key.replace("_", " ").title(),
-        value=(
-            reviewed_value
-            if reviewed_value is not None
-            else _review_value_text(getattr(fact, "value", None))
-        ),
+        value=(reviewed_value if reviewed_value is not None else _review_value_text(getattr(fact, "value", None))),
         confidence=fact.confidence,
         sources=sources,
         state="ambiguous" if ambiguous else "confirmed" if sources else "missing",
@@ -1741,23 +1696,13 @@ def _review_value_text(value: object) -> str:
         return "; ".join(
             f"{str(key).replace('_', ' ').title()}: {item_text}"
             for key, item in value.items()
-            if item is not None
-            and item is not False
-            and (item_text := _review_value_text(item))
+            if item is not None and item is not False and (item_text := _review_value_text(item))
         )
     if isinstance(value, (list, tuple, set, frozenset)):
-        return "; ".join(
-            item_text
-            for item in value
-            if (item_text := _review_value_text(item))
-        )
+        return "; ".join(item_text for item in value if (item_text := _review_value_text(item)))
     if isinstance(value, str):
         stripped = value.strip()
-        if (
-            len(stripped) <= 4096
-            and stripped.startswith("{")
-            and stripped.endswith("}")
-        ):
+        if len(stripped) <= 4096 and stripped.startswith("{") and stripped.endswith("}"):
             try:
                 parsed = ast.literal_eval(stripped)
             except (SyntaxError, ValueError):
