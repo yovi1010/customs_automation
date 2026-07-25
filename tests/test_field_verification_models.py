@@ -740,3 +740,56 @@ async def test_terminal_verifier_failure_creates_one_workflow_review_action() ->
         request.field_key in {"invoice.goods_value", "invoice.total_amount"}
         for request in bundle.confirmation_requests
     )
+
+
+def test_disputed_buyer_promotes_matching_invoice_consignee() -> None:
+    """A source-backed consignee should correct a footer-derived buyer value."""
+
+    ocr_text = """
+COMMERCIAL INVOICE
+SHIPPER/EXPORTER
+HUZUR PLASTIK KIMYEVI MAD ITH IHR SAN VE TIC LTD STI
+CONSIGNEE / IMPORTER
+BULTEM LTD
+BG:126705405
+City Haskovo, Bulgaria
+"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT." TOTAL FCA EUR 20.250,00
+"""
+    bundle = DocumentReconciler().reconcile_text(
+        ocr_text,
+        filename="commercial_invoice.pdf",
+    )
+    correct_alias = bundle.declaration_facts.parties.importer
+    assert correct_alias is not None
+    seller = bundle.declaration_facts.parties.seller
+    assert seller is not None
+    wrong_buyer = seller.model_copy(
+        update={"key": "party.buyer", "label": "Buyer"},
+        deep=True,
+    )
+    bundle.declaration_facts.parties.buyer = wrong_buyer
+
+    DocumentObjectExtractionAgent(enabled=False)._apply_field_verification_batch(
+        bundle,
+        FieldVerificationBatch(
+            filename="commercial_invoice.pdf",
+            results=[
+                FieldVerificationResult(
+                    field_key="party.buyer",
+                    deterministic_value=str(wrong_buyer.value),
+                    verifier_value="BULTEM LTD",
+                    verdict=FieldVerificationVerdict.DISPUTED,
+                    needs_human_review=True,
+                )
+            ],
+        ),
+    )
+
+    buyer = bundle.declaration_facts.parties.buyer
+    assert buyer is not None
+    assert "BULTEM LTD" in str(buyer.value)
+    assert "HUZUR PLASTIK" not in str(buyer.value)
+    assert any(
+        fact.key == "party.buyer" and "HUZUR PLASTIK" in str(fact.value)
+        for fact in bundle.declaration_facts.alternatives
+    )

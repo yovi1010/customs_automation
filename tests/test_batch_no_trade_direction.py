@@ -55,16 +55,16 @@ def test_batch_origin_controls_submit_hidden_origin_flag_without_duplicate_check
 
     assert 'type="hidden"' in html
     assert 'name="check_origin"' in html
-    assert "Preferential origin check enabled" in html
+    assert "Automatic origin data extraction" in html
     assert "#DCFCE7" not in html
     assert "bi-check-circle-fill" not in html
     assert 'role="switch"' in html
     assert 'id="batch-origin-auto-detect"' in html
     assert 'name="check_origin" type="checkbox"' not in html
-    assert "Untick to enter manually." in html
-    assert 'id="batch-origin-manual-fields"' in html
-    assert "display:none;" in html
-    assert "Agreement Override" in html
+    assert "Uploaded documents will populate the highlighted fields." in html
+    assert 'id="batch-origin-manual-fields"' not in html
+    assert 'data-origin-mode-field="true"' in html
+    assert "Agreement / act" in html
 
 
 @pytest.mark.asyncio

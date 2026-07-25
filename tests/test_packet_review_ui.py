@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
+from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
 from tests.batch_session_scope import bind_job_to_client
@@ -13,7 +17,12 @@ from tests.batch_session_scope import bind_job_to_client
 os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
-from app.i18n import set_lang
+from app.i18n import set_lang, t
+from app.pages.batch.fasthtml_routes import (
+    ItemDetailPanel,
+    PacketReviewSummaryPanel,
+    result_review_packet_summary,
+)
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentRecord,
@@ -35,15 +44,41 @@ from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueueItem,
     ReviewQueueSourceReference,
 )
-from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
+from customs_assistant.batch.models import (
+    BatchJob,
+    ItemStatus,
+    JobStatus,
+    PacketFinalizationProgress,
+    PacketFinalizationStatus,
+    ProcessedLineItem,
+)
+from customs_assistant.batch.orchestration import (
+    BatchJobRepository,
+    DurableStageOrchestrator,
+)
 
 
 @pytest.fixture()
-def packet_review_client() -> Iterator[tuple[TestClient, object]]:
-    """Return the FastHTML app client and in-memory batch processor."""
+def packet_review_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[TestClient, object]]:
+    """Return the FastHTML app client with an isolated durable job store."""
 
     from app.main import app, batch_processor
 
+    test_repository = BatchJobRepository(tmp_path / "batch_jobs.sqlite")
+    monkeypatch.setattr(batch_processor, "jobs", test_repository)
+    monkeypatch.setattr(batch_processor, "job_repository", test_repository)
+    monkeypatch.setattr(batch_processor, "retention_service", None)
+    monkeypatch.setattr(
+        batch_processor,
+        "stage_orchestrator",
+        DurableStageOrchestrator(test_repository),
+    )
     set_lang("en")
     batch_processor.clear_jobs()
     with TestClient(app) as client:
@@ -170,10 +205,10 @@ def test_packet_review_partial_handles_summary_absent(
     assert 'data-packet-status="not_checked"' in response.text
 
 
-def test_packet_review_partial_surfaces_safe_extraction_trace_reference(
+def test_packet_review_partial_hides_extraction_trace_debug_data(
     packet_review_client: tuple[TestClient, object],
 ) -> None:
-    """Reviewers see status and technical ID, never document content."""
+    """Production packet review must not expose extraction implementation details."""
 
     client, batch_processor = packet_review_client
     sensitive_filename = "SECRET-SUPPLIER-INV-998877-50000-EUR.pdf"
@@ -199,6 +234,16 @@ def test_packet_review_partial_surfaces_safe_extraction_trace_reference(
         terminal_status=ExtractionRunStatus.NOT_CHECKED,
         first_failing_stage=ExtractionStage.ELIGIBILITY,
     )
+    later_primary_not_checked = ExtractionRunTrace(
+        run_id="run-primary-not-checked-later",
+        document_id="doc-ui-safe-123",
+        schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+        schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        prompt_version="prompt-v2",
+        extractor_version="extractor-v2",
+        terminal_status=ExtractionRunStatus.NOT_CHECKED,
+        first_failing_stage=ExtractionStage.ELIGIBILITY,
+    )
     job = BatchJob(
         job_id="packet-trace-summary",
         status=JobStatus.COMPLETE,
@@ -213,7 +258,7 @@ def test_packet_review_partial_surfaces_safe_extraction_trace_reference(
             ],
             primary_goods_document=sensitive_filename,
             primary_goods_document_id="doc-ui-safe-123",
-            extraction_run_traces=[trace, supporting_trace],
+            extraction_run_traces=[trace, supporting_trace, later_primary_not_checked],
             missing_information=["999 Confidential Avenue"],
         ),
         packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, []),
@@ -223,13 +268,65 @@ def test_packet_review_partial_surfaces_safe_extraction_trace_reference(
     response = client.get("/batch/packet-review/packet-trace-summary")
 
     assert response.status_code == 200
-    assert f'data-extraction-run-id="{trace.run_id}"' in response.text
-    assert 'data-extraction-status="needs_review"' in response.text
-    assert trace.run_id in response.text
-    assert "prompt-v1 / extractor-v1" in response.text
-    assert ">validation<" in response.text
+    assert 'data-extraction-run-id=' not in response.text
+    assert 'data-extraction-status=' not in response.text
+    assert trace.run_id not in response.text
+    assert "prompt-v1" not in response.text
+    assert "extractor-v1" not in response.text
+    assert "Structured extraction" not in response.text
+    assert "Структурирано извличане" not in response.text
     assert sensitive_filename not in response.text
     assert "999 Confidential Avenue" not in response.text
+
+
+def test_packet_review_summary_offers_explicit_approval_handoff() -> None:
+    """A ready reviewed revision exposes the action that starts downstream work."""
+
+    bundle = DocumentBundle(bundle_id="ready-ui-bundle")
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="ready-ui-job",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    job = BatchJob(
+        job_id="ready-ui-job",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+        packet_review_summary=_summary(PacketReviewStatus.READY, []),
+    )
+
+    with patch(
+        "app.pages.batch.fasthtml_routes.build_material_approval_gate",
+        return_value=SimpleNamespace(can_approve=True),
+    ):
+        html = to_xml(PacketReviewSummaryPanel(job))
+
+    assert 'data-packet-approval-ready="true"' in html
+    assert 'name="command_type" value="approve_domain"' in html
+    assert 'name="target_id" value="packet"' in html
+    assert "/batch/packet-review/ready-ui-job/commands" in html
+
+    job.packet_review_queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="package_row_incomplete:package-row-1",
+                source_type="validation",
+                severity="blocking",
+                section=PacketReviewIssueSection.PACKING,
+                title="Incomplete package row",
+                message="Net weight is missing.",
+                field_keys=["package.rows[package-row-1].net_weight"],
+            )
+        ]
+    )
+    with patch(
+        "app.pages.batch.fasthtml_routes.build_material_approval_gate",
+        return_value=SimpleNamespace(can_approve=True),
+    ):
+        blocked_html = to_xml(PacketReviewSummaryPanel(job))
+    assert 'data-packet-approval-ready="true"' not in blocked_html
 
 
 def test_packet_review_partial_renders_blocked_packet_issues(
@@ -480,6 +577,8 @@ def test_packet_review_queue_renders_conflicts_as_guided_triage_cards(
     assert 'data-packet-queue-action-form="true"' in response.text
     assert 'data-packet-queue-choice-button="true"' in response.text
     assert "vibe-packet-triage-radio" in response.text
+    assert "button.classList.add('is-selected')" in response.text
+    assert "button.setAttribute('aria-pressed', 'true')" in response.text
     assert "border-slate-200" in response.text
     assert "hover:border-blue-300" in response.text
     assert "✏️ Въведи ръчно" in response.text
@@ -497,6 +596,71 @@ def test_packet_review_queue_renders_conflicts_as_guided_triage_cards(
     assert ">Correct<" not in response.text
     assert "Reason required" not in response.text
     assert ">Ignore<" not in response.text
+
+
+def test_resolved_packet_conflict_is_not_reintroduced_in_results() -> None:
+    """A resolved queue item must disappear from summary and item controls."""
+
+    set_lang("bg")
+    issue = _issue(
+        "bundle_conflict:origin-country",
+        PacketReviewIssueSection.ORIGIN,
+        severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+        field_key="country.origin_country",
+        message=(
+            "value_disagreement: conflicting declaration values were extracted for "
+            "country.origin_country: certificate_of_origin.pdf#pages=1: Belgium; "
+            "e_faktura.pdf#pages=1: BELÇİKA/ÖDEME/PEŞİN/BANKA/VAKİFBANK/POLİVİNİL."
+        ),
+    )
+    job = BatchJob(
+        job_id="resolved-origin-conflict",
+        status=JobStatus.COMPLETE,
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                description="Synthetic PVC resin",
+                taric_code="3904100080",
+                origin_country="BE",
+                status=ItemStatus.SUCCESS,
+                classification_candidate_confirmed=True,
+            )
+        ],
+        packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, [issue]),
+        packet_review_queue=ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id=issue.issue_id,
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.ORIGIN,
+                    title="Origin mismatch",
+                    message=issue.message,
+                    field_keys=[issue.field_key],
+                    status="corrected",
+                )
+            ]
+        ),
+    )
+
+    summary = result_review_packet_summary(job)
+
+    assert summary is not None
+    assert summary.status == PacketReviewStatus.READY
+    assert summary.issue_count == 0
+    summary_html = to_xml(PacketReviewSummaryPanel(job))
+    detail_html = to_xml(
+        ItemDetailPanel(
+            job.job_id,
+            0,
+            job.items[0],
+            active_tab="origin",
+            packet_review_summary=summary,
+        )
+    )
+    assert 'data-packet-status="ready"' in summary_html
+    assert "Разминаване в документите" not in detail_html
+    assert "BELÇİKA/ÖDEME/PEŞİN/BANKA/VAKİFBANK/POLİVİNİL" not in detail_html
 
 
 def test_packet_review_queue_manual_override_prefills_primary_invoice_value(
@@ -552,6 +716,124 @@ def test_packet_review_queue_manual_override_prefills_primary_invoice_value(
     assert "Фактура (commercial_invoice.pdf, стр. 1)" in response.text
     assert 'value="CI-TR-24-064-2"' in response.text
     assert "✏️ Въведи ръчно" in response.text
+
+
+def test_packet_review_cards_render_only_sanitized_source_value_pairs(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Malformed evidence references must never reach the reviewer-facing DOM."""
+
+    client, batch_processor = packet_review_client
+    set_lang("bg")
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="field_verification:cmr.pdf:package_count:1",
+                source_type="field_verification",
+                severity="review_required",
+                section=PacketReviewIssueSection.PACKING,
+                title="Package count review",
+                message="Confirm the package count.",
+                affected_documents=["cmr.pdf"],
+                field_keys=["package.rows[656f2bd3598c1706].package_count"],
+                evidence_snippets=[
+                    "cmr.pdf",
+                    "package.row.656f2bd3598c1706.package_count from cmr.pdf 18",
+                    "package.row.656f2bd3598c1706.package_type from cmr.pdf BIGBAGS",
+                ],
+                source_references=[
+                    ReviewQueueSourceReference(
+                        document="cmr.pdf",
+                        page_range=[1],
+                        field_key="package.rows[656f2bd3598c1706].package_count",
+                    )
+                ],
+            ),
+            ReviewQueueItem(
+                issue_id="field_verification:e_faktura.pdf:origin_country:1",
+                source_type="field_verification",
+                severity="review_required",
+                section=PacketReviewIssueSection.ORIGIN,
+                title="Origin country review",
+                message="Confirm the origin country.",
+                affected_documents=["e_faktura.pdf"],
+                field_keys=["country.origin_country"],
+                evidence_snippets=[
+                    "e_faktura.pdf",
+                    (
+                        "country.origin_country from e_faktura.pdf "
+                        "BELÇİKA/ÖDEME/PEŞİN/BANKA/VAKİFBANK/POLİVİNİL"
+                    ),
+                ],
+                source_references=[
+                    ReviewQueueSourceReference(
+                        document="e_faktura.pdf",
+                        page_range=[1],
+                        field_key="country.origin_country",
+                    )
+                ],
+            ),
+        ],
+        review_required_count=2,
+    )
+    job = BatchJob(
+        job_id="packet-sanitized-values",
+        status=JobStatus.COMPLETE,
+        packet_review_queue=queue,
+    )
+    _store_job(client, batch_processor, job)
+
+    response = client.get("/batch/packet-review/packet-sanitized-values")
+
+    assert response.status_code == 200
+    assert "Транспортен документ (cmr.pdf, стр. 1)" in response.text
+    assert "Фактура (e_faktura.pdf, стр. 1)" in response.text
+    assert ">18<" in response.text
+    assert ">BELGIUM<" in response.text
+    assert "package.row.656f2bd3598c1706" not in response.text
+    assert "country.origin_country from" not in response.text
+    assert ">cmr.pdf<" not in response.text
+    assert ">e_faktura.pdf<" not in response.text
+    assert "BIGBAGS" not in response.text
+    assert "ÖDEME" not in response.text
+
+
+def test_incomplete_package_row_renders_exact_manual_field_editor(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Missing package mass is typed directly and never inferred from count evidence."""
+
+    client, batch_processor = packet_review_client
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="package_row_incomplete:package-row-1",
+                source_type="validation",
+                severity="blocking",
+                section=PacketReviewIssueSection.PACKING,
+                title="Incomplete package row",
+                message="Net weight is missing.",
+                field_keys=["package.rows[package-row-1].net_weight"],
+                evidence_snippets=["20 PALLETS"],
+            )
+        ],
+        blocking_count=1,
+    )
+    job = BatchJob(
+        job_id="packet-package-row-manual",
+        status=JobStatus.COMPLETE,
+        packet_review_queue=queue,
+    )
+    _store_job(client, batch_processor, job)
+
+    response = client.get("/batch/packet-review/packet-package-row-manual")
+
+    assert response.status_code == 200
+    assert 'name="corrected_value" value=""' in response.text
+    assert 'name="field_key" value="package.rows[package-row-1].net_weight"' in response.text
+    assert 'name="action" value="edit"' in response.text
+    assert 'name="action" value="resolve_issue"' not in response.text
+    assert 'hx-target="#packet-review-summary"' in response.text
 
 
 def test_packet_review_queue_no_choice_item_reads_as_detail_review(
@@ -612,6 +894,8 @@ def test_packet_review_queue_no_choice_item_reads_as_detail_review(
     assert "Проверка: Описание на стоката" not in response.text
     assert 'data-packet-queue-choice-button="true"' not in response.text
     assert "Кликнете за преглед в детайли" in response.text
+    assert 'name="action" value="resolve_issue"' in response.text
+    assert "Маркирай като прегледано" in response.text
 
 
 def test_packet_review_queue_card_targets_single_batch_row(
@@ -658,6 +942,16 @@ def test_packet_review_queue_card_targets_single_batch_row(
                 classification_confidence="high",
             )
         ],
+        document_bundle=DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    filename="freight_forward.pdf",
+                    source_file_id=72,
+                    document_type=DocumentType.FREIGHT_INVOICE,
+                    role=DocumentRole.SUPPORTING_TRANSPORT,
+                )
+            ]
+        ),
         packet_review_queue=queue,
     )
     _store_job(client, batch_processor, job)
@@ -666,12 +960,166 @@ def test_packet_review_queue_card_targets_single_batch_row(
 
     assert response.status_code == 200
     assert "114 EUR" in response.text
-    assert 'window.openBatchPacketQueueItem("packet-card-target", 0, "valuation", "invoice.tax_amount")' in response.text
+    assert 'window.openBatchPacketQueueItem("packet-card-target", 0, "valuation", "invoice.tax_amount", 72, false)' in response.text
+    assert (
+        "'/batch/packet-review/document/' + encodeURIComponent(fileId)"
+        in response.text
+    )
+    assert "'/batch/packet-review/' + encodeURIComponent(jobId) + '/surface'" in response.text
     assert 'data-packet-queue-row-idx="0"' in response.text
     assert 'data-packet-queue-field="invoice.tax_amount"' in response.text
     assert 'hx-post="/batch/packet-review/packet-card-target/queue-action"' in response.text
     assert "valuation_addition" not in response.text
     assert "Запиши" in response.text
+
+
+def test_packet_review_fallback_prefers_linked_primary_ocr_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-snapshot recovery should target the linked primary document."""
+
+    import app.main as app_main
+
+    job = BatchJob(
+        job_id="packet-linked-primary",
+        owner_id="owner-linked-primary",
+        status=JobStatus.AWAITING_REVIEW,
+    )
+    monkeypatch.setattr(
+        app_main.batch_files,
+        "file_ids_for_job",
+        lambda job_id, *, owner_id, tenant_id: (18, 22),
+    )
+    monkeypatch.setattr(
+        app_main,
+        "get_session_batch_files",
+        lambda _owner_id: [
+            {"id": 18, "filename": "packing_list.pdf", "is_primary": False},
+            {"id": 22, "filename": "commercial_invoice.pdf", "is_primary": True},
+        ],
+    )
+
+    assert app_main._packet_review_fallback_document_file_id(job) == 22
+
+
+def test_orphan_packet_action_opens_the_linked_ocr_source(
+    packet_review_client: tuple[TestClient, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pre-snapshot queue card should open its linked primary OCR source."""
+
+    import app.main as app_main
+
+    client, batch_processor = packet_review_client
+    set_lang("bg")
+    monkeypatch.setattr(
+        app_main,
+        "_packet_review_fallback_document_file_id",
+        lambda _job: 72,
+        raising=False,
+    )
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="packet-finalization-failure-invoice_build",
+                source_type="validation",
+                severity="blocking",
+                section=PacketReviewIssueSection.OTHER,
+                title="Affected field or row",
+                message="Review the affected field or row.",
+                field_keys=["packet.finalization.invoice_build"],
+            )
+        ],
+        blocking_count=1,
+    )
+    job = BatchJob(
+        job_id="packet-orphan-action",
+        status=JobStatus.AWAITING_REVIEW,
+        packet_finalization=PacketFinalizationProgress(
+            status=PacketFinalizationStatus.FAILED,
+            safe_message="Packet review requires attention.",
+        ),
+        packet_review_summary=_summary(PacketReviewStatus.BLOCKED, []),
+        packet_review_queue=queue,
+    )
+    _store_job(client, batch_processor, job)
+
+    response = client.get("/batch/status/packet-orphan-action")
+
+    assert response.status_code == 200
+    assert t("batch.review_issue_line_extraction_consequence") in response.text
+    assert t("batch.packet_queue_open_document") in response.text
+    assert 'href="/batch/ocr/review/72"' in response.text
+    assert 'hx-get="/batch/packet-review/document/72"' in response.text
+    assert 'hx-target="#detail-panel-container"' in response.text
+    assert 'hx-swap="outerHTML"' in response.text
+    assert (
+        'window.openBatchPacketQueueItem("packet-orphan-action", -1, '
+        '"classification", "", 72, false)'
+        not in response.text
+    )
+    assert 'hx-get="/batch/packet-review/packet-orphan-action/surface"' not in response.text
+    assert "documentFileId !== null" in response.text
+    assert "Отвори работната повърхност за преглед" in response.text
+
+
+def test_packet_document_action_returns_session_owned_pdf_side_panel(
+    packet_review_client: tuple[TestClient, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The explicit document action should open the cited PDF in the detail side sheet."""
+
+    import app.main as app_main
+
+    client, _batch_processor = packet_review_client
+    monkeypatch.setattr(
+        app_main,
+        "_get_session_batch_file",
+        lambda _session_id, file_id: (
+            {"id": 72, "filename": "cmr.pdf"} if file_id == 72 else None
+        ),
+    )
+
+    response = client.get("/batch/packet-review/document/72")
+
+    assert response.status_code == 200
+    assert 'id="detail-panel-container"' in response.text
+    assert 'data-packet-document-file-id="72"' in response.text
+    assert 'src="/batch/file/72/stream"' in response.text
+    assert 'title="cmr.pdf"' in response.text
+    assert 'href="/batch/ocr/review/72"' in response.text
+
+    missing_response = client.get("/batch/packet-review/document/73")
+    assert missing_response.status_code == 404
+
+
+def test_failed_packet_finalization_keeps_review_actions_without_dead_retry(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Failed finalization should keep actionable review UI and omit OCR retry."""
+
+    client, batch_processor = packet_review_client
+    job = BatchJob(
+        job_id="packet-finalization-failed",
+        status=JobStatus.AWAITING_REVIEW,
+        packet_finalization=PacketFinalizationProgress(
+            status=PacketFinalizationStatus.FAILED,
+            safe_message="Packet review requires attention.",
+        ),
+        packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, []),
+    )
+    _store_job(client, batch_processor, job)
+
+    response = client.get("/batch/status/packet-finalization-failed")
+
+    assert response.status_code == 200
+    assert 'id="packet-review-summary"' in response.text
+    assert 'hx-get="/batch/ocr/run"' not in response.text
+    assert (
+        'hx-get="/batch/packet-review/packet-finalization-failed/surface"'
+        not in response.text
+    )
+    assert "Опитай отново" not in response.text
 
 
 def test_item_override_persists_resolved_packet_conflict_field(

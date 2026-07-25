@@ -33,6 +33,7 @@ from customs_assistant.batch.document_intelligence.models import (
     TransportDeclarationFacts,
 )
 from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem, SupportingDocContext
+from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.duty_service import DutyResult
@@ -40,6 +41,10 @@ from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.currency_service import CustomsExchangeRateQuote
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.declaration_worksheet import (
+    DeclarationValuationChargeDecision,
+    DeclarationValuationWorksheet,
+)
 
 
 class FixedCurrencyService:
@@ -237,6 +242,91 @@ async def test_declaration_valuation_uses_atr_treatment_country_for_duty_lookup(
     assert duty_service.calls == [("3901209000", "TR")]
     assert worksheet.lines[0].valuation_result.duty_rate == Decimal("0.0")
     assert worksheet.lines[0].duty.status == "calculated"
+
+
+@pytest.mark.asyncio
+async def test_batch_item_revaluation_uses_atr_treatment_country_for_duty_lookup() -> None:
+    """Item-side recalculation must keep A.TR treatment separate from origin."""
+
+    duty_service = FixedDutyService()
+    item = _hostalen_item()
+    item.duty_treatment_result = DutyTreatmentResult(
+        line_id="decl-line-001",
+        route="customs_union",
+        status="requires_review",
+        treatment_name="EU-Turkiye customs union (A.TR) candidate",
+        evidence=["dispatch_country=TR", "proof=A.TR"],
+        movement_free_circulation_document="A.TR",
+        review_required=True,
+    )
+
+    result = await BatchValuator(
+        _orchestrator(duty_service=duty_service)
+    ).valuate_item(
+        item,
+        job=_job(document_bundle=_set1_bundle()),
+    )
+
+    assert duty_service.calls == [("3901209000", "TR")]
+    assert result.duty_rate == 0.0
+
+
+@pytest.mark.asyncio
+async def test_batch_item_revaluation_surfaces_unlinked_freight_for_reviewer_confirmation() -> None:
+    """A single extracted freight charge must remain reviewable on the item."""
+
+    job = _job(document_bundle=_set1_bundle())
+    shipment = DeclarationValuationShipmentInput(
+        shipment_id=job.job_id,
+        invoice_date=job.invoice_date,
+        currency="EUR",
+        incoterm="FCA",
+        charge_decisions=[
+            DeclarationValuationChargeDecision(
+                charge_id="freight-to-border",
+                section_key="freight",
+                label="Freight to the EU border",
+                amount=Decimal("1250.00"),
+                currency="EUR",
+                source_document="freight-forwarding-invoice.pdf",
+                source_field="valuation.freight_amount",
+                decision="review_required",
+                reason="Allocate the extracted freight before customs-value treatment.",
+                legal_category="UCC Article 71(1)(e)(i)",
+                review_required=True,
+                service_type="freight",
+                route_segment="unallocated_pre_post_entry",
+                included_in_invoice="not_included",
+                included_in_price="not_included",
+                customs_value_decision="review_required",
+                customs_value_review_required=True,
+                association_status="review_required",
+            )
+        ],
+    )
+    job.declaration_valuation_worksheet = DeclarationValuationWorksheet(
+        shipment_id=job.job_id,
+        shipment=shipment,
+    )
+
+    result = await BatchValuator(_orchestrator()).valuate_item(
+        _hostalen_item(),
+        job=job,
+    )
+
+    assert result.valuation_cascade_review is not None
+    freight = next(
+        adjustment
+        for adjustment in result.valuation_cascade_review.additions
+        if adjustment.key == "transport_to_border"
+    )
+    assert freight.amount == Decimal("1250.00")
+    assert freight.currency == "EUR"
+    assert freight.status == "needs_review"
+    assert freight.source_state == "document_extracted"
+    assert result.customs_value == 25712.50
+    assert result.declaration_valuation_worksheet is not None
+    assert result.declaration_valuation_worksheet.additions == result.valuation_cascade_review.additions
 
 
 def _orchestrator(duty_service: FixedDutyService | None = None) -> ValuationOrchestrator:

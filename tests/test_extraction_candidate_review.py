@@ -271,6 +271,8 @@ def test_promote_candidate_records_exact_source_and_invalidates_downstream() -> 
     assert job.document_bundle.invoice_line_extraction.coverage.evaluator_version == "invoice_coverage.v1"
     assert job.document_bundle.invoice_line_extraction.coverage.input_sha256 == (evaluation_input.content_sha256)
     assert job.derived_snapshot_artifacts[0].stale is True
+    assert job.line_set_change_events[0].change_type == "recovery"
+    assert job.line_set_change_events[0].result_line_ids == ("candidate-001",)
     assert build_packet_review_surface(job).candidate_rows[0].review_state == "promoted"
 
 

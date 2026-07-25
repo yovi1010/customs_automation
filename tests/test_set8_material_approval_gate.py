@@ -23,12 +23,13 @@ from customs_assistant.batch.document_intelligence.models import (
     FieldVerificationVerdict,
     GoodsLineCandidate,
 )
-from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType, ReviewedGoodsRow
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
 from customs_assistant.batch.models import BatchJob
+from customs_assistant.core.observations import ExactCustomsNumber
 
 
 def _zero_row_set8_job() -> BatchJob:
@@ -95,6 +96,40 @@ def test_set8_zero_row_primary_invoice_is_not_approvable() -> None:
     assert job.packet_review_command_log is None
     assert job.packet_snapshot_ledger is not None
     assert job.packet_snapshot_ledger.active_approval is None
+
+
+def test_manual_review_row_uses_command_log_provenance_and_allows_reasoning() -> None:
+    """A reviewer-entered row is attributable without a forged OCR observation."""
+
+    job = _zero_row_set8_job()
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.ADD_GOODS_ROW,
+        target_id="manual-row-1",
+        reason="Entered from visible primary invoice row",
+        description="Synthetic phosphoric acid",
+        line_value="20250.00",
+        currency="EUR",
+        manual_entry=True,
+    )
+
+    gate = build_material_approval_gate(job)
+
+    assert gate.can_approve is True
+    assert gate.status in {MaterialApprovalStatus.READY, MaterialApprovalStatus.NEEDS_REVIEW}
+    assert not any(
+        item.issue_id.startswith("reviewed_row_source_anchor_missing:")
+        for item in gate.blockers
+    )
+    row = job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0]
+    assert row == ReviewedGoodsRow(
+        line_id="manual-row-1",
+        description="Synthetic phosphoric acid",
+        line_value=ExactCustomsNumber.parse("20250.00", locale="en", currency="EUR"),
+        currency="EUR",
+    )
 
 
 def test_approval_control_names_count_and_first_source_focus() -> None:

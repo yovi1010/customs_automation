@@ -140,25 +140,22 @@ async def test_set6_acceptance_guardrails_are_explicit() -> None:
     assert len(lines) == 1
     assert lines[0]["description"] == "Soap Noodles 80/20"
     assert lines[0]["currency"] == "USD"
-    assert lines[0]["hs_code"] is None
+    assert lines[0]["hs_code"] == "3401201000"
 
     workbenches = snapshot["classification_workbench_candidates"]
-    assert workbenches == []
+    assert len(workbenches) == 1
+    assert workbenches[0]["selected_candidate"] == "3401201000"
+    assert workbenches[0]["decision_status"] == "pending"
+    assert workbenches[0]["can_advance_to_taric_enrichment"] is False
 
     taric_state = snapshot["taric_enrichment_state"]
-    assert taric_state == [
-        {
-            "line_id": "decl-line-001",
-            "reason": "classification_review_pending",
-            "status": "not_checked",
-            "taric_code": "",
-        }
-    ]
+    assert len(taric_state) == 1
+    assert taric_state[0]["status"] == "not_checked"
+    assert taric_state[0]["effective_duty_rate"] is None
     assert snapshot["canonical_readiness"]["status"] == "blocked"
-    assert (
-        "line_set.extraction.extraction.invoice_line_extraction_incomplete"
-        in snapshot["canonical_readiness"]["issue_ids"]
-    )
+    assert "completeness.decl-line-001.classification.approval" in snapshot[
+        "canonical_readiness"
+    ]["issue_ids"]
 
 
 @pytest.mark.packet_regression

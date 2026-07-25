@@ -181,6 +181,26 @@ def test_invoice_line_strategy_registry_preserves_identical_positioned_rows() ->
     )
 
 
+def test_reconciled_structured_table_skips_overlapping_grid_recovery() -> None:
+    """Residual flattened OCR must not duplicate a reconciled structured row."""
+
+    text = commercial_invoice_markdown_text() + "\nPE-HDPE PIPE - HOSTALEN CRP100 BLACK EUR 25,712.50"
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        text,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename=INVOICE_FILENAME,
+        source_type="synthetic_ocr_layout",
+        raw_text=text,
+    )
+
+    assert len(result.candidates) == 1
+    grid_attempt = next(
+        attempt for attempt in result.strategy_attempts if attempt.strategy_name == "grid_table_rows"
+    )
+    assert grid_attempt.status == "skipped"
+    assert "structured table rows reconcile" in grid_attempt.reason
+
+
 def test_same_description_table_rows_with_different_values_are_preserved() -> None:
     """Same-SKU invoice lots with different values are distinct declaration rows."""
 

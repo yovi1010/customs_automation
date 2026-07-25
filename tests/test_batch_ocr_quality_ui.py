@@ -10,6 +10,7 @@ from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel, DocumentEvidencePanel
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
+    DocumentObjectExtractionAgent,
     DocumentReconciler,
     DocumentRecord,
     DocumentRole,
@@ -20,6 +21,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
+    FieldVerificationBatch,
     FieldVerificationResult,
     FieldVerificationVerdict,
 )
@@ -36,8 +38,8 @@ from customs_assistant.batch.ocr_quality import (
 from customs_assistant.core.models import EvidenceConflict
 
 
-def test_detected_document_cards_show_page_routing_and_quality_metadata() -> None:
-    """Segment cards should surface user-facing quality without provider noise."""
+def test_detected_document_cards_keep_quality_metadata_out_of_the_review_screen() -> None:
+    """Segment cards should retain routing controls without yellow warning copy."""
 
     set_lang("en")
     triage = DocumentTriageResult(
@@ -95,12 +97,14 @@ def test_detected_document_cards_show_page_routing_and_quality_metadata() -> Non
     assert "Commercial invoice · Primary" not in html
     assert "Scan quality: low" not in html
     assert "OCR quality" not in html
-    assert "Page 2: Low contrast" in html
-    assert "vibe-segment-quality-warning" in html
+    assert "Page 2: Low contrast" not in html
+    assert "vibe-segment-quality-warning" not in html
     assert "vibe-warning-chip" not in html
     assert "Low contrastPage" not in html
     assert "low contrastPage" not in html
     assert "vibe-segment-actions-label" not in html
+    assert "vibe-segment-eligibility-badge" not in html
+    assert "alert-warning" not in html
 
 
 def test_landscape_bill_of_lading_metadata_rotation_is_not_noisy() -> None:
@@ -328,21 +332,22 @@ def test_document_evidence_panel_renders_segment_scoped_detail_panels() -> None:
     assert "disabled" in html
     assert "hidden" in html
     assert 'data-segment-page-summary="true"' not in html
+    assert 'name="field_document_type"' not in html
+    assert 'name="field_document_role"' not in html
 
 
 
 
 def test_document_exception_cards_localize_backend_keys_and_sanitize_logs() -> None:
-    """Exceptions should render as readable localized cards, not debug grids."""
+    """Field verification should remain auditable without duplicate review cards."""
 
     from app.pages.batch.fasthtml_routes import (
-        _field_verification_field_label,
-        _field_verification_review_row,
+        _field_verification_state_control,
     )
 
     set_lang("bg")
     html = to_xml(
-        _field_verification_review_row(
+        _field_verification_state_control(
             FieldVerificationResult(
                 field_key="origin.proof_type",
                 verdict=FieldVerificationVerdict.DISPUTED,
@@ -353,29 +358,58 @@ def test_document_exception_cards_localize_backend_keys_and_sanitize_logs() -> N
         )
     )
 
-    assert "flex flex-col gap-2 p-3 mb-3 border border-slate-200 rounded-md bg-white" in html
-    assert "vibe-field-verification-header" in html
-    assert "Тип доказателство за произход" in html
-    assert "Данните в това поле се разминават с други документи. Моля, проверете." in html
+    assert 'type="hidden"' in html
+    assert 'name="field_verification_origin_proof_type_state"' in html
+    assert 'data-verification-state-control="true"' in html
+    assert 'data-verification-field-key="origin.proof_type"' in html
+    assert "vibe-field-verification-header" not in html
+    assert "Тип доказателство за произход" not in html
+    assert "Данните в това поле се разминават с други документи. Моля, проверете." not in html
     assert "Field verification disputed" not in html
-    assert "vibe-verification-state" in html
-    assert re.search(
-        r'<div class="[^"]*vibe-field-verification-header[^"]*">.*?'
-        r'<strong>Тип доказателство за произход</strong>.*?'
-        r'<div class="vibe-material-field-state-wrap">\s*<select.*?</select>\s*</div>\s*</div>',
-        html,
-        re.DOTALL,
-    )
-    assert (
-        'aria-label="Състояние за преглед на Тип доказателство за произход"' in html
-    )
+    assert "vibe-verification-state" not in html
+    assert "<select" not in html
     assert "origin.proof_type review state" not in html
-    assert _field_verification_field_label("party.exporter") == "Износител"
-    assert _field_verification_field_label("Party / Consignee") == "Получател"
-    assert (
-        _field_verification_field_label("Origin / Proof Type")
-        == "Тип доказателство за произход"
+
+
+def test_document_panel_keeps_verifier_state_without_duplicate_value_cards() -> None:
+    """Verifier output should be hidden state beside the editable summary fields."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        "COMMERCIAL INVOICE\nSeller: HUZUR PLASTIK\nBuyer: BULTEM LTD",
+        filename="commercial_invoice.pdf",
     )
+    DocumentObjectExtractionAgent(enabled=False)._apply_field_verification_batch(
+        bundle,
+        FieldVerificationBatch(
+            filename="commercial_invoice.pdf",
+            results=[
+                FieldVerificationResult(
+                    field_key="party.buyer",
+                    deterministic_value="HUZUR PLASTIK",
+                    verdict=FieldVerificationVerdict.DISPUTED,
+                    verifier_value="Verifier duplicate sentinel",
+                    reason="Field verification disputed for party.buyer.",
+                    needs_human_review=True,
+                )
+            ],
+        ),
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nSeller: HUZUR PLASTIK\nBuyer: BULTEM LTD",
+            filename="commercial_invoice.pdf",
+            evidence_bundle=bundle,
+        )
+    )
+
+    assert 'name="field_verification_party_buyer_state"' in html
+    assert 'data-verification-field-key="party.buyer"' in html
+    assert "Verifier duplicate sentinel" not in html
+    assert "Field verification disputed" not in html
+    assert "vibe-field-verification" not in html
+    assert "vibe-material-field-warning" not in html
+    assert "vibe-warning-chip" not in html
 
 
 def test_confidence_label_accepts_ratios_and_percent_values() -> None:
@@ -582,8 +616,8 @@ def test_validation_summary_filters_redundant_approved_ocr_warnings() -> None:
     assert "document.primary_goods_document" not in html
 
 
-def test_document_quality_warnings_render_as_separate_compact_items() -> None:
-    """Document warnings should not concatenate page-level OCR quality messages."""
+def test_document_quality_warnings_are_not_rendered_in_the_review_screen() -> None:
+    """OCR quality metadata should remain in state without yellow warning UI."""
 
     set_lang("en")
     bundle = DocumentBundle(
@@ -612,17 +646,17 @@ def test_document_quality_warnings_render_as_separate_compact_items() -> None:
     )
 
     assert "Page 1: low text densityPage 1: low contrast" not in html
-    assert "Page 1: Low text density" in html
-    assert "Page 1: Low contrast" in html
+    assert "Page 1: Low text density" not in html
+    assert "Page 1: Low contrast" not in html
     assert "Low text densityPage" not in html
-    assert "Table alignment" in html
+    assert "Table alignment" not in html
     assert "deskewed:-1.02" not in html
-    assert "Document appears skewed" in html
-    assert "vibe-warning-chip" in html
+    assert "Document appears skewed" not in html
+    assert "vibe-warning-chip" not in html
 
 
-def test_document_quality_warning_page_prefix_is_localized_in_bulgarian() -> None:
-    """OCR warning pills should use the compact Bulgarian page prefix."""
+def test_document_quality_warning_copy_is_not_rendered_in_bulgarian() -> None:
+    """The Bulgarian OCR review should not render yellow warning pills."""
 
     set_lang("bg")
     bundle = DocumentBundle(
@@ -646,6 +680,7 @@ def test_document_quality_warning_page_prefix_is_localized_in_bulgarian() -> Non
         )
     )
 
-    assert "Стр. 1: Ниска плътност на текста" in html
-    assert "Стр. 1: Нисък контраст" in html
+    assert "Стр. 1: Ниска плътност на текста" not in html
+    assert "Стр. 1: Нисък контраст" not in html
     assert "Page 1:" not in html
+    assert "vibe-warning-chip" not in html

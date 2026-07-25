@@ -8,6 +8,7 @@ import re
 import time
 from unittest.mock import patch
 
+import pytest
 from starlette.testclient import TestClient
 
 from app.i18n import set_lang
@@ -339,17 +340,24 @@ def test_twenty_document_confirmation_returns_202_before_finalization(
         for index in range(20)
     ]
     review_state = {
-        str(row["id"]): {"field_document_review_confirmed": "true"}
-        for row in files
+        str(row["id"]): {
+            "field_document_review_confirmed": "true",
+            **(
+                {"field_goods_candidate_1": "Synthetic goods"}
+                if index == 0
+                else {}
+            ),
+        }
+        for index, row in enumerate(files)
     }
 
     async def slow_triage(*_args: object, **_kwargs: object) -> None:
         await asyncio.sleep(0.11)
 
-    launched: list[str] = []
+    launched: list[app_main._ConfirmedBatchFinalizationRequest] = []
 
     def capture_launch(request: app_main._ConfirmedBatchFinalizationRequest) -> None:
-        launched.append(request.job_id)
+        launched.append(request)
 
     monkeypatch.setattr(app_main, "batch_processor", processor)
     monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
@@ -389,7 +397,14 @@ def test_twenty_document_confirmation_returns_202_before_finalization(
     assert second.status_code == 202
     assert status_response.status_code == 200
     assert "Packet finalization is queued." in status_response.text
-    assert launched == [job_id]
+    assert [request.job_id for request in launched] == [job_id]
+    launched_review_state = json.loads(
+        str(launched[0].form["field_review_state_json"])
+    )
+    assert (
+        launched_review_state[str(files[0]["id"])]["field_goods_candidates_reviewed"]
+        == "true"
+    )
     job = processor.snapshot_jobs()[0]
     assert job.job_id == job_id
     assert job.packet_finalization.status == PacketFinalizationStatus.QUEUED
@@ -482,14 +497,16 @@ def test_unchanged_packet_hash_reuses_cached_finalization(monkeypatch) -> None:
     start.assert_called_once()
 
 
-def test_finalization_timeout_is_visible_on_status_route() -> None:
-    """Polling must replace the disabled progress state with a review issue."""
+def test_finalization_timeout_is_visible_on_status_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Polling must show the issue without linking to an unavailable surface."""
 
     import app.main as app_main
 
     set_lang("en")
-    app_main.batch_processor.clear_jobs()
     processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
     reservation = processor.reserve_job(
         owner_id="placeholder",
         intake_idempotency_key="visible-timeout",
@@ -513,4 +530,5 @@ def test_finalization_timeout_is_visible_on_status_route() -> None:
     assert 'data-packet-queue-field="packet.finalization.triage"' in response.text
     assert "vibe-empty-state-card" not in response.text
     assert f"/batch/packet-review/{job.job_id}/surface" not in response.text
-    assert 'hx-get="/batch/ocr/run"' in response.text
+    assert "Open the source-grounded review workspace" not in response.text
+    assert 'hx-get="/batch/ocr/run"' not in response.text

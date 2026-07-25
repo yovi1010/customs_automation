@@ -11,6 +11,8 @@ from fasthtml.common import (
     Article,
     Aside,
     Button,
+    Col,
+    Colgroup,
     Details,
     Div,
     Form,
@@ -158,6 +160,8 @@ class ReviewApprovalBlocker(_SurfaceModel):
     """One actionable approval blocker shown without weakening its policy."""
 
     issue_id: str
+    severity: Literal["blocking", "review"] = "blocking"
+    blocks_stage: Literal["none", "evidence_approval", "decision", "filing_export"] = "none"
     message: str
     suggested_action: str = ""
     field_key: str = ""
@@ -174,6 +178,7 @@ class PacketReviewSurface(_SurfaceModel):
     snapshot_id: str
     snapshot_sha256: str
     readiness: str
+    is_approved: bool = False
     approval_blockers: tuple[ReviewApprovalBlocker, ...] = ()
     blocker_ids: tuple[str, ...] = ()
     review_issue_ids: tuple[str, ...] = ()
@@ -192,10 +197,12 @@ class PacketReviewSurface(_SurfaceModel):
     @property
     def can_approve(self) -> bool:
         return (
-            self.readiness in {"ready", "ready_for_declaration"}
-            and not self.approval_blockers
+            not self.is_approved
+            and self.readiness not in {"blocked", "not_checked"}
             and not self.blocker_ids
-            and not self.stale_domains
+            and not any(
+                blocker.severity == "blocking" for blocker in self.approval_blockers
+            )
         )
 
 
@@ -208,7 +215,7 @@ def render_packet_review_surface(
     error: str = "",
     stale_expected_revision: int | None = None,
 ):
-    """Render a deterministic accessible review partial with bounded collections."""
+    """Render a compact source-grounded review workspace with bounded collections."""
 
     row_page, shown_rows, row_pages = _page(surface.rows, row_page, MAX_ROWS_PER_PAGE)
     document_page, shown_documents, document_pages = _page(surface.documents, document_page, MAX_DOCUMENTS_PER_PAGE)
@@ -217,12 +224,6 @@ def render_packet_review_surface(
         candidate_page,
         MAX_ROWS_PER_PAGE,
     )
-    status_class = {
-        "blocked": "text-bg-danger",
-        "needs_review": "text-bg-warning",
-        "ready": "text-bg-success",
-        "ready_for_declaration": "text-bg-success",
-    }.get(surface.readiness, "text-bg-secondary")
     notices = []
     if stale_expected_revision is not None:
         notices.append(
@@ -247,65 +248,404 @@ def render_packet_review_surface(
     if error:
         notices.append(Div(error, cls="alert alert-danger", role="alert"))
 
+    issue_count = max(
+        len(surface.approval_blockers),
+        len(surface.blocker_ids) + len(surface.review_issue_ids),
+    )
+    initial_tab = "issues" if issue_count else "facts"
+    first_issue_href = (
+        surface.approval_blockers[0].focus_href
+        if surface.approval_blockers
+        else "#packet-facts-table"
+    )
+    status_label = t(
+        "batch.packet_status_blocked"
+        if surface.readiness == "blocked"
+        else "batch.packet_status_ready"
+        if surface.readiness in {"ready", "ready_for_declaration"}
+        else "batch.packet_status_needs_review"
+    )
+
     return Div(
         _source_navigation_script(),
-        *notices,
-        Section(
-            Div(
-                Div(
-                    H2("Packet review", cls="h4 mb-1"),
-                    P(
-                        f"Packet {surface.packet_id} · exact revision {surface.revision}",
-                        cls="text-body-secondary mb-0",
-                    ),
-                ),
-                Span(surface.readiness.replace("_", " "), cls=f"badge {status_class}"),
-                cls="d-flex justify-content-between align-items-start gap-3",
-            ),
-            Div(
-                _metric("Documents", len(surface.documents)),
-                _metric("Rows", len(surface.rows)),
-                _metric(t("batch.packet_approval_blockers"), len(surface.approval_blockers)),
-                _metric("Review items", len(surface.review_issue_ids)),
-                cls="row g-2 mt-2",
-            ),
-            cls="card card-body mb-3",
-            aria_label="Packet summary",
-        ),
-        Section(
-            H3("Domain readiness", cls="h5"),
-            Div(*(Span(item, cls="badge text-bg-light me-1") for item in surface.domain_statuses))
-            if surface.domain_statuses
-            else _empty("Domain checks have not been run for this revision."),
-            cls="card card-body mb-3",
-            aria_label="Domain readiness",
-        ),
-        _customs_output_variance_section(surface.customs_output_variances) if surface.customs_output_variances else "",
+        _workspace_interaction_script(),
         Div(
-            Section(
-                H3("Promoted packet facts", cls="h5"),
-                *(_fact_card(fact) for fact in surface.header_facts),
-                _empty("No promoted header facts are available.") if not surface.header_facts else "",
-                cls="card card-body",
-                aria_label="Promoted packet facts",
+            Div(
+                *notices,
+                Div(
+                    Div(
+                        H2(t("batch.packet_workspace_title"), cls="vibe-packet-workspace-title"),
+                        P(
+                            t("batch.packet_workspace_subtitle"),
+                            cls="vibe-packet-workspace-subtitle",
+                        ),
+                    ),
+                    Span(status_label, cls=f"vibe-packet-status-badge {surface.readiness}"),
+                    cls="vibe-packet-workspace-heading",
+                ),
+                Div(
+                    Div(
+                        Span("⚠", aria_hidden="true", cls="vibe-packet-banner-icon"),
+                        Span(
+                            t("batch.packet_workspace_warning").format(count=issue_count)
+                            if issue_count
+                            else t("batch.packet_workspace_ready"),
+                        ),
+                        cls="vibe-packet-banner-message",
+                    ),
+                    A(
+                        t("batch.packet_workspace_resolve_next"),
+                        href=first_issue_href,
+                        cls="vibe-packet-banner-action",
+                    )
+                    if issue_count
+                    else None,
+                    cls=(
+                        "vibe-packet-review-banner warning"
+                        if issue_count
+                        else "vibe-packet-review-banner ready"
+                    ),
+                    role="status",
+                ),
+                Div(
+                    Button(
+                        f"{t('batch.packet_workspace_tab_issues')} ({issue_count})",
+                        type="button",
+                        cls=(
+                            "vibe-packet-workspace-tab is-active"
+                            if initial_tab == "issues"
+                            else "vibe-packet-workspace-tab"
+                        ),
+                        aria_selected=str(initial_tab == "issues").lower(),
+                        data_review_tab="issues",
+                        onclick="window.setPacketReviewTab(this, 'issues')",
+                    ),
+                    Button(
+                        f"{t('batch.packet_workspace_tab_lines')} ({len(surface.rows) or len(surface.candidate_rows)})",
+                        type="button",
+                        cls="vibe-packet-workspace-tab",
+                        aria_selected="false",
+                        data_review_tab="lines",
+                        onclick="window.setPacketReviewTab(this, 'lines')",
+                    ),
+                    Button(
+                        f"{t('batch.packet_workspace_tab_facts')} ({len(surface.header_facts)})",
+                        type="button",
+                        cls=(
+                            "vibe-packet-workspace-tab is-active"
+                            if initial_tab == "facts"
+                            else "vibe-packet-workspace-tab"
+                        ),
+                        aria_selected=str(initial_tab == "facts").lower(),
+                        data_review_tab="facts",
+                        onclick="window.setPacketReviewTab(this, 'facts')",
+                    ),
+                    cls="vibe-packet-workspace-tabs",
+                    role="tablist",
+                    aria_label=t("batch.packet_workspace_title"),
+                ),
+                _approval_triage_panel(surface, hidden=initial_tab != "issues"),
+                _promoted_facts_panel(surface, hidden=initial_tab != "facts"),
+                _line_review_panel(
+                    surface,
+                    shown_candidates=shown_candidates,
+                    candidate_page=candidate_page,
+                    candidate_pages=candidate_pages,
+                    shown_rows=shown_rows,
+                    row_page=row_page,
+                    row_pages=row_pages,
+                    document_page=document_page,
+                    hidden=initial_tab != "lines",
+                ),
+                _technical_audit_drawer(surface),
+                cls="vibe-packet-workspace-main",
+                data_review_workspace_left="true",
             ),
-            Aside(
-                H3("Source viewer", cls="h5"),
-                *(_document_card(document) for document in shown_documents),
-                _empty("No page layout is available; text anchors are shown where present.")
-                if not shown_documents
-                else "",
-                _pager(surface.packet_id, "document_page", document_page, document_pages, row_page),
-                cls="card card-body",
-                aria_label="Source documents",
+            _source_viewer_panel(
+                surface,
+                shown_documents=shown_documents,
+                document_page=document_page,
+                document_pages=document_pages,
+                row_page=row_page,
             ),
-            cls="row row-cols-1 row-cols-xl-2 g-3 mb-3",
+            cls="vibe-packet-workspace",
         ),
+        Div(
+            A(
+                f"← {t('batch.packet_workspace_upload_documents')}",
+                href="/batch",
+                cls="vibe-packet-back-action",
+                aria_label=t("batch.packet_workspace_back_upload"),
+            ),
+            Div(
+                Small(
+                    t("batch.packet_workspace_version").format(
+                        hash=surface.snapshot_sha256[:8]
+                    ),
+                    cls="vibe-packet-version",
+                ),
+                _packet_approval_control(surface),
+                cls="vibe-packet-action-group",
+            ),
+            cls="vibe-packet-action-bar",
+        ),
+        id=f"packet-review-surface-{_fragment(surface.packet_id)}",
+        data_revision=str(surface.revision),
+        data_snapshot_sha256=surface.snapshot_sha256,
+        cls="vibe-packet-review-root",
+    )
+
+
+def _approval_triage_panel(surface: PacketReviewSurface, *, hidden: bool) -> object:
+    """Render material review items as one compact, ordered action list."""
+
+    return Section(
+        Div(
+            H3(t("batch.packet_workspace_tab_issues"), cls="vibe-packet-section-title"),
+            Span(
+                str(len(surface.approval_blockers)),
+                cls="vibe-packet-section-count",
+            ),
+            cls="vibe-packet-section-heading",
+        ),
+        *(
+            _approval_triage_card(item)
+            for item in surface.approval_blockers
+        ),
+        _empty(t("batch.packet_workspace_ready"))
+        if not surface.approval_blockers
+        else None,
+        data_review_panel="issues",
+        hidden=hidden,
+        cls="vibe-packet-workspace-panel",
+        aria_label=t("batch.packet_approval_blockers"),
+        data_approval_gate_label=t("batch.packet_approval_gate"),
+        data_approval_blocker_count=str(len(surface.approval_blockers)),
+    )
+
+
+def _approval_triage_card(item: ReviewApprovalBlocker) -> object:
+    """Render one reviewer-facing approval issue without exposing raw diagnostics."""
+
+    localized = localize_review_issue(item.issue_id)
+    return Article(
+        Div(
+            Div(
+                Small(
+                    review_issue_field_label(item.field_key),
+                    cls="vibe-packet-triage-kicker",
+                ),
+                H3(
+                    Span(
+                        f"{t_strict('batch.review_issue_consequence_label')}: ",
+                        cls="visually-hidden",
+                    ),
+                    localized.consequence,
+                    cls="vibe-packet-triage-heading",
+                ),
+            ),
+            Span(
+                t(
+                    "batch.packet_workspace_blocking"
+                    if item.severity == "blocking"
+                    else "batch.packet_workspace_review"
+                ),
+                cls=f"vibe-packet-triage-badge {item.severity}",
+            ),
+            cls="vibe-packet-triage-card-heading",
+        ),
+        P(
+            Span(
+                f"{t_strict('batch.review_issue_action_label')}: ",
+                cls="visually-hidden",
+            ),
+            item.suggested_action or localized.action,
+            cls="vibe-packet-triage-guidance",
+        ),
+        A(
+            f"↗ {t('batch.packet_workspace_open_source')}",
+            href=item.focus_href,
+            cls="vibe-packet-triage-source-action",
+            aria_label=t("batch.packet_approval_focus_action"),
+            data_approval_focus_target=item.field_key or ",".join(item.affected_ids),
+        ),
+        cls="vibe-packet-workspace-triage-card",
+        data_approval_blocker=item.issue_id,
+        id=f"review-issue-{_fragment(item.issue_id)}",
+    )
+
+
+def _promoted_facts_panel(surface: PacketReviewSurface, *, hidden: bool) -> object:
+    """Render all promoted header facts in one compact semantic table."""
+
+    return Section(
+        Div(
+            H3(t("batch.packet_workspace_facts_title"), cls="vibe-packet-section-title"),
+            Span(str(len(surface.header_facts)), cls="vibe-packet-section-count"),
+            cls="vibe-packet-section-heading",
+        ),
+        Div(
+            Table(
+                Colgroup(
+                    Col(cls="vibe-packet-facts-col-field"),
+                    Col(cls="vibe-packet-facts-col-value"),
+                    Col(cls="vibe-packet-facts-col-status"),
+                    Col(cls="vibe-packet-facts-col-source"),
+                    Col(cls="vibe-packet-facts-col-action"),
+                ),
+                Thead(
+                    Tr(
+                        Th(t("batch.packet_workspace_field"), scope="col"),
+                        Th(t("batch.packet_workspace_value"), scope="col"),
+                        Th(t("batch.packet_workspace_status"), scope="col"),
+                        Th(t("batch.packet_workspace_source"), scope="col"),
+                        Th(t("batch.packet_workspace_action"), scope="col"),
+                    )
+                ),
+                Tbody(*(_header_fact_row(surface, fact) for fact in surface.header_facts)),
+                cls="vibe-packet-facts-table",
+                id="packet-facts-table",
+            ),
+            cls="vibe-packet-table-wrap",
+        )
+        if surface.header_facts
+        else _empty("No promoted header facts are available."),
+        _customs_output_variance_section(surface.customs_output_variances)
+        if surface.customs_output_variances
+        else None,
+        data_review_panel="facts",
+        hidden=hidden,
+        cls="vibe-packet-workspace-panel",
+        aria_label=t("batch.packet_workspace_facts_title"),
+    )
+
+
+def _header_fact_row(surface: PacketReviewSurface, fact: ReviewFact) -> object:
+    """Render one compact fact row with an in-place audited correction control."""
+
+    source = fact.sources[0] if fact.sources else None
+    state_label = t(f"batch.packet_fact_state_{fact.state}")
+    return Tr(
+        Th(fact.label, scope="row", cls="vibe-packet-fact-field"),
+        Td(
+            Span(
+                fact.value or "Not provided",
+                cls="vibe-packet-fact-value",
+                title=fact.value or "Not provided",
+                tabindex="0",
+            ),
+            Span("Calculated", cls="vibe-packet-origin-note")
+            if fact.value_origin == "calculated"
+            else None,
+        ),
+        Td(
+            Span(state_label, cls=f"vibe-packet-fact-status {fact.state}"),
+            Small(
+                f"{fact.confidence:.0%}",
+                cls="vibe-packet-fact-confidence",
+                aria_label=f"Confidence {fact.confidence:.0%}",
+            )
+            if fact.confidence is not None
+            else None,
+        ),
+        Td(
+            _fact_source_anchor(source)
+            if source is not None
+            else Span(
+                t("batch.packet_workspace_no_source"),
+                cls="vibe-packet-no-source",
+                title="No source anchor",
+            ),
+        ),
+        Td(
+            Details(
+                Summary(
+                    f"✎ {t('batch.packet_workspace_edit')}",
+                    cls="vibe-packet-fact-edit-trigger",
+                ),
+                Form(
+                    Hidden(name="expected_revision", value=str(surface.revision)),
+                    Hidden(name="command_type", value=ReviewCommandType.CORRECT_FACT.value),
+                    Hidden(name="target_id", value=fact.field_key),
+                    Label(
+                        fact.label,
+                        Input(name="after_value", value=fact.value, required=True, cls="form-control"),
+                    ),
+                    Label(
+                        t("batch.packet_workspace_reason"),
+                        Input(name="reason", required=True, cls="form-control"),
+                    ),
+                    Button(
+                        t("batch.packet_workspace_save"),
+                        type="submit",
+                        cls="vibe-packet-inline-save",
+                    ),
+                    hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+                    hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+                    hx_swap="outerHTML",
+                    cls="vibe-packet-fact-edit-form",
+                ),
+                cls="vibe-packet-fact-edit",
+            )
+        ),
+        cls="vibe-packet-fact-row",
+        data_fact_row=fact.field_key,
+        data_field_key=fact.field_key,
+        data_evidence_state=fact.state,
+        data_value_origin=fact.value_origin,
+        onclick=(
+            "if(event.target.closest('a,button,summary,input'))return;"
+            "window.selectPacketReviewFactRow(this)"
+        ),
+    )
+
+
+def _fact_source_anchor(source: SourceLink) -> object:
+    """Render a compact source link retaining exact navigation metadata."""
+
+    return A(
+        f"{source.document_id}, p.{source.page_number or 1}",
+        href=source.href,
+        cls="vibe-packet-source-link",
+        data_document_id=source.document_id,
+        data_page_number=str(source.page_number or ""),
+        data_field_key=source.field_key,
+        data_character_span=(
+            f"{source.character_span[0]}:{source.character_span[1]}"
+            if source.character_span
+            else ""
+        ),
+        data_polygon=str(source.polygon or ""),
+        data_table_id=source.table_id or "",
+        data_row_number=str(source.row_number or ""),
+        data_line_number=str(source.line_number or ""),
+        data_source_navigation="true",
+        data_source_excerpt=source.excerpt,
+        data_source_focus_target=f"source-{_fragment(source.document_id)}-page-{source.page_number or 1}",
+        onclick="return window.focusPacketReviewSource ? window.focusPacketReviewSource(this) : true",
+    )
+
+
+def _line_review_panel(
+    surface: PacketReviewSurface,
+    *,
+    shown_candidates: Sequence[ReviewCandidateRow],
+    candidate_page: int,
+    candidate_pages: int,
+    shown_rows: Sequence[ReviewRow],
+    row_page: int,
+    row_pages: int,
+    document_page: int,
+    hidden: bool,
+) -> object:
+    """Render candidate and promoted rows in the dedicated line-items tab."""
+
+    return Section(
         Section(
-            H3("Candidate invoice rows", cls="h5"),
+            H3("Candidate invoice rows", cls="vibe-packet-section-title"),
             P(
                 "Machine candidates are not reviewed declaration rows. Promote, correct, or reject them against the exact source.",
-                cls="text-body-secondary",
+                cls="vibe-packet-section-copy",
             ),
             Div(
                 Table(
@@ -319,140 +659,184 @@ def render_packet_review_surface(
                         )
                     ),
                     Tbody(*(_candidate_row(item, surface) for item in shown_candidates)),
-                    cls="table table-sm align-middle",
+                    cls="table table-sm align-middle vibe-review-secondary-table",
                 ),
-                cls="table-responsive",
+                cls="vibe-packet-table-wrap",
             )
             if shown_candidates
             else _empty(
                 "No extraction candidates are available. This is not confirmation that the invoice contains no goods rows."
             ),
-            _pager(
-                surface.packet_id,
-                "candidate_page",
-                candidate_page,
-                candidate_pages,
-                row_page,
-            ),
+            _pager(surface.packet_id, "candidate_page", candidate_page, candidate_pages, row_page),
             _manual_candidate_controls(surface),
-            cls="card card-body mb-3",
+            cls="vibe-packet-subsection",
             aria_label="Extraction candidate review grid",
         ),
         Section(
-            H3("Invoice lines", cls="h5"),
+            H3("Invoice lines", cls="vibe-packet-section-title"),
             Div(
                 Table(
-                    Thead(Tr(Th("Line", scope="col"), Th("Values", scope="col"), Th("Review", scope="col"))),
+                    Thead(
+                        Tr(
+                            Th("Line", scope="col"),
+                            Th("Values", scope="col"),
+                            Th("Review", scope="col"),
+                        )
+                    ),
                     Tbody(*(_row(item, surface) for item in shown_rows)),
-                    cls="table table-sm align-middle",
+                    cls="table table-sm align-middle vibe-review-secondary-table",
                 ),
-                cls="table-responsive",
+                cls="vibe-packet-table-wrap",
             )
             if shown_rows
             else _empty("No invoice rows were promoted. This is not confirmation that the invoice is empty."),
             _pager(surface.packet_id, "row_page", row_page, row_pages, document_page),
-            cls="card card-body mb-3",
+            cls="vibe-packet-subsection",
             aria_label="Invoice review grid",
             id="invoice-review-grid",
         ),
-        Div(
-            _list_panel("Conflicts and links", surface.conflict_labels, "No conflicts or ambiguous links."),
-            _list_panel("Audit history", surface.audit_labels[-MAX_AUDIT_EVENTS:], "No review commands yet."),
-            cls="row row-cols-1 row-cols-lg-2 g-3 mb-3",
-        ),
         Section(
-            H3("Invoice transaction relationships", cls="h5"),
+            H3("Invoice transaction relationships", cls="vibe-packet-section-title"),
             *(_invoice_relationship_card(surface, item) for item in surface.invoice_relationships),
-            _empty("No possible duplicate, credit/debit, or independent invoice relationships were found.")
-            if not surface.invoice_relationships
-            else "",
-            cls="card card-body mb-3",
-            aria_label="Invoice transaction relationships",
-        ),
+            cls="vibe-packet-subsection",
+        )
+        if surface.invoice_relationships
+        else None,
         Section(
-            H3("Charge allocations", cls="h5"),
+            H3("Charge allocations", cls="vibe-packet-section-title"),
             *(_charge_allocation_card(surface, item) for item in surface.charge_allocations),
-            _empty("No charge allocation proposals are awaiting review.") if not surface.charge_allocations else "",
-            cls="card card-body mb-3",
-            aria_label="Charge allocation review",
-        ),
-        Section(
-            H3(t("batch.packet_approval_gate"), cls="h5"),
-            P(
-                t("batch.packet_approval_not_checked"),
-                cls="alert alert-warning mb-2",
-                role="status",
-            )
-            if surface.readiness == "not_checked"
-            else "",
-            Ul(
-                *(
-                    Li(
-                        Strong(
-                            f"{t_strict('batch.review_issue_consequence_label')}: "
-                            f"{localize_review_issue(item.issue_id).consequence}"
-                        ),
-                        Small(
-                            f"{t_strict('batch.review_issue_document_label')}: "
-                            f"{review_issue_document_label('')} | "
-                            f"{t_strict('batch.review_issue_field_label')}: "
-                            f"{review_issue_field_label(item.field_key)} | "
-                            f"{t_strict('batch.review_issue_action_label')}: "
-                            f"{localize_review_issue(item.issue_id).action}",
-                            cls="d-block text-body-secondary",
-                        ),
-                        Details(
-                            Summary(t_strict("batch.review_issue_audit_details")),
-                            Small(
-                                f"{t_strict('batch.review_issue_code_label')}: "
-                                f"{stable_packet_review_issue_code(item.issue_id)} | "
-                                f"{t_strict('batch.review_issue_error_class_label')}: "
-                                f"{review_issue_error_class(item.issue_id)}"
-                            ),
-                        ),
-                        A(
-                            t("batch.packet_approval_focus_action"),
-                            href=item.focus_href,
-                            cls="btn btn-sm btn-outline-secondary mt-1",
-                            data_approval_focus_target=item.field_key or ",".join(item.affected_ids),
-                        ),
-                        data_approval_blocker=item.issue_id,
-                    )
-                    for item in surface.approval_blockers
-                )
-            )
-            if surface.approval_blockers
-            else P(t("batch.packet_approval_checks_passed"), cls="text-success"),
-            cls="card card-body mb-3",
-            aria_label=t("batch.packet_approval_gate"),
-            data_approval_blocker_count=str(len(surface.approval_blockers)),
-        ),
-        Form(
-            Hidden(name="expected_revision", value=str(surface.revision)),
-            Hidden(name="command_type", value=ReviewCommandType.APPROVE_DOMAIN.value),
-            Hidden(name="target_id", value="packet"),
-            Hidden(name="reason", value=f"Approve exact packet revision {surface.revision}"),
-            Button(
-                f"Approve exact revision {surface.revision}",
-                type="submit",
-                cls="btn btn-primary",
-                disabled=not surface.can_approve,
-                aria_disabled=str(not surface.can_approve).lower(),
-            ),
+            cls="vibe-packet-subsection",
+        )
+        if surface.charge_allocations
+        else None,
+        data_review_panel="lines",
+        hidden=hidden,
+        cls="vibe-packet-workspace-panel",
+        aria_label=t("batch.packet_workspace_tab_lines"),
+    )
+
+
+def _source_viewer_panel(
+    surface: PacketReviewSurface,
+    *,
+    shown_documents: Sequence[ReviewDocument],
+    document_page: int,
+    document_pages: int,
+    row_page: int,
+) -> object:
+    """Render the fixed source context panel and bounded immutable OCR pages."""
+
+    active_document = shown_documents[0] if shown_documents else None
+    active_page = (active_document.pages or (1,))[0] if active_document else 1
+    total_pages = len(active_document.pages or (1,)) if active_document else 1
+    toolbar = (
+        t("batch.packet_workspace_source_toolbar").format(
+            document=active_document.title or active_document.document_id,
+            page=active_page,
+            total=total_pages,
+        )
+        if active_document
+        else t("batch.packet_workspace_source_title")
+    )
+    return Aside(
+        Div(
+            Strong(toolbar, cls="vibe-packet-source-toolbar-title"),
             Small(
-                " " + t("batch.packet_approval_resolve_blockers")
-                if not surface.can_approve
-                else " " + t("batch.packet_approval_hash_bound"),
-                cls="text-body-secondary ms-2",
+                active_document.role.replace("_", " ") if active_document else "",
+                cls="vibe-packet-source-toolbar-meta",
             ),
-            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
-            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
-            hx_swap="outerHTML",
+            cls="vibe-packet-source-toolbar",
         ),
-        id=f"packet-review-surface-{_fragment(surface.packet_id)}",
-        data_revision=str(surface.revision),
-        data_snapshot_sha256=surface.snapshot_sha256,
-        cls="container-fluid py-3",
+        Div(
+            *(
+                _document_card(document, show_title=index > 0)
+                for index, document in enumerate(shown_documents)
+            ),
+            _empty("No page layout is available; text anchors are shown where present.")
+            if not shown_documents
+            else None,
+            cls="vibe-packet-source-scroll",
+        ),
+        _pager(surface.packet_id, "document_page", document_page, document_pages, row_page),
+        cls="vibe-packet-source-panel",
+        data_review_workspace_right="true",
+        aria_label=t("batch.packet_workspace_source_title"),
+    )
+
+
+def _technical_audit_drawer(surface: PacketReviewSurface) -> object:
+    """Keep diagnostic metadata accessible without placing it in the primary workflow."""
+
+    return Details(
+        Summary(t("batch.packet_workspace_technical_audit")),
+        Div(
+            Small(f"Packet: {surface.packet_id}", cls="d-block"),
+            Small(f"Snapshot: {surface.snapshot_id}", cls="d-block"),
+            Small(f"SHA-256: {surface.snapshot_sha256}", cls="d-block"),
+            H3("Domain readiness", cls="vibe-packet-audit-heading"),
+            Ul(*(Li(item) for item in surface.domain_statuses))
+            if surface.domain_statuses
+            else _empty("Domain checks have not been run for this revision."),
+            H3("Conflicts and links", cls="vibe-packet-audit-heading"),
+            Ul(*(Li(item) for item in surface.conflict_labels))
+            if surface.conflict_labels
+            else _empty("No conflicts or ambiguous links."),
+            H3("Audit history", cls="vibe-packet-audit-heading"),
+            Ul(*(Li(item) for item in surface.audit_labels[-MAX_AUDIT_EVENTS:]))
+            if surface.audit_labels
+            else _empty("No review commands yet."),
+            cls="vibe-packet-audit-body",
+        ),
+        cls="vibe-packet-technical-audit",
+        data_technical_audit="true",
+    )
+
+
+def _packet_approval_control(surface: PacketReviewSurface):
+    """Render the exact approval as the workspace's persistent primary action."""
+
+    if surface.is_approved:
+        return Div(
+            Button(
+                f"✓ {t('batch.packet_workspace_approved').format(revision=surface.revision)}",
+                type="button",
+                cls="vibe-packet-primary-action approved",
+                disabled=True,
+                aria_disabled="true",
+            ),
+            data_packet_approval_state="approved",
+        )
+    blocker_count = len(surface.blocker_ids)
+    disabled_hint = t(
+        "batch.packet_workspace_resolve_blockers"
+        if blocker_count == 1
+        else "batch.packet_workspace_resolve_blockers_plural"
+    ).format(count=blocker_count)
+    hint_id = f"packet-approval-hint-{_fragment(surface.packet_id)}"
+    return Form(
+        Hidden(name="expected_revision", value=str(surface.revision)),
+        Hidden(name="command_type", value=ReviewCommandType.APPROVE_DOMAIN.value),
+        Hidden(name="target_id", value="packet"),
+        Hidden(name="reason", value=f"Approve exact packet revision {surface.revision}"),
+        Span(
+            disabled_hint if not surface.can_approve else "",
+            id=hint_id,
+            cls="visually-hidden",
+        ),
+        Button(
+            f"{t('batch.packet_workspace_approve')} →",
+            type="submit",
+            cls="vibe-packet-primary-action",
+            disabled=not surface.can_approve,
+            aria_disabled=str(not surface.can_approve).lower(),
+            aria_describedby=hint_id if not surface.can_approve else None,
+            aria_label=f"Approve exact revision {surface.revision}",
+            title=disabled_hint if not surface.can_approve else None,
+        ),
+        hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+        hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+        hx_swap="outerHTML",
+        cls="vibe-packet-approval-form",
     )
 
 
@@ -542,6 +926,33 @@ def _fact_card(fact: ReviewFact):
         data_field_key=fact.field_key,
         data_evidence_state=fact.state,
         data_value_origin=fact.value_origin,
+    )
+
+
+def _header_fact_card(surface: PacketReviewSurface, fact: ReviewFact):
+    """Render a promoted fact with an audited structured correction control."""
+
+    return Div(
+        _fact_card(fact),
+        Details(
+            Summary("Correct value", cls="btn btn-sm btn-outline-secondary"),
+            Form(
+                Hidden(name="expected_revision", value=str(surface.revision)),
+                Hidden(name="command_type", value=ReviewCommandType.CORRECT_FACT.value),
+                Hidden(name="target_id", value=fact.field_key),
+                Label(
+                    fact.label,
+                    Input(name="after_value", value=fact.value, required=True, cls="form-control"),
+                ),
+                Label("Reason", Input(name="reason", required=True, cls="form-control")),
+                Button("Save correction", type="submit", cls="btn btn-sm btn-primary mt-2"),
+                hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+                hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+                hx_swap="outerHTML",
+                cls="mt-2",
+            ),
+        ),
+        cls="mb-2",
     )
 
 
@@ -693,6 +1104,7 @@ def _manual_candidate_controls(surface: PacketReviewSurface):
             Hidden(name="manual_entry", value="true"),
             Label("New row ID", Input(name="target_id", required=True, cls="form-control")),
             Label("Description", Input(name="description", required=True, cls="form-control")),
+            *_goods_row_inputs(),
             Label("Reason", Input(name="reason", required=True, cls="form-control")),
             Button("Add missing reviewed row", type="submit", cls="btn btn-sm btn-outline-primary mt-2"),
             hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
@@ -719,7 +1131,7 @@ def _manual_candidate_controls(surface: PacketReviewSurface):
 
 
 def _correction_form(surface: PacketReviewSurface, row: ReviewRow):
-    description = next((fact.value for fact in row.values if fact.field_key.endswith("description")), "")
+    description = _row_field_value(row, "description")
     return Details(
         Summary("Edit row", cls="btn btn-sm btn-outline-secondary mt-2"),
         Form(
@@ -727,6 +1139,7 @@ def _correction_form(surface: PacketReviewSurface, row: ReviewRow):
             Hidden(name="command_type", value=ReviewCommandType.EDIT_GOODS_ROW.value),
             Hidden(name="target_id", value=row.line_id),
             Label("Description", Input(name="description", value=description, cls="form-control")),
+            *_goods_row_inputs(row),
             Label("Reason", Input(name="reason", required=True, cls="form-control")),
             Button("Save review command", type="submit", cls="btn btn-sm btn-primary mt-2"),
             hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
@@ -734,6 +1147,62 @@ def _correction_form(surface: PacketReviewSurface, row: ReviewRow):
             hx_swap="outerHTML",
             cls="mt-2",
         ),
+        Form(
+            Hidden(name="expected_revision", value=str(surface.revision)),
+            Hidden(name="command_type", value=ReviewCommandType.DELETE_GOODS_ROW.value),
+            Hidden(name="target_id", value=row.line_id),
+            Label("Reason", Input(name="reason", required=True, cls="form-control")),
+            Button("Delete row", type="submit", cls="btn btn-sm btn-outline-danger mt-2"),
+            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+            hx_swap="outerHTML",
+            cls="border-top pt-2 mt-2",
+        ),
+    )
+
+
+def _goods_row_inputs(row: ReviewRow | None = None) -> tuple[object, ...]:
+    """Return the complete editable declaration-row field set."""
+
+    return (
+        Label("Quantity", Input(name="quantity", value=_row_field_value(row, "quantity"), cls="form-control")),
+        Label("Unit", Input(name="unit", value=_row_field_value(row, "unit"), cls="form-control")),
+        Label(
+            "Unit price",
+            Input(name="unit_price", value=_row_field_value(row, "unit_price"), cls="form-control"),
+        ),
+        Label(
+            "Line value",
+            Input(name="line_value", value=_row_field_value(row, "line_value"), cls="form-control"),
+        ),
+        Label(
+            "Currency",
+            Input(
+                name="currency",
+                value=_row_field_value(row, "currency"),
+                maxlength="3",
+                cls="form-control text-uppercase",
+            ),
+        ),
+        Label(
+            "Origin country",
+            Input(name="origin_country", value=_row_field_value(row, "origin_country"), cls="form-control"),
+        ),
+    )
+
+
+def _row_field_value(row: ReviewRow | None, suffix: str) -> str:
+    """Return one displayed row value by its stable field suffix."""
+
+    if row is None:
+        return ""
+    return next(
+        (
+            fact.value
+            for fact in row.values
+            if fact.field_key == suffix or fact.field_key.endswith(f".{suffix}")
+        ),
+        "",
     )
 
 
@@ -818,27 +1287,64 @@ def _charge_allocation_card(
     )
 
 
-def _document_card(document: ReviewDocument):
+def _document_card(document: ReviewDocument, *, show_title: bool = True):
     pages = document.pages or (1,)
     text_by_page = dict(document.page_text)
     return Article(
-        Strong(document.title or document.document_id),
-        P(f"{document.role} · {document.extraction_state}", cls="small text-body-secondary"),
         Div(
-            *(
-                Div(
-                    Span(f"Page {page}", cls="badge text-bg-light me-1"),
-                    P(text_by_page.get(page, "Layout text unavailable."), cls="small mt-2 mb-0 text-break"),
-                    id=f"source-{_fragment(document.document_id)}-page-{page}",
-                    tabindex="-1",
-                    cls="border-top py-2",
-                    data_source_page=str(page),
-                    data_source_document_id=document.document_id,
-                )
-                for page in pages
+            Strong(document.title or document.document_id) if show_title else None,
+            Small(
+                f"{document.role.replace('_', ' ')} · {document.extraction_state}",
+                cls="vibe-packet-document-meta",
             ),
+            cls="vibe-packet-document-heading",
         ),
-        cls="border rounded p-2 mb-2",
+        *(
+            Div(
+                Span(f"Page {page}", cls="vibe-packet-page-label"),
+                P(
+                    text_by_page.get(page, "Layout text unavailable."),
+                    cls="vibe-packet-page-text",
+                ),
+                id=f"source-{_fragment(document.document_id)}-page-{page}",
+                tabindex="-1",
+                cls="vibe-packet-source-page",
+                data_source_page=str(page),
+                data_source_document_id=document.document_id,
+            )
+            for page in pages
+        ),
+        cls="vibe-packet-document-card",
+    )
+
+
+def _workspace_interaction_script() -> object:
+    """Install small deterministic interactions for tabs and selected fact rows."""
+
+    return Script(
+        """
+document.body.classList.add('packet-review-open');
+window.setPacketReviewTab = function(button, name) {
+    var root = button && button.closest('.vibe-packet-review-root');
+    if (!root) return;
+    root.querySelectorAll('[data-review-tab]').forEach(function(tab) {
+        var active = tab.getAttribute('data-review-tab') === name;
+        tab.classList.toggle('is-active', active);
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    root.querySelectorAll('[data-review-panel]').forEach(function(panel) {
+        panel.hidden = panel.getAttribute('data-review-panel') !== name;
+    });
+};
+window.selectPacketReviewFactRow = function(row) {
+    if (!row) return;
+    var table = row.closest('.vibe-packet-facts-table');
+    if (table) table.querySelectorAll('[data-fact-row].is-selected').forEach(function(item) {
+        item.classList.remove('is-selected');
+    });
+    row.classList.add('is-selected');
+};
+"""
     )
 
 
@@ -857,6 +1363,14 @@ window.focusPacketReviewSource = window.focusPacketReviewSource || function(link
         page.removeAttribute('data-active-polygon');
     });
     target.classList.add('source-reference-focus');
+    var root = link.closest('.vibe-packet-review-root');
+    if (root) {
+        root.querySelectorAll('[data-fact-row].is-selected').forEach(function(row) {
+            row.classList.remove('is-selected');
+        });
+        var factRow = link.closest('[data-fact-row]');
+        if (factRow) factRow.classList.add('is-selected');
+    }
     var polygon = link.getAttribute('data-polygon') || '';
     if (polygon) target.setAttribute('data-active-polygon', polygon);
     target.focus({ preventScroll: true });

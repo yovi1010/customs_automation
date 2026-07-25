@@ -1,0 +1,489 @@
+{
+  "agreement_coverage": [
+    {
+      "agreement_slug": "ceta",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-Canada Comprehensive Economic and Trade Agreement",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "eu_japan",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-Japan Economic Partnership Agreement",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "eu_korea",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-South Korea Free Trade Agreement",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "eu_switzerland",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-Switzerland Free Trade Agreement (via PEM)",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "eu_turkey",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-Turkey Customs Union",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "eusfta",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-Singapore Free Trade Agreement",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "evfta",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-Vietnam Free Trade Agreement",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "fixture_eu_example",
+      "article_count": 1,
+      "chunk_count": 5,
+      "core_rule_count": 4,
+      "display_name": "EU Example Preferential Agreement",
+      "filing_missing_categories": [
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [],
+      "psr_rule_count": 1,
+      "source_count": 1,
+      "status": "full"
+    },
+    {
+      "agreement_slug": "gsp_eba",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "Generalised Scheme of Preferences (GSP) - Everything But Arms (EBA)",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "gsp_plus",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "Generalised Scheme of Preferences (GSP) - Special Incentive Arrangement (GSP+)",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "gsp_standard",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "Generalised Scheme of Preferences (GSP) - Standard",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "pem_2023",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "PEM Convention (2023 Transitional Rules)",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "pem_original",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "PEM Convention (Original)",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    },
+    {
+      "agreement_slug": "uk_eu",
+      "article_count": 0,
+      "chunk_count": 3,
+      "core_rule_count": 3,
+      "display_name": "EU-UK Trade and Cooperation Agreement",
+      "filing_missing_categories": [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+        "tolerance",
+        "record_keeping_verification"
+      ],
+      "filing_readiness_status": "review_required",
+      "missing_categories": [
+        "articles",
+        "psr_rules"
+      ],
+      "psr_rule_count": 0,
+      "source_count": 0,
+      "status": "metadata-only"
+    }
+  ],
+  "blocking_issue_count": 0,
+  "build_timestamp": "2026-07-18T01:19:57.501253+00:00",
+  "content_db_schema_version": "2",
+  "corpus_version": "ci-fixture",
+  "db_path": "ci-content-bundle\\content.db",
+  "errors": [],
+  "manifest_path": "ci-content-bundle\\manifest.json",
+  "manifest_row_counts": {
+    "agreement_aliases": 97,
+    "agreement_articles": 1,
+    "content_manifest": 1,
+    "explanatory_notes": 5,
+    "nomenclature_nodes": 4,
+    "origin_content_chunks": 44,
+    "origin_content_chunks_fts": 44,
+    "origin_core_rules": 43,
+    "origin_psr_rules": 1,
+    "source_documents": 5,
+    "taric_measures": 2,
+    "trade_agreements": 14
+  },
+  "ok": true,
+  "origin_chunk_count": 44,
+  "origin_fts_count": 44,
+  "origin_vector_index_checksum": null,
+  "origin_vector_index_path": null,
+  "origin_vector_index_version": null,
+  "row_counts": {
+    "agreement_aliases": 97,
+    "agreement_articles": 1,
+    "content_manifest": 1,
+    "explanatory_notes": 5,
+    "nomenclature_nodes": 4,
+    "origin_content_chunks": 44,
+    "origin_content_chunks_fts": 44,
+    "origin_core_rules": 43,
+    "origin_psr_rules": 1,
+    "source_documents": 5,
+    "taric_measures": 2,
+    "trade_agreements": 14
+  },
+  "schema_version": "2",
+  "source_checksum_checks": [
+    {
+      "actual_sha256": "78e42ed35493a1ecf43ff742c41799929bf2c24a92c2622d0a791cb409fbdb7f",
+      "exists": true,
+      "expected_sha256": "78e42ed35493a1ecf43ff742c41799929bf2c24a92c2622d0a791cb409fbdb7f",
+      "ok": true,
+      "source_key": "cn_notes/cn_notes_parsed.json"
+    },
+    {
+      "actual_sha256": "6916c1a414898a74752bf0b49e4cdca8ef29a06828ee69dd3f22bf03be85387e",
+      "exists": true,
+      "expected_sha256": "6916c1a414898a74752bf0b49e4cdca8ef29a06828ee69dd3f22bf03be85387e",
+      "ok": true,
+      "source_key": "hs_notes/customs_hierarchy.json"
+    },
+    {
+      "actual_sha256": "f442b4975f7d69a5163fc9fe99b9f774352f7533a3e38944808fd39aa0dd90cd",
+      "exists": true,
+      "expected_sha256": "f442b4975f7d69a5163fc9fe99b9f774352f7533a3e38944808fd39aa0dd90cd",
+      "ok": true,
+      "source_key": "origin_treaties/agreements.json"
+    },
+    {
+      "actual_sha256": "250a837f93367337cbf58e823d7791aaedaf6d9ac481d3b40e7c37b2408314dd",
+      "exists": true,
+      "expected_sha256": "250a837f93367337cbf58e823d7791aaedaf6d9ac481d3b40e7c37b2408314dd",
+      "ok": true,
+      "source_key": "taric_measures/official_measures.json"
+    }
+  ],
+  "table_checks": [
+    {
+      "count": 1,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "content_manifest"
+    },
+    {
+      "count": 5,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "source_documents"
+    },
+    {
+      "count": 4,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "nomenclature_nodes"
+    },
+    {
+      "count": 5,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "explanatory_notes"
+    },
+    {
+      "count": 2,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "taric_measures"
+    },
+    {
+      "count": 14,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "trade_agreements"
+    },
+    {
+      "count": 97,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "agreement_aliases"
+    },
+    {
+      "count": 1,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "agreement_articles"
+    },
+    {
+      "count": 1,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "origin_psr_rules"
+    },
+    {
+      "count": 43,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "origin_core_rules"
+    },
+    {
+      "count": 44,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "origin_content_chunks"
+    },
+    {
+      "count": 44,
+      "error": null,
+      "minimum": 1,
+      "ok": true,
+      "table": "origin_content_chunks_fts"
+    }
+  ],
+  "taric_measure_coverage": {
+    "add_cvd_count": 1,
+    "additional_code_count": 1,
+    "code_count": 2,
+    "licence_count": 1,
+    "manufacturer_required_count": 1,
+    "oj_reference_count": 2,
+    "origin_country_count": 2,
+    "proof_required_count": 1,
+    "quota_count": 1,
+    "regulation_count": 2,
+    "restriction_count": 0,
+    "source_metadata_count": 0,
+    "total_measure_count": 2,
+    "validity_start_count": 2
+  },
+  "vector_index_check": {
+    "actual_sha256": null,
+    "configured_path": null,
+    "error": null,
+    "exists": null,
+    "expected_sha256": null,
+    "ok": true,
+    "version": null
+  }
+}

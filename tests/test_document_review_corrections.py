@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from unittest.mock import patch
 
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
@@ -16,7 +17,11 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     DocumentValidationEngine,
     DocumentValidationStatus,
+    PackageContainerRow,
     ValuationEvidence,
+)
+from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketConsistencyReviewer,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
     MAX_CORRECTION_SOURCE_EXCERPT_CHARS,
@@ -26,6 +31,10 @@ from customs_assistant.batch.document_intelligence.review_corrections import (
     append_human_correction_event,
     apply_review_corrections,
     summarize_human_correction_events,
+)
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+    project_reviewed_packet,
 )
 from customs_assistant.batch.models import BatchJob
 
@@ -98,6 +107,79 @@ def _correction(field_key: str, value: object) -> ReviewFieldCorrection:
         source_document="synthetic_invoice.pdf",
         page_range=[1],
     )
+
+
+def test_incomplete_package_row_exposes_only_actual_missing_row_field() -> None:
+    """Packet review must target the missing value on the exact package row."""
+
+    bundle = _bundle_missing_review_fields()
+    bundle.declaration_facts.packages.rows = [
+        PackageContainerRow(
+            row_id="package-row-1",
+            package_count=_fact("package.package_count", DeclarationFactCategory.PACKAGE, 20),
+            package_type=_fact("package.package_type", DeclarationFactCategory.PACKAGE, "PALLETS"),
+            gross_weight=_fact("package.gross_weight", DeclarationFactCategory.PACKAGE, "2100"),
+            net_weight=None,
+            complete=False,
+        )
+    ]
+
+    report = PacketConsistencyReviewer().review(bundle)
+    issue = next(item for item in report.issues if item.issue_id == "package_row_incomplete:package-row-1")
+
+    assert issue.field_keys == ["package.rows[package-row-1].net_weight"]
+
+
+def test_reviewer_correction_updates_exact_package_row_and_completeness() -> None:
+    """A row-scoped correction must mutate the canonical row, not only queue state."""
+
+    bundle = _bundle_missing_review_fields()
+    bundle.declaration_facts.packages.rows = [
+        PackageContainerRow(
+            row_id="package-row-1",
+            package_count=_fact("package.package_count", DeclarationFactCategory.PACKAGE, 20),
+            package_type=_fact("package.package_type", DeclarationFactCategory.PACKAGE, "PALLETS"),
+            gross_weight=_fact("package.gross_weight", DeclarationFactCategory.PACKAGE, "2100"),
+            net_weight=None,
+            complete=False,
+        )
+    ]
+
+    result = apply_review_corrections(
+        bundle,
+        [_correction("package.rows[package-row-1].net_weight", "2000")],
+    )
+
+    row = result.updated_bundle.declaration_facts.packages.rows[0]
+    assert row.net_weight is not None
+    assert row.net_weight.value == "2000"
+    assert row.net_weight.requires_confirmation is False
+    assert row.complete is True
+    assert all(
+        issue.issue_id != "package_row_incomplete:package-row-1"
+        for issue in PacketConsistencyReviewer().review(result.updated_bundle).issues
+    )
+
+
+def test_reviewed_snapshot_projection_does_not_run_nested_validation() -> None:
+    """Projection is pure so the caller emits one authoritative validation event."""
+
+    bundle = _bundle_missing_review_fields()
+    ledger, _ = initialize_packet_review_state(
+        packet_id="projection-validation",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    snapshot = ledger.current_snapshot.model_copy(
+        update={"reviewed_values": {"invoice.invoice_number": "INV-106"}}
+    )
+
+    with patch.object(DocumentValidationEngine, "validate") as validate:
+        projected = project_reviewed_packet(bundle, snapshot)
+
+    assert validate.call_count == 0
+    assert projected.declaration_facts.invoice.invoice_number is not None
+    assert projected.declaration_facts.invoice.invoice_number.value == "INV-106"
 
 
 def _event(

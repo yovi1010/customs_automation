@@ -56,11 +56,19 @@ from customs_assistant.batch.document_intelligence import (
     ReviewFieldSpec,
     get_review_schema,
 )
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    build_material_approval_gate,
+)
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
     MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
 )
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueue,
     ReviewQueueItem as PacketReviewQueueItem,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    rebuild_review_queue_after_validation,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     packet_review_issue_identity,
@@ -93,7 +101,10 @@ from customs_assistant.batch.sse_events import (
 )
 from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
-from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.countries import (
+    normalize_country_code,
+    resolve_country_reference,
+)
 from customs_assistant.core.display import format_taric_display, normalize_taric_digits
 from customs_assistant.core.models import (
     ConfirmationRequest,
@@ -108,6 +119,12 @@ _TARIC_NOMENCLATURE_DESCRIPTIONS: dict[str, str] | None = None
 _ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT = 150
 _FILENAME_REF_RE = re.compile(r"^[\w .()\\/-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt)$", re.IGNORECASE)
 _FILENAME_TOKEN_RE = re.compile(r"\b[\w.-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt)\b", re.IGNORECASE)
+_PACKET_EVIDENCE_REFERENCE_RE = re.compile(
+    r"^\s*(?P<field>[A-Za-z][A-Za-z0-9_.\[\]-]*)\s+from\s+"
+    r"(?P<document>[\w.-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt))"
+    r"(?P<page_anchor>#pages?=[0-9,\-\s]+)?(?:\s+|=)(?P<value>.+?)\s*$",
+    re.IGNORECASE,
+)
 _BACKEND_REFERENCE_RE = re.compile(
     r"(?:#pages=|#page=|\bfield=|\bsha-?256\b|[a-f0-9]{32,})",
     re.IGNORECASE,
@@ -117,6 +134,7 @@ _MONEY_CURRENCY_TEXT_RE = re.compile(
     r"\b(?:EUR|USD|BGN|TRY|GBP|CHF|CAD|AUD|JPY|CNY|RMB)\b|[€$£¥]",
     re.IGNORECASE,
 )
+BATCH_OCR_REVIEW_RUNTIME_VERSION = "batch-ocr-review-v6"
 _BG_NOMENCLATURE_DESCRIPTION_OVERRIDES: dict[str, str] = {
     "39041000": "Поли(винилхлорид), несмесен с други вещества",
     "3904100015": "Под формата на гранули, за използване в някои видове въздухоплавателни средства",
@@ -1472,7 +1490,16 @@ def _missing_regulatory_review_fields_for_data(
 
 def _field_labels(fields: list[RegulatoryReviewField]) -> str:
     """Render regulatory review fields as a comma-separated label string."""
-    return ", ".join(REGULATORY_FIELD_LABELS[field] for field in fields)
+    if get_lang() == "en":
+        return ", ".join(REGULATORY_FIELD_LABELS[field] for field in fields)
+    labels: list[str] = []
+    for field in fields:
+        fallback = REGULATORY_FIELD_LABELS[field]
+        translation_key = _REVIEW_LABEL_TRANSLATION_KEYS.get(
+            _review_label_lookup_key(fallback)
+        )
+        labels.append(t(translation_key) if translation_key else fallback)
+    return ", ".join(labels)
 
 
 def _ordered_review_fields(
@@ -3398,6 +3425,8 @@ def _packet_conflict_label(control_name: str, field_key: str) -> str:
 def _packet_conflict_decimal_value(value: str) -> str:
     """Return a number-input-safe decimal from a source value when possible."""
 
+    if "=" in value:
+        value = value.rsplit("=", 1)[1]
     text = re.sub(r"\b(?:EUR|USD|BGN|TRY|CAD|KGS?|KG|GROSS|NET)\b", "", value, flags=re.IGNORECASE)
     text = re.sub(r"[^\d,.\-]", "", text).strip()
     if not text:
@@ -3413,7 +3442,7 @@ def _packet_conflict_decimal_value(value: str) -> str:
         amount = Decimal(text)
     except InvalidOperation:
         return value
-    return format(amount, "f")
+    return format(amount.normalize(), "f")
 
 
 def _packet_conflict_control_value(value: str, control_name: str) -> str:
@@ -4697,6 +4726,13 @@ def _eur_currency_value_display(value: object) -> str:
     return f"€ {text}" if text else ""
 
 
+def _percentage_value_display(value: object) -> str:
+    """Return a two-decimal percentage display value."""
+
+    text = _formatted_amount_text(value)
+    return f"{text}%" if text else ""
+
+
 def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
     """Return preformatted money fields used by AG Grid and SSE updates."""
 
@@ -4710,6 +4746,8 @@ def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
             item_data.get("customs_value")
         )
         or "—",
+        "duty_rate_display": _percentage_value_display(item_data.get("duty_rate"))
+        or "—",
         "duty_amount_display": _eur_currency_value_display(
             item_data.get("duty_amount")
         )
@@ -4717,12 +4755,20 @@ def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
     }
 
 
-def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
+def review_grid_row_payload(
+    idx: int,
+    item: object,
+    *,
+    packet_review_summary: PacketReviewSummary | None = None,
+    total_rows: int | None = None,
+) -> dict[str, object]:
     """Return one AG Grid row payload for a batch review item.
 
     Args:
         idx: Zero-based item index in the batch job.
         item: Processed line item or serialized item mapping.
+        packet_review_summary: Optional packet issues used by result filters.
+        total_rows: Total result rows used for issue-to-row routing.
 
     Returns:
         Row data with server-formatted display values and workflow metadata.
@@ -4742,11 +4788,10 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
     workflow_key, workflow_label = _workflow_state(d, queue_row)
     if intermediate_taric_blocked:
         workflow_key, workflow_label = "blocked", t("batch.workflow_blocked")
-    reason_labels = (
-        [t("batch.workflow_processing")]
-        if is_processing_item
-        else _review_reason_labels(d, queue_row)
-    )
+    if is_processing_item:
+        reason_labels = [t("batch.workflow_processing")]
+    else:
+        reason_labels = _review_reason_labels(d, queue_row)
     if not is_processing_item and _origin_physical_acknowledged_for_data(d):
         acknowledgement_label = t("batch.origin_physical_proof_acknowledged")
         if acknowledgement_label not in reason_labels:
@@ -4768,7 +4813,7 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
     if is_processing_item:
         approval_missing = t("batch.workflow_processing")
     approved = bool(d.get("approved", False)) and not intermediate_taric_blocked
-    return {
+    payload: dict[str, object] = {
         "select": approved and not is_processing_item,
         "description": d.get("description", ""),
         "taric_code": _classification_grid_code_display(raw_taric_code),
@@ -4792,11 +4837,21 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
         "invoice_value": d.get("invoice_value"),
         "currency": d.get("currency"),
         "customs_value": d.get("customs_value"),
+        "duty_rate": d.get("duty_rate"),
         "duty_amount": d.get("duty_amount"),
         **_review_grid_money_payload(d),
         "approved": approved,
         "idx": idx,
     }
+    result_packet_summary = _result_review_packet_summary(packet_review_summary)
+    if result_packet_summary and _packet_review_sections(result_packet_summary):
+        payload["packet_review_sections"] = _packet_review_sections_for_grid_row(
+            item,
+            payload,
+            result_packet_summary,
+            total_rows=max(1, total_rows or 1),
+        )
+    return payload
 
 
 def _dedupe_strings(values: list[str]) -> list[str]:
@@ -5158,6 +5213,44 @@ def _classification_workbench_panel(
             P(t("batch.no_candidate_codes"), style="font-size:13px; color:#64748B;"),
         ),
         style="padding:16px;",
+    )
+
+
+def _classification_confirmation_panel(
+    job_id: str,
+    idx: int,
+    item_data: dict[str, object],
+) -> object | None:
+    """Render the explicit reviewer action required by the approval gate."""
+
+    if not _classification_confirmation_missing_for_data(item_data):
+        return None
+    return Div(
+        Div(
+            I(cls="bi bi-shield-check me-2", aria_hidden="true"),
+            Div(
+                Div(
+                    t("batch.classification_confirmation_label"),
+                    cls="fw-semibold",
+                ),
+                Div(
+                    t("batch.confirm_classification_before_approval"),
+                    cls="small text-muted",
+                ),
+            ),
+            cls="d-flex align-items-start mb-3",
+        ),
+        Button(
+            I(cls="bi bi-check-circle me-1", aria_hidden="true"),
+            f"{t('btn.confirm')}: {t('batch.tab_classification')}",
+            type="button",
+            cls="vibe-batch-action-btn vibe-batch-action-primary w-100",
+            hx_post=f"/batch/item/{job_id}/{idx}/review",
+            hx_target="#detail-panel-container",
+            hx_swap="outerHTML",
+            data_classification_confirmation_action="true",
+        ),
+        cls="vibe-detail-domain-card",
     )
 
 
@@ -6300,6 +6393,7 @@ def ItemDetailPanel(
 
     classification_tab_content = [
         classification_summary_card,
+        _classification_confirmation_panel(job_id, idx, d),
         add_details_form,
         resolved_card,
         RegulatoryReviewPanel(
@@ -7006,15 +7100,14 @@ def _build_review_grid_script(
         result_packet_summary and _packet_review_sections(result_packet_summary)
     )
     for idx, item in enumerate(items):
-        payload = review_grid_row_payload(idx, item)
-        if packet_filter_enabled:
-            payload["packet_review_sections"] = _packet_review_sections_for_grid_row(
+        row_data.append(
+            review_grid_row_payload(
+                idx,
                 item,
-                payload,
-                result_packet_summary,
+                packet_review_summary=result_packet_summary,
                 total_rows=len(items),
             )
-        row_data.append(payload)
+        )
     row_data_json = json.dumps(row_data)
     grid_i18n = json.dumps(
         {
@@ -7023,7 +7116,8 @@ def _build_review_grid_script(
             "status": t("batch.status_header").upper(),
             "confidence": t("lbl.confidence").upper(),
             "origin": t("table.origin").upper(),
-            "value": t("table.value").upper(),
+            "value": t("breakdown.customs_value").upper(),
+            "dutyRate": t("table.duty_rate").upper(),
             "duty": t("table.duty_amount").upper(),
             "confidenceHigh": t("table.high"),
             "confidenceMedium": t("table.medium"),
@@ -7283,7 +7377,7 @@ def _build_review_grid_script(
         }},
         {{
             headerName: i18n.value,
-            field: 'invoice_value_display',
+            field: 'customs_value_display',
             flex: 0.85,
             minWidth: 160,
             headerClass: 'batch-review-header-right',
@@ -7294,6 +7388,22 @@ def _build_review_grid_script(
             cellClass: 'cell-numeric batch-review-value-cell',
             cellRenderer: function(params) {{
                 if (isProcessingRow(params) && (!params.value || params.value === '—')) return skeleton('w-money');
+                return escapeHtml(params.value || '—');
+            }}
+        }},
+        {{
+            headerName: i18n.dutyRate,
+            field: 'duty_rate_display',
+            flex: 0.55,
+            minWidth: 96,
+            headerClass: 'batch-review-header-right',
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            cellClass: 'cell-numeric batch-review-duty-rate-cell',
+            cellRenderer: function(params) {{
+                if (isProcessingRow(params) && (!params.value || params.value === '—')) return skeleton('w-duty');
                 return escapeHtml(params.value || '—');
             }}
         }},
@@ -7352,7 +7462,7 @@ def _build_review_grid_script(
         if (!api || typeof api.autoSizeColumns !== 'function') return;
         window.setTimeout(function() {{
             try {{
-                api.autoSizeColumns(['invoice_value_display', 'duty_amount_display'], false);
+                api.autoSizeColumns(['customs_value_display', 'duty_rate_display', 'duty_amount_display'], false);
             }} catch (error) {{
                 // Older AG Grid builds may not expose column auto-size in the loaded bundle.
             }}
@@ -7387,6 +7497,7 @@ def _build_review_grid_script(
 {external_filter_options}
         onRowClicked: function(event) {{
             if (!event.data) return;
+            if (event.data.workflow_key === 'processing') return;
             if (window.lastSelectedRowIdx === event.data.idx) {{
                 window.lastSelectedRowIdx = null;
                 refreshBatchReviewActiveRow(event.api);
@@ -8128,6 +8239,18 @@ def OcrTextPanel(
     )
     text_editor_script = f"""
 (function() {{
+    var expectedRuntimeVersion = {json.dumps(BATCH_OCR_REVIEW_RUNTIME_VERSION)};
+    var currentRuntimeVersion = window.__batchOcrReviewRuntimeVersion;
+    if (currentRuntimeVersion && currentRuntimeVersion !== expectedRuntimeVersion) {{
+        var resumeFileId = {json.dumps(file_id)};
+        if (resumeFileId) {{
+            window.location.replace('/batch/ocr/review/' + encodeURIComponent(String(resumeFileId)));
+        }} else {{
+            window.location.reload();
+        }}
+        return;
+    }}
+    window.__batchOcrReviewRuntimeVersion = expectedRuntimeVersion;
     var preview = document.getElementById('ocr-markdown-preview');
     var hidden = document.getElementById('ocr-text-hidden');
     var filenameInput = document.getElementById('document-filename');
@@ -8333,11 +8456,20 @@ def OcrTextPanel(
 
     function waitForAllBatchOcrDraftSaves() {{
         var registry = window.__batchOcrDraftSavePromises || {{}};
-        var activeRequests = Object.keys(registry).map(function(fileId) {{
-            return registry[fileId];
-        }}).filter(Boolean);
-        if (activeRequests.length) {{
-            return Promise.all(activeRequests).then(waitForAllBatchOcrDraftSaves);
+        var activeEntries = Object.keys(registry).map(function(fileId) {{
+            return {{fileId: fileId, promise: registry[fileId]}};
+        }}).filter(function(entry) {{ return !!entry.promise; }});
+        if (activeEntries.length) {{
+            return Promise.all(activeEntries.map(function(entry) {{
+                return entry.promise;
+            }})).then(function() {{
+                activeEntries.forEach(function(entry) {{
+                    if (registry[entry.fileId] === entry.promise) {{
+                        delete registry[entry.fileId];
+                    }}
+                }});
+                return waitForAllBatchOcrDraftSaves();
+            }});
         }}
         var errors = window.__batchOcrDraftSaveErrors || {{}};
         var hasFailure = Object.keys(errors).some(function(fileId) {{ return !!errors[fileId]; }});
@@ -8349,14 +8481,15 @@ def OcrTextPanel(
     window.syncBatchHiddenText = syncHiddenText;
     window.flushBatchOcrDraftForFinalSubmit = function() {{
         clearTimeout(draftTimer);
-        var latestText = hidden ? hidden.value : '';
         if (draftRequestInFlight) {{
-            pendingDraftText = latestText;
+            // The final confirmation POST already carries the current form and
+            // review-state cache. Wait for an existing save, but do not enqueue
+            // a redundant save that can keep the final-submit gate pending.
+            pendingDraftText = null;
             setDraftSaveState('saving');
-        }} else {{
-            sendDraft(latestText);
+            return waitForDraftSaveIdle().then(waitForAllBatchOcrDraftSaves);
         }}
-        return waitForDraftSaveIdle().then(waitForAllBatchOcrDraftSaves);
+        return waitForAllBatchOcrDraftSaves();
     }};
 
     function renderMd(source) {{
@@ -8634,6 +8767,10 @@ def OcrTextPanel(
         var fileId = currentFileId();
         var panel = document.getElementById('document-evidence-panel');
         if (!fileId || !panel) return;
+        if (window.captureBatchOcrReviewFieldsFromDom) {{
+            window.captureBatchOcrReviewFieldsFromDom(fileId);
+            return;
+        }}
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
         var existing = window.__batchReviewFieldCache[fileId] || {{}};
         var fields = {{}};
@@ -8671,7 +8808,11 @@ def OcrTextPanel(
         ).filter(function(row) {{
             var scope = row.closest('[data-segment-detail-panel]') || panel;
             var controlName = row.getAttribute('data-verification-state-control-name') || '';
-            var control = controlName ? scope.querySelector('[name="' + controlName + '"]') : null;
+            var control = row.matches && row.matches('[data-verification-state-control="true"]')
+                ? row
+                : controlName
+                    ? scope.querySelector('[name="' + controlName + '"]')
+                    : null;
             var needsReview = !control || !String(control.value || '').trim();
             row.classList.toggle('review-required', needsReview);
             if (control) control.setAttribute('aria-invalid', needsReview ? 'true' : 'false');
@@ -9269,6 +9410,15 @@ def OcrTextPanel(
         }} else if (stateControl.value === 'corrected') {{
             stateControl.value = '';
         }}
+        var fieldKey = String(input.getAttribute('data-review-field-key') || '');
+        if (!fieldKey) return;
+        var panel = input.closest('#document-evidence-panel');
+        if (!panel) return;
+        panel.querySelectorAll('[data-verification-state-control="true"]').forEach(function(control) {{
+            if (String(control.getAttribute('data-verification-field-key') || '') !== fieldKey) return;
+            if (changed) control.value = 'corrected';
+            else if (control.value === 'corrected') control.value = '';
+        }});
     }};
 
     if (!window.__batchOcrReviewEditorBound) {{
@@ -9569,11 +9719,24 @@ def DetectedDocumentsPanel(
         return None
 
     rows = []
+    use_uploaded_primary_default = file_is_primary and not any(
+        segment.is_primary for segment in segments
+    )
+    uploaded_primary_default_assigned = False
     for index, segment in enumerate(segments, 1):
         document_type_label = _document_type_label(segment.document_type)
         document_role_label = _document_role_label(segment.role)
-        primary_default = segment.is_primary
         ignored_default = segment.ignored or segment.role == DocumentRole.IGNORE
+        uploaded_primary_default = (
+            use_uploaded_primary_default
+            and not uploaded_primary_default_assigned
+            and not ignored_default
+            and segment.document_type == DocumentType.COMMERCIAL_INVOICE
+            and segment.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        )
+        primary_default = segment.is_primary or uploaded_primary_default
+        if uploaded_primary_default:
+            uploaded_primary_default_assigned = True
         active_default = bool(segment.page_range and 1 in segment.page_range)
         confidence_label = f"{round(segment.confidence * 100)}%"
         page_label = _page_range_text(segment.page_range)
@@ -9624,7 +9787,7 @@ def DetectedDocumentsPanel(
             ),
             cls="vibe-segment-classification",
         )
-        abstention_row = (
+        abstention_note = (
             Div(
                 Strong("Automatic type selection withheld"),
                 Span(
@@ -9642,14 +9805,20 @@ def DetectedDocumentsPanel(
                     ],
                     cls="mb-0",
                 ),
-                cls="alert alert-warning py-2 vibe-segment-abstention",
+                cls="border rounded p-2 bg-light text-secondary vibe-segment-abstention-note",
                 data_triage_abstained="true",
             )
             if segment.abstained
             else None
         )
-        quality_warning_row = _segment_quality_warning_row(segment.quality_warnings)
-        eligibility_labels = _segment_eligibility_labels(segment)
+        generic_confirmation_label = t_strict(
+            "batch.segment_eligibility_reviewer_confirmation"
+        )
+        eligibility_labels = [
+            label
+            for label in _segment_eligibility_labels(segment)
+            if label != generic_confirmation_label
+        ]
         eligibility_row = (
             Div(
                 *[
@@ -9726,8 +9895,7 @@ def DetectedDocumentsPanel(
                 header,
                 Div(
                     classification_controls,
-                    abstention_row,
-                    quality_warning_row,
+                    abstention_note,
                     eligibility_row,
                     footer,
                     cls="vibe-segment-card-body",
@@ -10455,27 +10623,83 @@ def _material_field_review_metadata(
 def _schema_field_review_metadata(bundle: DocumentBundle, key: str) -> object | None:
     """Return review metadata for one schema field when source evidence exists."""
 
+    verification = next(
+        (
+            result
+            for batch in bundle.field_verifications
+            for result in batch.results
+            if result.field_key == key
+        ),
+        None,
+    )
     fact = _schema_field_fact(bundle, key)
     if fact is None:
         fact = next(
             (candidate for candidate in bundle.declaration_facts.alternatives if candidate.key == key),
             None,
         )
-    if fact is None:
+    if fact is None and verification is None:
         return None
-    anchor = fact.anchors[0] if fact.anchors else None
-    confidence_values = [fact.confidence]
+    anchor = fact.anchors[0] if fact is not None and fact.anchors else None
+    verification_source = (
+        verification.source_provenance[0]
+        if verification is not None and verification.source_provenance
+        else None
+    )
+    confidence_values = [fact.confidence] if fact is not None else []
     if anchor is not None:
         confidence_values.append(anchor.confidence)
+    if verification is not None and verification.confidence:
+        confidence_values.append(verification.confidence)
     confidence = min(confidence_values) if confidence_values else None
+    source_excerpt = (
+        anchor.excerpt
+        if anchor is not None
+        else verification_source.excerpt
+        if verification_source is not None
+        else ""
+    )
+    verification_excerpt = (
+        str(verification.evidence_excerpt or "").strip()
+        if verification is not None
+        else ""
+    )
+    if verification_excerpt and verification_excerpt not in source_excerpt:
+        source_excerpt = " · ".join(
+            part for part in (source_excerpt, verification_excerpt) if part
+        )
     return _material_field_review_metadata(
         field_key=key,
         confidence=confidence,
-        source_document=anchor.source_document if anchor is not None else "",
-        source_excerpt=anchor.excerpt if anchor is not None else "",
-        page_number=anchor.page_number if anchor is not None else None,
-        table_id=anchor.table_id if anchor is not None else None,
-        material=fact.material or fact.requires_confirmation,
+        source_document=(
+            anchor.source_document
+            if anchor is not None
+            else verification.source_document
+            if verification is not None
+            else ""
+        ),
+        source_excerpt=source_excerpt,
+        page_number=(
+            anchor.page_number
+            if anchor is not None
+            else verification_source.page_number
+            if verification_source is not None
+            else verification.page_range[0]
+            if verification is not None and verification.page_range
+            else None
+        ),
+        table_id=(
+            anchor.table_id
+            if anchor is not None
+            else verification_source.table_id
+            if verification_source is not None
+            else None
+        ),
+        material=(
+            fact.material or fact.requires_confirmation
+            if fact is not None
+            else True
+        ),
     )
 
 
@@ -10508,6 +10732,7 @@ def _summary_field(
     mono: bool = False,
     multiline: bool = False,
     review_metadata: object | None = None,
+    field_key: str = "",
 ) -> object:
     """Render one compact editable document summary field."""
 
@@ -10521,6 +10746,7 @@ def _summary_field(
             data_ocr_evidence=source,
             data_implicit_review_field="true" if review_metadata is not None else None,
             data_review_original=value if review_metadata is not None else None,
+            data_review_field_key=field_key or None,
         )
         if multiline
         else Input(
@@ -10535,6 +10761,7 @@ def _summary_field(
             data_ocr_evidence=source,
             data_implicit_review_field="true" if review_metadata is not None else None,
             data_review_original=value if review_metadata is not None else None,
+            data_review_field_key=field_key or None,
         )
     )
     return Div(
@@ -10549,40 +10776,60 @@ def _schema_summary_grid(
     bundle: DocumentBundle,
     document: DocumentRecord | None,
     schema: DocumentReviewSchema,
+    *,
+    include_document_classification: bool = True,
 ) -> object:
     """Render schema-aware editable high-level fields for the active document."""
 
-    required_or_populated: list[object] = [
-        Div(
-            Span(t("batch.evidence_type"), cls="vibe-doc-summary-label"),
-            Select(
-                *_document_type_options(
-                    document.document_type if document else DocumentType.UNKNOWN
+    required_or_populated: list[object] = []
+    if include_document_classification:
+        required_or_populated.extend(
+            [
+                Div(
+                    Span(t("batch.evidence_type"), cls="vibe-doc-summary-label"),
+                    Select(
+                        *_document_type_options(
+                            document.document_type if document else DocumentType.UNKNOWN
+                        ),
+                        name="field_document_type",
+                        cls="form-select vibe-doc-summary-select",
+                    ),
+                    cls="vibe-doc-summary-field",
                 ),
-                name="field_document_type",
-                cls="form-select vibe-doc-summary-select",
-            ),
-            cls="vibe-doc-summary-field",
-        ),
-        Div(
-            Span(t("batch.evidence_role"), cls="vibe-doc-summary-label"),
-            Select(
-                *_document_role_options(
-                    document.role if document else DocumentRole.UNKNOWN
+                Div(
+                    Span(t("batch.evidence_role"), cls="vibe-doc-summary-label"),
+                    Select(
+                        *_document_role_options(
+                            document.role if document else DocumentRole.UNKNOWN
+                        ),
+                        name="field_document_role",
+                        cls="form-select vibe-doc-summary-select",
+                    ),
+                    cls="vibe-doc-summary-field",
                 ),
-                name="field_document_role",
-                cls="form-select vibe-doc-summary-select",
-            ),
-            cls="vibe-doc-summary-field",
-        ),
-    ]
+            ]
+        )
     optional_missing: list[object] = []
     for spec in schema.fields:
         value, source = _schema_field_value(bundle, spec.key)
+        verification = next(
+            (
+                result
+                for batch in bundle.field_verifications
+                for result in batch.results
+                if result.field_key == spec.key
+            ),
+            None,
+        )
+        if not value and verification is not None and verification.deterministic_value:
+            value = str(verification.deterministic_value)
+            source = verification.evidence_excerpt or verification.source_document
         if spec.key == "currency.transaction_currency" and not value:
             value = _invoice_currency(bundle)
         review_metadata = (
-            _schema_field_review_metadata(bundle, spec.key) if value else None
+            _schema_field_review_metadata(bundle, spec.key)
+            if value or verification is not None
+            else None
         )
         node = _summary_field(
             _schema_field_label(spec),
@@ -10593,6 +10840,7 @@ def _schema_summary_grid(
             in {"money", "currency", "incoterm", "number", "quantity"},
             multiline=spec.key in {"party.seller", "party.buyer"},
             review_metadata=review_metadata,
+            field_key=spec.key,
         )
         if spec.required or value:
             required_or_populated.append(node)
@@ -11676,6 +11924,7 @@ def _document_detail_sections(
     normalized_text: str,
     *,
     include_quality_warnings: bool = True,
+    include_document_classification: bool = True,
 ) -> list[object]:
     """Render editable review sections for one active OCR document."""
 
@@ -11778,9 +12027,15 @@ def _document_detail_sections(
     issue_rows = _document_review_issue_rows(bundle, document, schema)
 
     return [
+        *_field_verification_state_controls(bundle),
         _document_specific_hidden_panel(bundle, document, schema, normalized_text),
-        _document_quality_warnings_section(document) if include_quality_warnings else None,
-        _schema_summary_grid(bundle, document, schema),
+        Div(*issue_rows, cls="vibe-doc-review-notes") if issue_rows else None,
+        _schema_summary_grid(
+            bundle,
+            document,
+            schema,
+            include_document_classification=include_document_classification,
+        ),
         _line_items_grid(goods_rows, raw_text_has_content) if show_line_items else None,
         _totals_reconciliation(bundle) if show_totals else None,
         Div(
@@ -11791,11 +12046,6 @@ def _document_detail_sections(
         Div(
             Div(t("batch.origin_evidence"), cls="vibe-doc-evidence-section-title"),
             *(origin_rows or [Div(t("batch.no_origin_evidence"), cls="vibe-doc-evidence-empty")]),
-            cls="vibe-doc-evidence-section",
-        ),
-        Div(
-            Div(t("batch.exceptions"), cls="vibe-doc-evidence-section-title"),
-            *(issue_rows or [Div(t("batch.no_exceptions"), cls="vibe-doc-evidence-empty")]),
             cls="vibe-doc-evidence-section",
         ),
     ]
@@ -12089,180 +12339,138 @@ def _document_review_issue_rows(
 
     rows: list[object] = []
     for batch in bundle.field_verifications:
-        terminal_issue = next(
-            (
-                issue
-                for issue in batch.review_issues
-                if issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
-            ),
-            None,
+        has_terminal_issue = any(
+            issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            for issue in batch.review_issues
         )
-        if terminal_issue is not None:
+        review_results = (
+            [
+                FieldVerificationResult(
+                    field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+                    verdict=FieldVerificationVerdict.NOT_CHECKED,
+                    needs_human_review=True,
+                    source_document=batch.filename,
+                )
+            ]
+            if has_terminal_issue
+            else [
+                result
+                for result in batch.results
+                if result.verdict is not FieldVerificationVerdict.CONFIRMED
+            ]
+        )
+        for result in review_results:
+            source = result.source_provenance[0] if result.source_provenance else None
+            source_excerpt = result.evidence_excerpt or (
+                source.excerpt if source is not None else ""
+            )
             rows.append(
-                _field_verification_review_row(
-                    FieldVerificationResult(
-                        field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
-                        verdict=FieldVerificationVerdict.NOT_CHECKED,
-                        reason=terminal_issue.message,
-                        needs_human_review=True,
-                        source_document=batch.filename,
-                    )
+                Div(
+                    I(cls="bi bi-info-circle me-1", aria_hidden="true"),
+                    Div(
+                        Div(
+                            localize_review_issue("field_verification").consequence,
+                            cls="vibe-doc-review-note-copy",
+                        ),
+                        Div(
+                            _evidence_excerpt(source_excerpt),
+                            cls="vibe-doc-evidence-excerpt",
+                        )
+                        if source_excerpt
+                        else None,
+                    ),
+                    cls="vibe-doc-review-note",
+                    data_field_verification="true",
+                    data_verification_field_key=result.field_key,
+                    data_verification_verdict=result.verdict.value,
                 )
             )
-        for result in batch.results:
-            if (
-                terminal_issue is not None
-                and result.verdict is FieldVerificationVerdict.NOT_CHECKED
-            ):
-                continue
-            rows.append(_field_verification_review_row(result))
-    for missing in bundle.missing_information:
-        if any(
-            issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
-            and issue.message == missing
-            for batch in bundle.field_verifications
-            for issue in batch.review_issues
-        ):
-            continue
-        if not _document_missing_information_relevant(missing, document, schema):
-            continue
-        rows.append(
-            Div(
-                I(cls="bi bi-dot me-1"),
-                _line_missing_information_label(missing),
-                cls="vibe-doc-evidence-issue",
-            )
-        )
     for confirmation in bundle.confirmation_requests:
+        if str(confirmation.confirmation_id or "").startswith("field-verification-"):
+            continue
         if confirmation.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY:
             continue
         if not _document_confirmation_relevant(confirmation, document, schema):
             continue
         rows.append(
             Div(
-                I(cls="bi bi-patch-question-fill me-1"),
+                I(cls="bi bi-info-circle me-1", aria_hidden="true"),
                 confirmation.question,
-                cls="vibe-doc-evidence-issue",
+                cls="vibe-doc-review-note",
             )
         )
-    if not _document_suppresses_support_exclusion_notes(document, schema):
-        for note in bundle.excluded_supporting_document_notes():
-            rows.append(
-                Div(
-                    I(cls="bi bi-shield-exclamation me-1"),
-                    note,
-                    cls="vibe-doc-evidence-issue",
-                )
-            )
     return rows
 
 
-def _field_verification_field_label(field_key: str) -> str:
-    """Return compact reviewer-facing copy for a material field key."""
+def _field_verification_generated_messages(bundle: DocumentBundle) -> set[str]:
+    """Return raw verifier prose already represented by localized field metadata."""
 
-    labels = {
-        "party.buyer": t("batch.buyer"),
-        "party.consignee": t("batch.consignee"),
-        "party.exporter": t("batch.exporter"),
-        "party.seller": t("batch.seller"),
-        "invoice.goods_value": t("batch.goods_value"),
-        "invoice.total_amount": t("batch.invoice_total"),
-        "goods.line_value": t("batch.goods_value"),
-        "goods.quantity": t("batch.quantity"),
-        "country.origin_country": t("batch.origin_country_label"),
-        "origin.proof_type": t("batch.origin_proof_type_label"),
+    return {
+        str(confirmation.question or "").strip()
+        for confirmation in bundle.confirmation_requests
+        if str(confirmation.confirmation_id or "").startswith("field-verification-")
+        and str(confirmation.question or "").strip()
     }
-    normalized_label = field_key.replace(".", " / ").replace("_", " ").title()
-    bleed_labels = {
-        "Party / Exporter": t("batch.exporter"),
-        "Party / Consignee": t("batch.consignee"),
-        "Origin / Proof Type": t("batch.origin_proof_type_label"),
-    }
-    return labels.get(field_key, bleed_labels.get(normalized_label, normalized_label))
 
 
-def _field_verification_error_description(result: FieldVerificationResult) -> str:
-    """Return localized, non-debug copy for field-verification exceptions."""
+def _reviewable_missing_information(bundle: DocumentBundle) -> list[str]:
+    """Return non-verifier missing-information values safe for form submission."""
 
-    raw_text = " ".join(
-        part.strip()
-        for part in (str(result.reason or ""), str(result.evidence_excerpt or ""))
-        if part and part.strip()
-    )
-    if re.search(r"\bField verification disputed\b", raw_text, re.IGNORECASE):
-        return t("batch.verification_conflict_warning")
-    return localize_review_issue("field_verification").consequence
+    verifier_messages = _field_verification_generated_messages(bundle)
+    return [
+        str(item)
+        for item in bundle.missing_information
+        if str(item or "").strip() not in verifier_messages
+    ]
 
 
-def _field_verification_review_row(result: FieldVerificationResult) -> object:
-    """Render one source-grounded material-field verification result."""
+def _field_verification_state_control(result: FieldVerificationResult) -> object:
+    """Retain one verifier result as implicit, auditable review state."""
 
     blocking = result.verdict is not FieldVerificationVerdict.CONFIRMED
-    source = result.source_provenance[0] if result.source_provenance else None
-    source_excerpt = result.evidence_excerpt or (source.excerpt if source is not None else "")
-    if re.search(r"\bField verification disputed\b", source_excerpt, re.IGNORECASE):
-        source_excerpt = ""
-    page_number = (
-        source.page_number
-        if source is not None
-        else (result.page_range[0] if result.page_range else None)
-    )
     safe_key = _material_field_key(result.field_key)
     state_control_name = f"field_verification_{safe_key}_state"
-    proposed_value = str(result.verifier_value or "").strip()
-    field_label = _field_verification_field_label(result.field_key)
-    return Div(
-        Div(
-            Strong(field_label),
-            Div(
-                Select(
-                    Option(t("batch.field_state_review"), value="", selected=blocking),
-                    Option(t("batch.field_state_verified"), value="verified", selected=not blocking),
-                    Option(t("batch.field_state_corrected"), value="corrected"),
-                    Option(t("batch.field_state_unusable"), value="unusable"),
-                    name=state_control_name,
-                    cls=f"{_REVIEW_SELECT_CLASSES} vibe-verification-state",
-                    data_verification_state_control="true",
-                    aria_label=t("batch.field_state_aria").format(field=field_label),
-                ),
-                cls="vibe-material-field-state-wrap",
-            ),
-            cls="flex justify-between items-center vibe-field-verification-header",
-        ),
-        Div(
-            _field_verification_error_description(result),
-            cls="text-xs text-slate-600 bg-slate-50 p-2 rounded vibe-field-verification-error",
-        )
-        if blocking
-        else None,
-        Div(
-            t("batch.verification_proposed_value").format(value=proposed_value),
-            cls="vibe-doc-evidence-main",
-        )
-        if proposed_value
-        else None,
-        Details(
-            Summary(
-                I(cls="bi bi-info-circle me-1", aria_hidden="true"),
-                t("batch.source_details"),
-            ),
-            Div(_evidence_excerpt(source_excerpt), cls="vibe-material-field-source"),
-            cls="vibe-material-field-source-detail",
-            data_source_page="" if page_number is None else str(page_number),
-        )
-        if source_excerpt
-        else None,
-        cls=(
-            "flex flex-col gap-2 p-3 mb-3 border border-slate-200 rounded-md bg-white "
-            "vibe-doc-evidence-issue vibe-field-verification"
-            f" {'blocking' if blocking else 'confirmed'}"
-        ),
-        data_field_verification="true",
+    return Input(
+        type="hidden",
+        name=state_control_name,
+        value="" if blocking else "verified",
+        data_verification_state_control="true",
         data_verification_blocking=str(blocking).lower(),
         data_verification_field_key=result.field_key,
-        data_verification_state_control_name=state_control_name,
         data_verification_verdict=result.verdict.value,
     )
+
+
+def _field_verification_state_controls(bundle: DocumentBundle) -> list[object]:
+    """Return hidden verifier controls without duplicating editable field content."""
+
+    controls: list[object] = []
+    seen_names: set[str] = set()
+    for batch in bundle.field_verifications:
+        has_terminal_issue = any(
+            issue.field_key == MATERIAL_FIELD_VERIFICATION_ISSUE_KEY
+            for issue in batch.review_issues
+        )
+        results = (
+            [
+                FieldVerificationResult(
+                    field_key=MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
+                    verdict=FieldVerificationVerdict.NOT_CHECKED,
+                    needs_human_review=True,
+                    source_document=batch.filename,
+                )
+            ]
+            if has_terminal_issue
+            else list(batch.results)
+        )
+        for result in results:
+            safe_key = _material_field_key(result.field_key)
+            control_name = f"field_verification_{safe_key}_state"
+            if control_name in seen_names:
+                continue
+            seen_names.add(control_name)
+            controls.append(_field_verification_state_control(result))
+    return controls
 
 
 def _document_missing_information_relevant(
@@ -12407,6 +12615,7 @@ def SegmentDetailPanels(
                     schema,
                     segment.text,
                     include_quality_warnings=False,
+                    include_document_classification=False,
                 ),
                 cls=(
                     "vibe-segment-detail-panel"
@@ -12533,7 +12742,9 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
                 status_label,
                 cls=f"vibe-doc-totals-badge {status_cls}",
                 data_totals_status="true",
-            ),
+            )
+            if status_cls != "warning"
+            else None,
             cls="vibe-doc-totals-header",
         ),
         Div(
@@ -12569,30 +12780,6 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
         data_label_difference=t("batch.math_difference"),
         data_label_total_missing=t("batch.total_not_detected"),
         data_label_not_detected=t("batch.not_detected"),
-    )
-
-
-def _ocr_warning_banner(ocr_text: str) -> object | None:
-    """Render compact OCR warnings in an accordion when anomalies are detected."""
-
-    flags = _ocr_review_flags(ocr_text)
-    if not flags:
-        return None
-    return Details(
-        Summary(
-            I(cls="bi bi-exclamation-triangle-fill", aria_hidden="true"),
-            Span(t("ocr.view_warnings")),
-            cls="vibe-ocr-warning-summary",
-        ),
-        Div(
-            *[
-                Span(_ocr_review_warning_copy(flag), cls="vibe-warning-chip")
-                for flag in flags
-            ],
-            cls="vibe-ocr-warning-list",
-        ),
-        cls="vibe-ocr-warning-accordion",
-        id="ocr-warning-accordion",
     )
 
 
@@ -12803,6 +12990,8 @@ def ValidationSummaryPanel(
         for issue in validation_report.issues
         if not _validation_issue_is_ocr_noise(issue)
     ]
+    if not visible_issues:
+        return None
     _status, status_label, status_class = _validation_display_status(visible_issues)
 
     issue_rows = []
@@ -12903,6 +13092,22 @@ def _packet_review_section_label(section: object) -> str:
         return _PACKET_SECTION_LABELS_BG[token]
     label = _humanize_snake_case_display(token)
     return label[:1].upper() + label[1:] if label else ""
+
+
+def _packet_review_display_section(
+    *,
+    issue_id: str,
+    field_key: str,
+    section: PacketReviewIssueSection,
+) -> PacketReviewIssueSection:
+    """Keep proposed goods confirmations out of the missing-information bucket."""
+
+    if (
+        issue_id.strip().casefold().startswith("confirmation_required:")
+        and _packet_queue_field_leaf(field_key) == "description"
+    ):
+        return PacketReviewIssueSection.INVOICE_FACTS
+    return section
 
 
 def _packet_review_severity_class(issue: PacketReviewIssueCard) -> str:
@@ -13170,6 +13375,18 @@ def _packet_review_issue_cards(summary: PacketReviewSummary) -> list[PacketRevie
     if not cards:
         for section in summary.issue_sections:
             cards.extend(section.issues)
+    cards = [
+        card.model_copy(
+            update={
+                "section": _packet_review_display_section(
+                    issue_id=card.issue_id,
+                    field_key=card.field_key,
+                    section=card.section,
+                )
+            }
+        )
+        for card in cards
+    ]
     seen: set[tuple[str, str, str, str, tuple[int, ...]]] = set()
     deduped: list[PacketReviewIssueCard] = []
     for card in cards:
@@ -13205,15 +13422,19 @@ def _packet_review_sections_from_cards(
 
 def _result_review_packet_summary(
     summary: PacketReviewSummary | None,
+    *,
+    resolved_issue_ids: set[str] | None = None,
 ) -> PacketReviewSummary | None:
-    """Return the Step 3 packet summary with approved OCR noise pruned."""
+    """Return Step 3 issues after OCR noise and resolved actions are pruned."""
 
     if summary is None:
         return None
+    resolved_ids = resolved_issue_ids or set()
     visible_issues = [
         issue
         for issue in _packet_review_issue_cards(summary)
         if not _packet_review_issue_is_ocr_noise(issue)
+        and issue.issue_id not in resolved_ids
     ]
     blocking_count = sum(
         issue.severity == DocumentValidationSeverity.BLOCKING
@@ -13243,6 +13464,38 @@ def _result_review_packet_summary(
             "issues": visible_issues,
             "issue_sections": _packet_review_sections_from_cards(visible_issues),
         }
+    )
+
+
+def _effective_packet_review_queue(job: BatchJob) -> ReviewQueue | None:
+    """Return the current queue with validation rebuild state applied."""
+
+    return (
+        rebuild_review_queue_after_validation(
+            job.document_validation_report,
+            job.packet_review_queue,
+        )
+        if job.document_validation_report is not None
+        else job.packet_review_queue
+    )
+
+
+def result_review_packet_summary(job: BatchJob) -> PacketReviewSummary | None:
+    """Return the reviewer-visible summary for the job's current queue state."""
+
+    queue = _effective_packet_review_queue(job)
+    resolved_issue_ids = (
+        {
+            item.issue_id
+            for item in queue.items
+            if _status_token(item.status) in _PACKET_QUEUE_RESOLVED_STATUSES
+        }
+        if queue is not None
+        else set()
+    )
+    return _result_review_packet_summary(
+        job.packet_review_summary,
+        resolved_issue_ids=resolved_issue_ids,
     )
 
 
@@ -13482,6 +13735,14 @@ def _packet_review_filter_script() -> object:
         if (!form) return;
         const card = form.closest('[data-packet-queue-card]');
         const button = form.querySelector('[data-packet-queue-choice-button], [data-packet-queue-manual-save]');
+        if (card && button && button.matches('[data-packet-queue-choice-button]')) {
+            Array.prototype.slice.call(
+                card.querySelectorAll('[data-packet-queue-choice-button]')
+            ).forEach(function(candidate) {
+                candidate.classList.remove('is-selected');
+                candidate.setAttribute('aria-pressed', 'false');
+            });
+        }
         if (button) {
             button.classList.add('is-selected');
             button.setAttribute('aria-pressed', 'true');
@@ -13495,37 +13756,70 @@ def _packet_review_filter_script() -> object:
         }
     }
 
-    window.openBatchPacketQueueItem = function(jobId, rowIndex, activeTab, fieldKey) {
+    window.openBatchPacketQueueItem = function(
+        jobId,
+        rowIndex,
+        activeTab,
+        fieldKey,
+        documentFileId,
+        packetSurfaceAvailable
+    ) {
         const index = Number(rowIndex);
-        if (!Number.isFinite(index) || index < 0) return;
-        window.lastSelectedRowIdx = index;
-        window.activeRowId = String(index);
-        const gridApi = window.reviewGridApi;
-        if (gridApi) {
-            const rowNode = typeof gridApi.getRowNode === 'function'
-                ? gridApi.getRowNode(String(index))
-                : null;
-            if (rowNode && typeof rowNode.setSelected === 'function') {
-                rowNode.setSelected(true);
+        const detailTarget = document.getElementById('detail-panel-container');
+        if (detailTarget && Number.isFinite(index) && index >= 0) {
+            window.lastSelectedRowIdx = index;
+            window.activeRowId = String(index);
+            const gridApi = window.reviewGridApi;
+            if (gridApi) {
+                const rowNode = typeof gridApi.getRowNode === 'function'
+                    ? gridApi.getRowNode(String(index))
+                    : null;
+                if (rowNode && typeof rowNode.setSelected === 'function') {
+                    rowNode.setSelected(true);
+                }
+                if (typeof gridApi.ensureIndexVisible === 'function') {
+                    gridApi.ensureIndexVisible(index, 'middle');
+                }
+                if (typeof window.refreshBatchReviewActiveRow === 'function') {
+                    window.refreshBatchReviewActiveRow(gridApi);
+                }
             }
-            if (typeof gridApi.ensureIndexVisible === 'function') {
-                gridApi.ensureIndexVisible(index, 'middle');
-            }
-            if (typeof window.refreshBatchReviewActiveRow === 'function') {
-                window.refreshBatchReviewActiveRow(gridApi);
-            }
+            if (!window.htmx || typeof window.htmx.ajax !== 'function') return;
+            const tab = ['classification', 'origin', 'valuation'].indexOf(activeTab) >= 0
+                ? activeTab
+                : 'classification';
+            window.__pendingPacketQueueFocusField = String(fieldKey || '');
+            window.htmx.ajax(
+                'GET',
+                '/batch/item/' + encodeURIComponent(jobId) + '/' + index + '/detail?active_tab=' + encodeURIComponent(tab),
+                { target: '#detail-panel-container', swap: 'outerHTML' }
+            );
+            scrollPacketDetailIntoView();
+            return;
         }
-        if (!window.htmx || typeof window.htmx.ajax !== 'function') return;
-        const tab = ['classification', 'origin', 'valuation'].indexOf(activeTab) >= 0
-            ? activeTab
-            : 'classification';
-        window.__pendingPacketQueueFocusField = String(fieldKey || '');
-        window.htmx.ajax(
-            'GET',
-            '/batch/item/' + encodeURIComponent(jobId) + '/' + index + '/detail?active_tab=' + encodeURIComponent(tab),
-            { target: '#detail-panel-container', swap: 'outerHTML' }
+        const hasDocumentFileId = (
+            documentFileId !== null &&
+            documentFileId !== undefined &&
+            String(documentFileId).trim() !== ''
         );
-        scrollPacketDetailIntoView();
+        const fileId = hasDocumentFileId ? Number(documentFileId) : Number.NaN;
+        if (!window.htmx || typeof window.htmx.ajax !== 'function') return;
+        if (Number.isInteger(fileId) && fileId > 0) {
+            window.htmx.ajax(
+                'GET',
+                '/batch/packet-review/document/' + encodeURIComponent(fileId),
+                { target: '#detail-panel-container', swap: 'outerHTML' }
+            );
+            scrollPacketDetailIntoView();
+            return;
+        }
+        if (jobId && packetSurfaceAvailable === true) {
+            window.htmx.ajax(
+                'GET',
+                '/batch/packet-review/' + encodeURIComponent(jobId) + '/surface',
+                { target: '#packet-review-summary', swap: 'outerHTML' }
+            );
+        }
     };
 
     document.body.addEventListener('submit', function(event) {
@@ -13634,6 +13928,12 @@ def _packet_review_field_label(field_key: str) -> str:
     normalized = field_key.strip().casefold()
     if not normalized:
         return t("batch.packet_queue_field_fallback")
+    package_row_match = re.fullmatch(
+        r"package\.rows\[[^\]]+\]\.(?P<attribute>[a-z_]+)",
+        normalized,
+    )
+    if package_row_match is not None:
+        normalized = f"package.{package_row_match.group('attribute')}"
     labels = (
         _PACKET_REVIEW_FIELD_LABELS_BG
         if get_lang() == "bg"
@@ -13703,7 +14003,7 @@ def _packet_queue_source_kind(source: str) -> str:
     bg = get_lang() == "bg"
     if "certificate" in haystack or "origin" in haystack or "atr" in haystack or "a_tr" in haystack:
         return "Сертификат" if bg else "Certificate"
-    if "freight" in haystack or "transport" in haystack:
+    if "cmr" in haystack or "freight" in haystack or "transport" in haystack:
         return "Транспортен документ" if bg else "Transport document"
     if "packing" in haystack or "pack" in haystack:
         return "Опаковъчен лист" if bg else "Packing list"
@@ -13777,8 +14077,8 @@ def _packet_queue_document_choices(
     for document in item.affected_documents:
         add(document)
     for snippet in item.evidence_snippets:
-        if _FILENAME_TOKEN_RE.search(snippet):
-            add(snippet)
+        for match in _FILENAME_TOKEN_RE.finditer(snippet):
+            add(match.group(0))
 
     return tuple(choice for choice in choices if choice.value)
 
@@ -13876,26 +14176,145 @@ def _packet_queue_evidence_choices(
     source = item.affected_documents[0] if item.affected_documents else ""
     if not source and item.source_references:
         source = item.source_references[0].document
-    if not source:
-        return ()
-    source_label = _packet_queue_source_label(source)
     for snippet in item.evidence_snippets[:4]:
-        value = _review_value_text(snippet)
-        if not value or value in seen or len(value) > 120:
-            continue
-        if _packet_review_queue_item_is_ocr_noise(
-            item.model_copy(update={"evidence_snippets": [value]})
-        ):
-            continue
-        seen.add(value)
-        choices.append(
-            PacketConflictChoice(
-                value=value,
-                source=source_label,
-                control_value=value,
-            )
+        choice = _packet_queue_sanitized_evidence_choice(
+            item,
+            snippet,
+            fallback_source=source,
         )
+        if choice is None:
+            continue
+        key = choice.control_value.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        choices.append(choice)
     return tuple(choices)
+
+
+def _packet_queue_field_leaf(field_key: str) -> str:
+    """Return the comparable terminal field name for canonical and evidence paths."""
+
+    normalized = field_key.strip().casefold()
+    if not normalized:
+        return ""
+    return re.split(r"[.\]]", normalized)[-1] or normalized.rsplit(".", 1)[-1]
+
+
+def _packet_queue_reference_pages(
+    item: PacketReviewQueueItem,
+    document: str,
+) -> Sequence[int] | None:
+    """Return page provenance for a document cited by an evidence value."""
+
+    document_name = Path(_packet_queue_source_document(document)).name.casefold()
+    if not document_name:
+        return None
+    for reference in item.source_references:
+        reference_name = Path(
+            _packet_queue_source_document(reference.document)
+        ).name.casefold()
+        if reference_name == document_name:
+            return reference.page_range
+    return None
+
+
+def _packet_queue_country_choice_value(value: str) -> tuple[str, str] | None:
+    """Return a canonical country display/control pair from bounded OCR text."""
+
+    chunks = [chunk.strip(" :,.()") for chunk in re.split(r"[/;|\n]", value)]
+    candidates = [value.strip(" :,.()"), *chunks]
+    for chunk in chunks:
+        words = chunk.split()
+        candidates.extend(
+            " ".join(words[:length])
+            for length in range(min(5, len(words)), 0, -1)
+        )
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = candidate.casefold()
+        if not candidate or key in seen:
+            continue
+        seen.add(key)
+        country = resolve_country_reference(candidate)
+        if country is not None:
+            return country.name.upper(), country.code
+    return None
+
+
+def _packet_queue_clean_choice_value(
+    field_key: str,
+    value: str,
+) -> tuple[str, str] | None:
+    """Return a reviewer-safe display/control pair for one extracted value."""
+
+    clean_value = _review_value_text(value).strip(" \t\r\n;|")
+    if not clean_value or len(clean_value) > 120:
+        return None
+    if _FILENAME_REF_RE.fullmatch(clean_value):
+        return None
+    if _PACKET_EVIDENCE_REFERENCE_RE.match(clean_value):
+        return None
+
+    field_leaf = _packet_queue_field_leaf(field_key)
+    if field_leaf in {"origin_country", "country_of_origin"}:
+        return _packet_queue_country_choice_value(clean_value)
+    if field_leaf in {"package_count", "packages_count", "number_of_packages"}:
+        if re.fullmatch(r"\d+(?:[.,]\d+)?", clean_value) is None:
+            return None
+        control_value = clean_value.replace(",", ".")
+        return clean_value, control_value
+
+    control_name = _packet_conflict_control_for_field(field_key)
+    control_value = (
+        _packet_conflict_control_value(clean_value, control_name)
+        if control_name
+        else clean_value
+    )
+    return clean_value, control_value
+
+
+def _packet_queue_sanitized_evidence_choice(
+    item: PacketReviewQueueItem,
+    raw_value: str,
+    *,
+    fallback_source: str,
+) -> PacketConflictChoice | None:
+    """Separate a raw evidence reference into a clean source and candidate value."""
+
+    value = _review_value_text(raw_value)
+    source = _review_value_text(fallback_source)
+    evidence_field = ""
+    match = _PACKET_EVIDENCE_REFERENCE_RE.match(value)
+    if match is not None:
+        evidence_field = match.group("field")
+        source = match.group("document") + (match.group("page_anchor") or "")
+        value = match.group("value")
+
+    target_field = item.field_keys[0] if item.field_keys else evidence_field
+    if (
+        evidence_field
+        and target_field
+        and _packet_queue_field_leaf(evidence_field)
+        != _packet_queue_field_leaf(target_field)
+    ):
+        return None
+    cleaned = _packet_queue_clean_choice_value(target_field, value)
+    if cleaned is None or not source:
+        return None
+    display_value, control_value = cleaned
+    if _packet_review_queue_item_is_ocr_noise(
+        item.model_copy(update={"evidence_snippets": [display_value]})
+    ):
+        return None
+    return PacketConflictChoice(
+        value=display_value,
+        source=_packet_queue_source_label(
+            source,
+            _packet_queue_reference_pages(item, source),
+        ),
+        control_value=control_value,
+    )
 
 
 def _packet_queue_item_choices(
@@ -13903,28 +14322,41 @@ def _packet_queue_item_choices(
 ) -> tuple[PacketConflictChoice, ...]:
     """Return the source-backed choices for one triage card."""
 
+    if item.issue_id.startswith("package_row_incomplete:"):
+        return ()
+
     if item.source_type == "triage_disagreement":
         return _packet_queue_triage_choices(item)
 
     issue = _packet_issue_card_from_queue_item(item)
+    field_key = item.field_keys[0] if item.field_keys else ""
+    control_name = _packet_conflict_control_for_field(field_key)
     parsed_choices = (
-        _packet_conflict_choices(issue, control_name="")
+        _packet_conflict_choices(issue, control_name=control_name)
         if _packet_queue_is_conflict_item(item)
         else ()
     )
     if parsed_choices:
-        return tuple(
-            PacketConflictChoice(
-                value=choice.value,
-                source=_packet_queue_source_from_choice(choice),
-                control_value=choice.value,
+        sanitized_choices: list[PacketConflictChoice] = []
+        seen_control_values: set[str] = set()
+        for parsed_choice in parsed_choices:
+            choice = _packet_queue_sanitized_evidence_choice(
+                item,
+                parsed_choice.value,
+                fallback_source=parsed_choice.source,
             )
-            for choice in parsed_choices
-        )
+            if choice is None:
+                continue
+            choice_key = choice.control_value.casefold()
+            if choice_key in seen_control_values:
+                continue
+            seen_control_values.add(choice_key)
+            sanitized_choices.append(choice)
+        if sanitized_choices:
+            return tuple(sanitized_choices)
 
-    document_choices = _packet_queue_document_choices(item)
-    if len(document_choices) >= 2 or item.source_type == "document_checklist":
-        return document_choices
+    if item.source_type == "document_checklist":
+        return _packet_queue_document_choices(item)
 
     return _packet_queue_evidence_choices(item)
 
@@ -13937,13 +14369,22 @@ def _packet_queue_item_title(
     """Return the card title without leaking backend identifiers."""
 
     field_label = _packet_queue_item_field_label(item)
+    if _packet_queue_is_invoice_build_failure(item):
+        return t("batch.packet_queue_review_title").format(
+            field=t("batch.review_issue_goods_rows_field")
+        )
     if _packet_queue_is_conflict_item(item):
         return t("batch.packet_queue_conflict_title").format(field=field_label)
     if item.source_type == "document_checklist":
         return t("batch.packet_queue_document_title").format(
             field=_packet_review_checklist_label(item)
         )
-    if _status_token(item.section) == PacketReviewIssueSection.MISSING_INFORMATION.value:
+    display_section = _packet_review_display_section(
+        issue_id=item.issue_id,
+        field_key=item.field_keys[0] if item.field_keys else "",
+        section=item.section,
+    )
+    if _status_token(display_section) == PacketReviewIssueSection.MISSING_INFORMATION.value:
         return t("batch.packet_queue_missing_title").format(field=field_label)
     if not has_choices:
         return t("batch.packet_queue_detail_title").format(field=field_label)
@@ -13957,6 +14398,13 @@ def _packet_queue_item_body(
 ) -> str:
     """Return concise guidance for a triage card."""
 
+    if _packet_queue_is_invoice_build_failure(item):
+        return " ".join(
+            (
+                t("batch.review_issue_line_extraction_consequence"),
+                t("batch.review_issue_line_extraction_action"),
+            )
+        )
     if _packet_queue_is_conflict_item(item):
         return t("batch.packet_queue_conflict_body")
     if item.source_type == "triage_disagreement":
@@ -13966,6 +14414,15 @@ def _packet_queue_item_body(
     if not has_choices:
         return t("batch.packet_queue_detail_body")
     return t("batch.packet_queue_review_body")
+
+
+def _packet_queue_is_invoice_build_failure(item: PacketReviewQueueItem) -> bool:
+    """Return whether finalization stopped while building reviewed goods rows."""
+
+    return (
+        item.issue_id == "packet-finalization-failure-invoice_build"
+        or "packet.finalization.invoice_build" in item.field_keys
+    )
 
 
 def _packet_queue_target_index(job: BatchJob, item: PacketReviewQueueItem) -> int:
@@ -14019,6 +14476,40 @@ def _packet_queue_target_field(item: PacketReviewQueueItem) -> str:
     """Return the primary field key for detail-panel focus."""
 
     return item.field_keys[0] if item.field_keys else ""
+
+
+def _packet_queue_target_document_id(
+    job: BatchJob,
+    item: PacketReviewQueueItem,
+) -> int | None:
+    """Return the uploaded file id referenced by a packet review item."""
+
+    if job.document_bundle is None:
+        return None
+    referenced_names = [reference.document for reference in item.source_references]
+    referenced_names.extend(item.affected_documents)
+    normalized_names = {
+        _packet_queue_source_document(name).strip().casefold()
+        for name in referenced_names
+        if str(name or "").strip()
+    }
+    for document in job.document_bundle.documents:
+        document_names = {
+            document.filename.strip().casefold(),
+            document.parent_filename.strip().casefold(),
+        }
+        if normalized_names.isdisjoint(document_names):
+            continue
+        if document.source_file_id is not None:
+            return int(document.source_file_id)
+    return None
+
+
+def _packet_review_surface_available(job: BatchJob) -> bool:
+    """Return whether the job has the reviewed snapshot required by the surface."""
+
+    ledger = job.packet_snapshot_ledger
+    return ledger is not None and bool(ledger.snapshots)
 
 
 def _packet_queue_count_label(count: int) -> str:
@@ -14106,7 +14597,7 @@ def _packet_queue_choice_context(
             source_label=choice.source,
         ),
         hx_post=f"/batch/packet-review/{job.job_id}/queue-action",
-        hx_target="#packet-review-queue",
+        hx_target="#packet-review-summary",
         hx_swap="outerHTML",
         cls="vibe-packet-triage-choice-form",
         data_packet_queue_action_form="true",
@@ -14124,9 +14615,10 @@ def _packet_queue_manual_override(
 ) -> object | None:
     """Render the manual override editor for compliance-safe corrections."""
 
-    if not choices:
+    supports_manual_value = _packet_queue_supports_manual_value(item)
+    if not choices and not supports_manual_value:
         return None
-    prefill_value = _packet_queue_primary_choice_value(choices)
+    prefill_value = _packet_queue_primary_choice_value(choices) if choices else ""
     return Div(
         Button(
             t("batch.packet_queue_manual_label"),
@@ -14143,7 +14635,9 @@ def _packet_queue_manual_override(
                 "if(input){input.focus();input.select();}}"
             ),
             data_packet_queue_manual_toggle="true",
-        ),
+        )
+        if choices
+        else None,
         Form(
             Input(
                 type="text",
@@ -14167,9 +14661,13 @@ def _packet_queue_manual_override(
                 include_corrected_value=False,
             ),
             hx_post=f"/batch/packet-review/{job.job_id}/queue-action",
-            hx_target="#packet-review-queue",
+            hx_target="#packet-review-summary",
             hx_swap="outerHTML",
-            cls="vibe-packet-triage-manual-form d-none",
+            cls=(
+                "vibe-packet-triage-manual-form d-none"
+                if choices
+                else "vibe-packet-triage-manual-form"
+            ),
             data_packet_queue_action_form="true",
             data_packet_queue_manual_form="true",
             onclick="event.stopPropagation();",
@@ -14179,27 +14677,54 @@ def _packet_queue_manual_override(
     )
 
 
+def _packet_queue_supports_manual_value(item: PacketReviewQueueItem) -> bool:
+    """Return whether a queue item targets an editable canonical value."""
+
+    return bool(
+        item.field_keys
+        and item.field_keys[0].strip().casefold().startswith("package.rows[")
+    )
+
+
 def _packet_review_queue_item_card(
     job: BatchJob,
     item: PacketReviewQueueItem,
+    *,
+    fallback_document_file_id: int | None = None,
 ) -> object:
     """Render one actionable packet review queue item."""
 
     choices = _packet_queue_item_choices(item)
-    section_token = _status_token(item.section)
+    display_section = _packet_review_display_section(
+        issue_id=item.issue_id,
+        field_key=item.field_keys[0] if item.field_keys else "",
+        section=item.section,
+    )
+    section_token = _status_token(display_section)
     target_index = _packet_queue_target_index(job, item)
     target_tab = _packet_queue_target_tab(item)
     target_field = _packet_queue_target_field(item)
+    target_document_id = _packet_queue_target_document_id(job, item)
+    if target_document_id is None:
+        target_document_id = fallback_document_file_id
+    packet_surface_available = _packet_review_surface_available(job)
+    has_detail_target = (
+        target_index >= 0
+        or target_document_id is not None
+        or packet_surface_available
+    )
+    direct_document_link = target_index < 0 and target_document_id is not None
     detail_call = (
         "window.openBatchPacketQueueItem && "
         f"window.openBatchPacketQueueItem({json.dumps(job.job_id)}, "
-        f"{target_index}, {json.dumps(target_tab)}, {json.dumps(target_field)})"
+        f"{target_index}, {json.dumps(target_tab)}, {json.dumps(target_field)}, "
+        f"{json.dumps(target_document_id)}, {json.dumps(packet_surface_available)})"
     )
-    detail_onclick = detail_call if target_index >= 0 else None
+    detail_onclick = detail_call if has_detail_target and not direct_document_link else None
     detail_keydown = (
         "if(event.key==='Enter'||event.key===' '){event.preventDefault();"
         f"{detail_call};}}"
-        if target_index >= 0
+        if has_detail_target and not direct_document_link
         else None
     )
     choice_nodes = [
@@ -14212,11 +14737,56 @@ def _packet_review_queue_item_card(
         )
         for choice in choices[:4]
     ]
+    if target_document_id is not None:
+        detail_action = A(
+            Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
+            Span(t("batch.packet_queue_open_document"), cls="vibe-packet-triage-cta-text"),
+            href=f"/batch/ocr/review/{target_document_id}",
+            hx_get=f"/batch/packet-review/document/{target_document_id}",
+            hx_target="#detail-panel-container",
+            hx_swap="outerHTML",
+            cls="vibe-packet-triage-cta",
+            onclick="event.stopPropagation();",
+        )
+    elif has_detail_target:
+        detail_action = Button(
+            Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
+            Span(t("batch.packet_queue_open_detail"), cls="vibe-packet-triage-cta-text"),
+            type="button",
+            cls="vibe-packet-triage-cta",
+            onclick=f"event.stopPropagation();{detail_call}",
+        )
+    else:
+        detail_action = None
+    resolve_action = (
+        Form(
+            Button(
+                t("panel.mark_reviewed"),
+                type="submit",
+                cls="btn btn-sm btn-outline-primary",
+            ),
+            *_packet_queue_action_inputs(
+                item,
+                target_index=target_index,
+                target_field=target_field,
+                action="resolve_issue",
+                include_corrected_value=False,
+            ),
+            hx_post=f"/batch/packet-review/{job.job_id}/queue-action",
+            hx_target="#packet-review-summary",
+            hx_swap="outerHTML",
+            cls="vibe-packet-triage-resolve-form",
+            data_packet_queue_action_form="true",
+            onclick="event.stopPropagation();",
+        )
+        if not choices and not _packet_queue_supports_manual_value(item)
+        else None
+    )
     return Div(
         Div(
             Div(
                 Span(
-                    _packet_review_section_label(item.section),
+                    _packet_review_section_label(display_section),
                     cls="vibe-packet-triage-section",
                 ),
                 Span(
@@ -14249,16 +14819,11 @@ def _packet_review_queue_item_card(
             target_index=target_index,
             target_field=target_field,
         ),
-        Button(
-            Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
-            Span(t("batch.packet_queue_open_detail"), cls="vibe-packet-triage-cta-text"),
-            type="button",
-            cls="vibe-packet-triage-cta",
-            onclick=f"event.stopPropagation();{detail_call}" if target_index >= 0 else "event.stopPropagation();",
-        ),
+        resolve_action,
+        detail_action,
         cls="vibe-packet-triage-card",
-        role="button" if target_index >= 0 else None,
-        tabindex="0" if target_index >= 0 else None,
+        role="button" if has_detail_target and not direct_document_link else None,
+        tabindex="0" if has_detail_target and not direct_document_link else None,
         onclick=detail_onclick,
         onkeydown=detail_keydown,
         data_packet_queue_card="true",
@@ -14267,6 +14832,24 @@ def _packet_review_queue_item_card(
         data_packet_queue_section=section_token,
         data_packet_queue_row_idx=str(target_index) if target_index >= 0 else "",
         data_packet_queue_field=target_field,
+        data_packet_queue_document_file_id=(
+            "" if target_document_id is None else str(target_document_id)
+        ),
+    )
+
+
+def ConflictTriageCard(
+    job: BatchJob,
+    item: PacketReviewQueueItem,
+    *,
+    fallback_document_file_id: int | None = None,
+) -> object:
+    """Render one reusable source-grounded conflict triage card."""
+
+    return _packet_review_queue_item_card(
+        job,
+        item,
+        fallback_document_file_id=fallback_document_file_id,
     )
 
 
@@ -14306,10 +14889,11 @@ def PacketReviewQueuePanel(
     job: BatchJob,
     *,
     error: str = "",
+    fallback_document_file_id: int | None = None,
 ) -> object:
     """Render packet review queue item controls for a batch job."""
 
-    queue = job.packet_review_queue
+    queue = _effective_packet_review_queue(job)
     if queue is None or not queue.items:
         return Div(id="packet-review-queue")
 
@@ -14338,7 +14922,14 @@ def PacketReviewQueuePanel(
         Div(error, cls="alert alert-warning py-2 px-3 small")
         if error
         else None,
-        *(_packet_review_queue_item_card(job, item) for item in visible_items),
+        *(
+            ConflictTriageCard(
+                job,
+                item,
+                fallback_document_file_id=fallback_document_file_id,
+            )
+            for item in visible_items
+        ),
         Div(
             t("batch.packet_queue_filter_empty"),
             cls="vibe-doc-evidence-empty vibe-packet-queue-filter-empty d-none",
@@ -14350,99 +14941,178 @@ def PacketReviewQueuePanel(
     )
 
 
-def _safe_extraction_trace_token(value: object) -> str:
-    """Return a bounded technical token suitable for reviewer display."""
+def PacketReviewDocumentPanel(file_id: int, filename: str) -> object:
+    """Render one session-owned packet document in the batch detail side sheet."""
 
-    text = str(value or "").strip()
-    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:+/-]{0,95}", text):
-        return text
-    if not text:
-        return "not_checked"
-    return "trace-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    safe_filename = Path(filename).name or t("batch.packet_document_unknown_name")
+    stream_url = f"/batch/file/{file_id}/stream"
+    extension = Path(safe_filename).suffix.casefold()
+    if extension == ".pdf":
+        preview = Iframe(
+            src=stream_url,
+            title=safe_filename,
+            cls="vibe-packet-document-frame",
+        )
+    elif extension in {".png", ".jpg", ".jpeg"}:
+        preview = Img(
+            src=stream_url,
+            alt=safe_filename,
+            cls="vibe-packet-document-image",
+        )
+    else:
+        preview = Div(
+            t("batch.packet_document_preview_unavailable"),
+            cls="vibe-packet-document-empty",
+        )
 
-
-def _packet_extraction_trace_panel(job: BatchJob) -> object | None:
-    """Render the latest primary extraction status without document content."""
-
-    bundle = job.document_bundle
-    if bundle is None or not bundle.extraction_run_traces:
-        return None
-    primary_traces = [
-        trace
-        for trace in bundle.extraction_run_traces
-        if trace.schema_role == DocumentRole.PRIMARY_GOODS_INVOICE
-    ]
-    trace = (primary_traces or bundle.extraction_run_traces)[-1]
-    status_token = _status_token(trace.terminal_status)
-    status_key = {
-        "complete": "batch.extraction_trace_status_complete",
-        "needs_review": "batch.extraction_trace_status_needs_review",
-        "blocked": "batch.extraction_trace_status_blocked",
-        "failed": "batch.extraction_trace_status_failed",
-        "not_checked": "batch.extraction_trace_status_not_checked",
-    }.get(status_token, "batch.extraction_trace_status_not_checked")
-    badge_class = (
-        "success"
-        if status_token == "complete"
-        else "danger"
-        if status_token in {"blocked", "failed"}
-        else "review"
-    )
-    first_failing_stage = (
-        _safe_extraction_trace_token(trace.first_failing_stage.value)
-        if trace.first_failing_stage is not None
-        else ""
-    )
     return Div(
         Div(
-            Span(t("batch.extraction_trace_title"), cls="fw-semibold"),
-            Span(
-                t(status_key),
-                cls=f"vibe-validation-badge {badge_class}",
+            Div(
+                Div(
+                    H5(
+                        t("batch.packet_document_panel_title"),
+                        cls="vibe-batch-detail-title",
+                    ),
+                    Div(safe_filename, cls="vibe-detail-header-description"),
+                    cls="vibe-detail-header-copy",
+                ),
+                Button(
+                    I(cls="bi bi-x"),
+                    cls="vibe-batch-detail-close",
+                    aria_label=t("batch.close_item_details"),
+                    title=t("batch.close_item_details"),
+                    hx_get="/batch/item/clear-detail",
+                    hx_target="#detail-panel-container",
+                    hx_swap="outerHTML",
+                ),
+                cls="vibe-batch-detail-header vibe-detail-persistent-header",
             ),
-            cls="d-flex align-items-center justify-content-between gap-2",
-        ),
-        Div(
-            Span(t("batch.extraction_trace_id"), cls="text-muted"),
-            Code(_safe_extraction_trace_token(trace.run_id)),
-            cls="d-flex flex-wrap gap-2 small",
-        ),
-        Div(
-            Span(t("batch.extraction_trace_versions"), cls="text-muted"),
-            Code(
-                _safe_extraction_trace_token(trace.prompt_version)
-                + " / "
-                + _safe_extraction_trace_token(trace.extractor_version)
+            Div(preview, cls="vibe-packet-document-preview"),
+            Div(
+                A(
+                    t("batch.packet_document_open_full_review"),
+                    href=f"/batch/ocr/review/{file_id}",
+                    cls="btn btn-outline-primary w-100",
+                ),
+                cls="vibe-batch-detail-action-footer",
             ),
-            cls="d-flex flex-wrap gap-2 small",
+            cls="vibe-batch-detail-panel vibe-packet-document-panel",
         ),
-        Div(
-            Span(t("batch.extraction_trace_first_failure"), cls="text-muted"),
-            Code(first_failing_stage),
-            cls="d-flex flex-wrap gap-2 small",
+        id="detail-panel-container",
+        cls="vibe-batch-detail-col",
+        hx_swap_oob="true",
+        data_packet_document_file_id=str(file_id),
+    )
+
+
+def _packet_review_source_action(
+    job: BatchJob,
+    *,
+    fallback_document_file_id: int | None,
+) -> object | None:
+    """Return a source-review action only when its destination is available."""
+
+    if _packet_review_surface_available(job):
+        target = f"/batch/packet-review/{job.job_id}/surface"
+        return A(
+            t("batch.packet_review_open_surface"),
+            href=target,
+            hx_get=target,
+            hx_target="#packet-review-summary",
+            hx_swap="outerHTML",
+            cls="btn btn-outline-primary my-3",
         )
-        if first_failing_stage
-        else None,
-        cls="vibe-packet-extraction-trace my-3 p-3 border rounded",
-        data_extraction_run_id=_safe_extraction_trace_token(trace.run_id),
-        data_extraction_status=status_token,
+    if fallback_document_file_id is None:
+        return None
+    target = f"/batch/ocr/review/{fallback_document_file_id}"
+    return A(
+        t("batch.packet_review_open_surface"),
+        href=target,
+        hx_get=target,
+        hx_target="#batch-view",
+        hx_swap="innerHTML",
+        cls="btn btn-outline-primary my-3",
+    )
+
+
+def _packet_review_approval_action(job: BatchJob) -> object | None:
+    """Render the explicit approval handoff when the reviewed revision is ready."""
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots or ledger.active_approval is not None:
+        return None
+    if packet_review_has_unresolved_actions(job):
+        return None
+    gate = build_material_approval_gate(job)
+    if not gate.can_approve:
+        return None
+    snapshot = ledger.current_snapshot
+    expected_revision = (
+        job.packet_review_command_log.revision
+        if job.packet_review_command_log is not None
+        else snapshot.command_log_position
+    )
+    return Div(
+        Div(t("batch.packet_approval_ready_title"), cls="fw-semibold"),
+        Div(t("batch.packet_approval_ready_copy"), cls="small text-muted"),
+        Form(
+            Input(type="hidden", name="expected_revision", value=str(expected_revision)),
+            Input(
+                type="hidden",
+                name="command_type",
+                value=ReviewCommandType.APPROVE_DOMAIN.value,
+            ),
+            Input(type="hidden", name="target_id", value="packet"),
+            Input(
+                type="hidden",
+                name="reason",
+                value="Reviewer approved the current packet revision.",
+            ),
+            Button(
+                t("batch.packet_approval_start_action"),
+                type="submit",
+                cls="btn btn-primary mt-2",
+            ),
+            hx_post=f"/batch/packet-review/{job.job_id}/commands",
+            hx_target="#packet-review-summary",
+            hx_swap="outerHTML",
+        ),
+        cls="alert alert-success my-3",
+        data_packet_approval_ready="true",
+    )
+
+
+def packet_review_has_unresolved_actions(job: BatchJob) -> bool:
+    """Return whether the user can still see a relevant unanswered review item."""
+
+    queue = _effective_packet_review_queue(job)
+    return queue is not None and any(
+        _status_token(item.status) not in _PACKET_QUEUE_RESOLVED_STATUSES
+        and not _packet_review_queue_item_is_ocr_noise(item)
+        for item in queue.items
     )
 
 
 def PacketReviewSummaryPanel(
-    job: BatchJob, *, show_source_surface: bool = True
+    job: BatchJob,
+    *,
+    show_source_surface: bool = True,
+    fallback_document_file_id: int | None = None,
+    error: str = "",
 ) -> object:
     """Render packet status and compact grouped review routing for a batch job.
 
     Args:
         job: Batch job whose packet review state should be shown.
         show_source_surface: Whether to link to the source-grounded work surface.
+        fallback_document_file_id: Linked OCR source used before a review snapshot exists.
+        error: Reviewer action error to display above the current queue.
 
     Returns:
         FastHTML partial with status, counts, and grouped issue routing.
     """
 
-    summary = _result_review_packet_summary(job.packet_review_summary)
+    summary = result_review_packet_summary(job)
     if summary is None:
         return Div(
             Div(
@@ -14457,18 +15127,17 @@ def PacketReviewSummaryPanel(
                 t("batch.packet_review_not_checked_copy"),
                 cls="vibe-packet-review-lead",
             ),
-            _packet_extraction_trace_panel(job),
-            A(
-                "Open source-grounded work surface",
-                href=f"/batch/packet-review/{job.job_id}/surface",
-                hx_get=f"/batch/packet-review/{job.job_id}/surface",
-                hx_target="#packet-review-summary",
-                hx_swap="outerHTML",
-                cls="btn btn-outline-primary my-3",
+            _packet_review_source_action(
+                job,
+                fallback_document_file_id=fallback_document_file_id,
             )
             if show_source_surface
             else None,
-            PacketReviewQueuePanel(job),
+            PacketReviewQueuePanel(
+                job,
+                error=error,
+                fallback_document_file_id=fallback_document_file_id,
+            ),
             _packet_review_filter_script(),
             id="packet-review-summary",
             cls="vibe-doc-evidence-section vibe-validation-summary vibe-packet-review-summary",
@@ -14518,14 +15187,9 @@ def PacketReviewSummaryPanel(
             cls="vibe-validation-header vibe-packet-review-header",
         ),
         Div(_packet_review_summary_copy(status_token), cls="vibe-packet-review-lead"),
-        _packet_extraction_trace_panel(job),
-        A(
-            "Open source-grounded work surface",
-            href=f"/batch/packet-review/{job.job_id}/surface",
-            hx_get=f"/batch/packet-review/{job.job_id}/surface",
-            hx_target="#packet-review-summary",
-            hx_swap="outerHTML",
-            cls="btn btn-outline-primary my-3",
+        _packet_review_source_action(
+            job,
+            fallback_document_file_id=fallback_document_file_id,
         )
         if show_source_surface
         else None,
@@ -14534,7 +15198,12 @@ def PacketReviewSummaryPanel(
             *section_panels,
             cls="flex flex-wrap items-center gap-3 py-4 vibe-packet-review-sections",
         ),
-        PacketReviewQueuePanel(job),
+        _packet_review_approval_action(job),
+        PacketReviewQueuePanel(
+            job,
+            error=error,
+            fallback_document_file_id=fallback_document_file_id,
+        ),
         _packet_review_filter_script(),
         id="packet-review-summary",
         cls="vibe-doc-evidence-section vibe-validation-summary vibe-packet-review-summary",
@@ -14603,7 +15272,7 @@ def DocumentEvidencePanel(
         Input(
             type="hidden",
             name="field_missing_document_information",
-            value="; ".join(bundle.missing_information),
+            value="; ".join(_reviewable_missing_information(bundle)),
         ),
         Input(
             type="hidden",
@@ -14620,10 +15289,11 @@ def DocumentEvidencePanel(
                     t("batch.evidence_review"),
                     cls="vibe-doc-evidence-title",
                 ),
-                Span(status_label, cls=f"vibe-doc-evidence-badge {status_class}"),
+                Span(status_label, cls=f"vibe-doc-evidence-badge {status_class}")
+                if status_class != "warning"
+                else None,
                 cls="d-flex align-items-center justify-content-between",
             ),
-            _ocr_warning_banner(ocr_text),
             ValidationSummaryPanel(validation_report),
             DetectedDocumentsPanel(
                 ocr_text=ocr_text,
@@ -15146,8 +15816,51 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         total=len(files),
         filename=active_file["filename"],
     )
+    incoming_review_state = {
+        str(file_id): dict((review_state or {}).get(file_id, {}))
+        for file_record in files
+        if (file_id := _file_record_value(file_record, "id")) is not None
+    }
+    packet_identity = [
+        {
+            "id": _file_record_value(file_record, "id"),
+            "evidence_id": _file_record_value(file_record, "evidence_id", ""),
+            "created_at": _file_record_value(file_record, "created_at", ""),
+            "checksum": _file_record_value(file_record, "checksum_sha256", ""),
+        }
+        for file_record in files
+    ]
+    packet_review_key = hashlib.sha256(
+        json.dumps(
+            [session_id, packet_identity],
+            ensure_ascii=True,
+            sort_keys=True,
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()[:20]
+    packet_state_script = f"""
+(function() {{
+    var incomingPacketKey = {json.dumps(packet_review_key)};
+    var incomingReviewState = {json.dumps(incoming_review_state, sort_keys=True)};
+    if (window.__batchOcrReviewPacketKey !== incomingPacketKey) {{
+        window.__batchOcrReviewPacketKey = incomingPacketKey;
+        window.__batchReviewFieldCache = incomingReviewState;
+        window.__batchOcrConfirmedDocumentIds = {{}};
+        return;
+    }}
+    window.__batchReviewFieldCache = window.__batchReviewFieldCache || {{}};
+    Object.keys(incomingReviewState).forEach(function(fileId) {{
+        window.__batchReviewFieldCache[fileId] = Object.assign(
+            {{}},
+            incomingReviewState[fileId] || {{}},
+            window.__batchReviewFieldCache[fileId] || {{}}
+        );
+    }});
+}})();
+"""
 
     return Div(
+        Script(packet_state_script),
         Form(
             Textarea(
                 revision_snapshot_json,
@@ -15158,10 +15871,6 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             ),
             Div(
                 Div(
-                    Div(
-                        H3(t("ocr.verify_docs"), cls="h6 font-semibold mb-0"),
-                        cls="vibe-verify-title-group",
-                    ),
                     Div(
                         Div(
                             Input(
@@ -15231,6 +15940,9 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                         data_index=str(idx + 1),
                                         data_total=str(len(files)),
                                         data_filename=f["filename"],
+                                        data_upload_primary=(
+                                            "true" if bool(f.get("is_primary")) else None
+                                        ),
                                         data_label=t("ocr.document_select_option").format(
                                             current=idx + 1,
                                             total=len(files),
@@ -15304,16 +16016,16 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 cls="verification-header",
             ),
             Div(
-                I(cls="bi bi-exclamation-triangle-fill"),
-                Span(warning_message),
-                cls="alert alert-warning d-flex align-items-center gap-2 mx-4 mt-3 mb-0",
-                role="alert",
-            )
-            if warning_message
-            else None,
-            Div(
                 I(cls="bi bi-exclamation-circle-fill", aria_hidden="true"),
                 Span(id="batch-ocr-submit-error-message"),
+                Button(
+                    t("ocr.open_role_conflict_document"),
+                    type="button",
+                    id="batch-ocr-submit-error-open-document",
+                    cls="vibe-role-conflict-action",
+                    hidden="hidden",
+                    onclick="window.openBatchOcrRoleConflictDocument&&window.openBatchOcrRoleConflictDocument()",
+                ),
                 id="batch-ocr-submit-error",
                 cls="alert alert-danger d-flex align-items-center gap-2 mx-4 mt-3 mb-0",
                 role="alert",
@@ -15322,6 +16034,9 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 data_generic_message=t("ocr.final_submit_error"),
                 data_draft_conflict_message=t("ocr.final_submit_draft_conflict"),
                 data_role_conflict_message=t("ocr.final_submit_role_conflict"),
+                data_role_missing_message=t("ocr.final_submit_primary_missing"),
+                data_role_multiple_message=t("ocr.final_submit_primary_multiple"),
+                data_role_mismatch_message=t("ocr.final_submit_role_mismatch"),
             ),
             # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
@@ -15481,7 +16196,11 @@ def _ocr_progress_file_row(file_view: OcrProgressFileView) -> object:
 
     return Div(
         Div(
-            marker,
+            Span(
+                marker,
+                cls="vibe-ocr-progress-marker",
+                data_ocr_progress_marker="true",
+            ),
             Span(file_view.filename, cls="vibe-ocr-progress-filename"),
             cls="vibe-ocr-progress-file-main",
         ),
@@ -15604,6 +16323,20 @@ def OcrLoadingContainer(
         if (status === 'running') return 'processing';
         return status;
     }
+    function syncFileMarker(row, status) {
+        var marker = row.querySelector('[data-ocr-progress-marker="true"]');
+        if (!marker) return;
+        marker.replaceChildren();
+        var node = document.createElement(status === 'running' || status === 'queued' ? 'span' : 'i');
+        if (status === 'running') node.className = 'vibe-ocr-progress-mini-spinner';
+        else if (status === 'completed') node.className = 'bi bi-check-lg vibe-ocr-progress-check';
+        else if (status === 'retrying') node.className = 'bi bi-arrow-repeat';
+        else if (status === 'failed') node.className = 'bi bi-exclamation-triangle';
+        else if (status === 'timed_out') node.className = 'bi bi-clock-history';
+        else node.className = 'vibe-ocr-progress-dot';
+        node.setAttribute('aria-hidden', 'true');
+        marker.appendChild(node);
+    }
     source.addEventListener('ocr_progress', function(event) {
         var data = JSON.parse(event.data || '{}');
         var counter = document.getElementById('ocr-progress-counter');
@@ -15616,6 +16349,7 @@ def OcrLoadingContainer(
             var row = document.querySelector('[data-ocr-progress-file-id="' + fileState.file_id + '"]');
             if (!row) return;
             row.className = 'vibe-ocr-progress-file is-' + uiStatus(fileState.status);
+            syncFileMarker(row, fileState.status);
             var statusLabel = row.querySelector('.vibe-ocr-progress-file-status');
             if (statusLabel) statusLabel.textContent = labels[fileState.status] || fileState.status;
         });
@@ -15892,9 +16626,69 @@ def FileQueueItem(f):
 def BatchOriginControls(trade_direction: str = "import") -> object:
     """Controls for reviewing optional batch preferential origin assumptions."""
     inherited_direction = trade_direction if trade_direction in {"import", "export"} else "import"
+
+    def origin_mode_field(
+        *,
+        label: str,
+        field_id: str,
+        name: str,
+        manual_placeholder: str,
+    ) -> object:
+        """Render one always-visible field whose edit state follows origin mode."""
+
+        return Div(
+            Label(label, fr=field_id, cls="upload-context-label"),
+            P(
+                t("batch.origin_field_auto_help"),
+                cls="vibe-origin-field-helper",
+                data_origin_mode_helper="true",
+            ),
+            Input(
+                type="text",
+                id=field_id,
+                name=name,
+                placeholder=t("batch.origin_auto_placeholder"),
+                readonly=True,
+                data_origin_mode_field="true",
+                data_auto_placeholder=t("batch.origin_auto_placeholder"),
+                data_manual_placeholder=manual_placeholder,
+                cls="form-control vibe-origin-mode-field",
+            ),
+            cls="col-md-4",
+        )
+
+    preference_options = (
+        (t("batch.preference_select"), ""),
+        (t("batch.preference_none"), "none"),
+        (t("batch.preference_claimed"), "claimed"),
+    )
+    origin_mode_script = (
+        "(function(toggle){"
+        "var auto=toggle.checked;"
+        "document.querySelectorAll('#batch-regulatory-context-fields [data-origin-mode-field=\"true\"]').forEach(function(field){"
+        "if(auto&&field.value){field.dataset.manualValue=field.value;}"
+        "field.readOnly=auto;"
+        "if(auto){field.value='';field.placeholder=field.dataset.autoPlaceholder;}"
+        "else{field.value=field.dataset.manualValue||'';field.placeholder=field.dataset.manualPlaceholder;}"
+        "});"
+        "document.querySelectorAll('#batch-regulatory-context-fields [data-origin-mode-helper=\"true\"]').forEach(function(helper){"
+        f"helper.textContent=auto?{json.dumps(t('batch.origin_field_auto_help'))}:{json.dumps(t('batch.origin_field_manual_help'))};"
+        "});"
+        "var copy=document.getElementById('batch-origin-auto-copy');"
+        "var label=document.getElementById('batch-origin-status-label');"
+        f"if(copy){{copy.textContent=auto?{json.dumps(t('batch.origin_auto_copy'))}:{json.dumps(t('batch.origin_manual_copy'))};}}"
+        f"if(label){{label.textContent=auto?{json.dumps(t('batch.origin_auto_label'))}:{json.dumps(t('batch.origin_manual_label'))};}}"
+        "})(this)"
+    )
+
     return Div(
         Input(type="hidden", name="check_origin", value="true"),
         Div(
+            H5(
+                t("batch.regulatory_context_title"),
+                cls="h6 fw-semibold text-slate-900 mb-1",
+            ),
+            P(t("batch.regulatory_context_copy"), cls="small text-slate-500 mb-3"),
             Div(
                 Div(
                     Span(
@@ -15916,14 +16710,7 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
                         checked=True,
                         role="switch",
                         cls="vibe-origin-switch-input",
-                        onchange=(
-                            "var fields=document.getElementById('batch-origin-manual-fields');"
-                            "var copy=document.getElementById('batch-origin-auto-copy');"
-                            "var label=document.getElementById('batch-origin-status-label');"
-                            "if(fields){fields.style.display=this.checked?'none':'';}"
-                            f"if(copy){{copy.textContent=this.checked?{json.dumps(t('batch.origin_auto_copy'))}:{json.dumps(t('batch.origin_manual_copy'))};}}"
-                            f"if(label){{label.textContent=this.checked?{json.dumps(t('batch.origin_auto_label'))}:{json.dumps(t('batch.origin_manual_label'))};}}"
-                        ),
+                        onchange=origin_mode_script,
                     ),
                     Span(cls="vibe-origin-switch-track"),
                     cls="vibe-origin-switch",
@@ -15934,16 +16721,7 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
             cls="vibe-batch-origin-toggle-card mb-3",
             id="batch-origin-mode-box",
         ),
-        P(
-            t("batch.origin_inference_copy"),
-            cls="small text-slate-500 mb-3",
-        ),
         Div(
-            H5(
-                t("batch.regulatory_context_title"),
-                cls="h6 fw-semibold text-slate-900 mb-1",
-            ),
-            P(t("batch.regulatory_context_copy"), cls="small text-slate-500 mb-3"),
             Div(
                 Div(
                     Label(
@@ -15961,7 +16739,7 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
                         t("batch.regulatory_effective_date_help"),
                         cls="vibe-inherited-helper",
                     ),
-                    cls="col-md-6",
+                    cls="col-md-4",
                 ),
                 Div(
                     Label(
@@ -15976,22 +16754,7 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
                         placeholder=t("batch.country_code_placeholder"),
                         cls="form-control",
                     ),
-                    cls="col-md-6",
-                ),
-                Div(
-                    Label(
-                        t("batch.origin_country_label"),
-                        fr="regulatory-origin-country",
-                        cls="upload-context-label",
-                    ),
-                    Input(
-                        type="text",
-                        id="regulatory-origin-country",
-                        name="regulatory_origin_country",
-                        placeholder=t("batch.origin_country_optional_placeholder"),
-                        cls="form-control",
-                    ),
-                    cls="col-md-6",
+                    cls="col-md-4",
                 ),
                 Div(
                     Label(
@@ -16006,90 +16769,125 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
                         placeholder="4000",
                         cls="form-control font-monospace",
                     ),
-                    cls="col-md-3",
+                    cls="col-md-4",
+                ),
+                origin_mode_field(
+                    label=t("batch.origin_country_label"),
+                    field_id="regulatory-origin-country",
+                    name="regulatory_origin_country",
+                    manual_placeholder=t("batch.origin_country_manual_placeholder"),
                 ),
                 Div(
                     Label(
                         t("batch.preference_claim"),
-                        fr="regulatory-preference-claim",
+                        fr="regulatory-preference-claim-trigger",
                         cls="upload-context-label",
                     ),
-                    Select(
-                        Option(t("batch.preference_select"), value="", selected=True),
-                        Option(t("batch.preference_none"), value="none"),
-                        Option(t("batch.preference_claimed"), value="claimed"),
+                    P(
+                        t("batch.preference_field_help"),
+                        cls="vibe-origin-field-helper",
+                    ),
+                    Input(
+                        type="hidden",
                         id="regulatory-preference-claim",
                         name="preference_claim",
-                        cls="form-select",
+                        value="",
                     ),
-                    cls="col-md-3",
+                    Div(
+                        Button(
+                            Span(
+                                t("batch.preference_select"),
+                                id="regulatory-preference-claim-label",
+                            ),
+                            I(cls="bi bi-chevron-down", aria_hidden="true"),
+                            id="regulatory-preference-claim-trigger",
+                            type="button",
+                            cls="vibe-preference-trigger",
+                            data_bs_toggle="dropdown",
+                            aria_expanded="false",
+                        ),
+                        Div(
+                            *[
+                                Button(
+                                    label,
+                                    type="button",
+                                    cls=(
+                                        "dropdown-item vibe-preference-option active"
+                                        if value == ""
+                                        else "dropdown-item vibe-preference-option"
+                                    ),
+                                    data_preference_value=value,
+                                    onclick=(
+                                        "var menu=this.closest('.vibe-preference-menu');"
+                                        "var wrap=this.closest('.vibe-preference-dropdown');"
+                                        "var input=document.getElementById('regulatory-preference-claim');"
+                                        "var label=document.getElementById('regulatory-preference-claim-label');"
+                                        "if(input){input.value=this.dataset.preferenceValue;}"
+                                        "if(label){label.textContent=this.textContent.trim();}"
+                                        "if(menu){menu.querySelectorAll('.vibe-preference-option').forEach(function(option){option.classList.remove('active');option.setAttribute('aria-selected','false');});}"
+                                        "this.classList.add('active');this.setAttribute('aria-selected','true');"
+                                        "if(wrap){wrap.classList.remove('show');}"
+                                    ),
+                                    aria_selected="true" if value == "" else "false",
+                                )
+                                for label, value in preference_options
+                            ],
+                            cls="dropdown-menu vibe-preference-menu",
+                            role="listbox",
+                        ),
+                        cls="dropdown vibe-preference-dropdown",
+                    ),
+                    cls="col-md-4",
                 ),
-                cls="row g-3",
+                origin_mode_field(
+                    label=t("batch.agreement_override"),
+                    field_id="batch-trade-agreement",
+                    name="trade_agreement",
+                    manual_placeholder=t("batch.agreement_manual_placeholder"),
+                ),
+                origin_mode_field(
+                    label=t("batch.target_market_override"),
+                    field_id="batch-target-market",
+                    name="target_market",
+                    manual_placeholder=t("batch.target_market_placeholder"),
+                ),
+                origin_mode_field(
+                    label=t("batch.manufacturing_override"),
+                    field_id="batch-manufacturing-location",
+                    name="manufacturing_location",
+                    manual_placeholder=t("batch.manufacturing_placeholder"),
+                ),
+                Div(
+                    Label(t("batch.trade_direction"), cls="upload-context-label"),
+                    P(
+                        t("batch.inherited_from_session"),
+                        cls="vibe-origin-field-helper",
+                    ),
+                    Input(type="hidden", name="trade_direction", value=inherited_direction),
+                    Div(
+                        Select(
+                            Option(
+                                t("batch.trade_import"),
+                                value="import",
+                                selected=inherited_direction == "import",
+                            ),
+                            Option(
+                                t("batch.trade_export"),
+                                value="export",
+                                selected=inherited_direction == "export",
+                            ),
+                            cls="form-select vibe-inherited-control",
+                            disabled=True,
+                            aria_disabled="true",
+                        ),
+                        cls="vibe-inherited-control-wrap",
+                    ),
+                    cls="col-md-4",
+                ),
+                cls="row g-3 vibe-regulatory-grid",
             ),
             id="batch-regulatory-context-fields",
             cls="vibe-batch-origin-toggle-card mb-3",
-        ),
-        Div(
-            Div(
-                Label(t("batch.trade_direction"), cls="upload-context-label"),
-                Input(type="hidden", name="trade_direction", value=inherited_direction),
-                Div(
-                    Select(
-                        Option(
-                            t("batch.trade_import"),
-                            value="import",
-                            selected=inherited_direction == "import",
-                        ),
-                        Option(
-                            t("batch.trade_export"),
-                            value="export",
-                            selected=inherited_direction == "export",
-                        ),
-                        cls="form-select vibe-inherited-control",
-                        disabled=True,
-                        aria_disabled="true",
-                    ),
-                    cls="vibe-inherited-control-wrap",
-                ),
-                P(
-                    t("batch.inherited_from_session"),
-                    cls="vibe-inherited-helper",
-                ),
-                cls="col-md-6",
-            ),
-            Div(
-                Label(t("batch.agreement_override"), cls="upload-context-label"),
-                Input(
-                    type="text",
-                    name="trade_agreement",
-                    placeholder=t("batch.origin_leave_blank_auto"),
-                    cls="form-control",
-                ),
-                cls="col-md-6",
-            ),
-            Div(
-                Label(t("batch.target_market_override"), cls="upload-context-label"),
-                Input(
-                    type="text",
-                    name="target_market",
-                    placeholder=t("batch.target_market_placeholder"),
-                    cls="form-control",
-                ),
-                cls="col-md-6 mt-3",
-            ),
-            Div(
-                Label(t("batch.manufacturing_override"), cls="upload-context-label"),
-                Input(
-                    type="text",
-                    name="manufacturing_location",
-                    placeholder=t("batch.manufacturing_placeholder"),
-                    cls="form-control",
-                ),
-                cls="col-md-6 mt-3",
-            ),
-            cls="row g-3",
-            id="batch-origin-manual-fields",
-            style="display:none;",
         ),
         id="batch-origin-controls",
         cls="mt-3",
@@ -16267,6 +17065,45 @@ def UploadZone():
     )
 
 
+def _approved_classification_resume_pending(job: BatchJob) -> bool:
+    """Return whether approved results are scheduled but not visible yet."""
+
+    status = getattr(job.status, "value", job.status)
+    ledger = job.packet_snapshot_ledger
+    return bool(
+        status == JobStatus.AWAITING_REVIEW.value
+        and ledger is not None
+        and ledger.active_approval is not None
+        and not job.error
+        and job.total_items > len(job.items)
+    )
+
+
+def _classification_grid_display_items(
+    job: BatchJob,
+    *,
+    results_pending: bool,
+) -> list[object]:
+    """Return result rows, including approved rows awaiting classification."""
+
+    if job.items or not results_pending:
+        return list(job.items)
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots:
+        return []
+    return [
+        {
+            "line_id": row.line_id,
+            "description": row.description,
+            "status": ItemStatus.PENDING.value,
+            "classification_confidence": "pending",
+            "origin_country": row.origin_country,
+            "currency": row.currency,
+        }
+        for row in ledger.current_snapshot.reviewed_rows[: job.total_items]
+    ]
+
+
 def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     """Render the review table with progressive loading enabled via SSE.
 
@@ -16274,8 +17111,10 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     then uses Server-Sent Events to stream updates as items are processed in real-time.
     """
     total_items = job.total_items
-    items = job.items if job.items else []
-    is_processing = job.status == JobStatus.PROCESSING
+    resume_pending = _approved_classification_resume_pending(job)
+    job_is_processing = job.status == JobStatus.PROCESSING
+    is_processing = job_is_processing or resume_pending
+    items = _classification_grid_display_items(job, results_pending=is_processing)
     if not is_processing and total_items == 0 and not items:
         if _job_has_canonical_no_declarable_goods_issue(job):
             return NoExtractedGoodsState(job_id)
@@ -16345,7 +17184,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     sse_script = Script(f"""
 (function() {{
     const jobId = '{job_id}';
-    const isProcessing = {'true' if is_processing else 'false'};
+    const isProcessing = {'true' if job_is_processing else 'false'};
     const totalItems = {total_items};
     const sseI18n = {sse_i18n};
 
@@ -16639,6 +17478,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             const data = JSON.parse(e.data);
             const item = data.item;
             const index = data.index;
+            const streamedRow = data.row;
             const cursor = Number(data.cursor || e.lastEventId || (index + 1));
             const eventId = String(e.lastEventId || cursor);
             if (deliveredItemEventIds.has(eventId)) return;
@@ -16654,7 +17494,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             const approvalMissing = queueState.approvalStatus === 'processing'
                 ? sseI18n.workflow_processing
                 : [regulatoryState.missing, classificationBlocked ? sseI18n.classification_confirmation_label : '', intermediateBlocked ? sseI18n.intermediate_taric_blocker : ''].filter(Boolean).join('; ');
-            const rowData = {{
+            const fallbackRowData = {{
                 select: intermediateBlocked ? false : (item.approved || false),
                 description: item.description || '',
                 taric_code: classificationCodeDisplay(item.taric_code || ''),
@@ -16680,6 +17520,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 approved: intermediateBlocked ? false : (item.approved || false),
                 idx: index
             }};
+            const rowData = streamedRow && typeof streamedRow === 'object' && !Array.isArray(streamedRow)
+                ? Object.assign({{}}, streamedRow, {{ idx: index }})
+                : fallbackRowData;
 
             if (window.applyBatchReviewRowPayloads) {{
                 window.applyBatchReviewRowPayloads(rowData);
@@ -16758,11 +17601,25 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         if (pollingFallbackTimer) clearInterval(pollingFallbackTimer);
     }});
 }})();
-""") if is_processing else None
+""") if job_is_processing else None
+
+    results_poller = (
+        Div(
+            id="classification-results-poller",
+            hx_get=f"/batch/review/{job_id}",
+            hx_trigger="every 1s",
+            hx_target="#review-table-container",
+            hx_swap="outerHTML",
+            hidden=True,
+        )
+        if resume_pending
+        else None
+    )
 
     return Div(
         WorkflowHeader("review"),
         progress_header,
+        results_poller,
         PacketReviewSummaryPanel(job),
         Div(id="batch-inline-action-bar", cls="vibe-batch-inline-action-bar-shell"),
         Div(id="batch-review-row-payloads", hidden=True),
@@ -16807,7 +17664,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                             job_id,
                             items,
                             is_progressive=True,
-                            packet_review_summary=job.packet_review_summary,
+                            packet_review_summary=result_review_packet_summary(job),
                         )
                     ),
                     cls="flex-1 overflow-auto ag-grid-container",

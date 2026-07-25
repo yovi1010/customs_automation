@@ -193,8 +193,48 @@ def test_owner_deletion_is_scoped_and_idempotent_across_both_repositories(
     assert purges[0].clear_owner_scope is True
 
 
-def test_session_clear_route_uses_coordinated_retention_service(monkeypatch) -> None:
-    """Session reset must not call the legacy FastLite helper for raw uploads."""
+def test_owner_deletion_clears_raw_links_to_already_deleted_jobs(
+    tmp_path: Path,
+) -> None:
+    """Stale tombstoned job links must not trap New Session behind a 503."""
+
+    service, raw, jobs = _service(tmp_path)
+    file_id = _insert_source(
+        raw,
+        owner_id="alice",
+        accessed_at=datetime.now(UTC),
+    )
+    jobs["live-job"] = BatchJob(job_id="live-job", owner_id="alice")
+    jobs["deleted-job"] = BatchJob(job_id="deleted-job", owner_id="alice")
+    service.link_owner_packet(
+        owner_id="alice",
+        tenant_id="default",
+        job_id="live-job",
+        file_ids=(file_id,),
+    )
+    service.link_owner_packet(
+        owner_id="alice",
+        tenant_id="default",
+        job_id="deleted-job",
+        file_ids=(file_id,),
+    )
+    jobs.delete_job(
+        "deleted-job",
+        reason=BatchJobDeletionReason.OWNER_REQUEST,
+    )
+
+    result = service.clear_owner(owner_id="alice", tenant_id="default")
+
+    assert result.work_pending is False
+    assert result.deleted_file_ids == (file_id,)
+    assert result.deleted_job_ids == ("deleted-job", "live-job")
+    assert raw.get_for_owner("alice", file_id) is None
+    assert raw.linked_job_ids("alice", file_id, tenant_id="default") == ()
+    assert jobs.get_scoped("live-job", owner_id="alice", tenant_id="default") is None
+
+
+def test_session_clear_route_does_not_delete_retained_owner_data(monkeypatch) -> None:
+    """Starting a new session must not invoke owner-record deletion."""
 
     import app.main as app_main
 
@@ -223,9 +263,187 @@ def test_session_clear_route_uses_coordinated_retention_service(monkeypatch) -> 
         response = client.post("/session/clear", follow_redirects=False)
 
     assert response.status_code == 303
-    assert len(calls) == 1
-    assert calls[0][0]
-    assert calls[0][1] == "default"
+    assert calls == []
+
+
+def test_new_session_rotates_owner_without_deleting_retained_records(monkeypatch) -> None:
+    """New Session must detach from protected history instead of deleting it."""
+
+    import app.main as app_main
+
+    old_session_ids: list[str] = []
+    cleared_runtime: list[str] = []
+    cleared_assistant: list[str] = []
+    inserted: list[dict[str, object]] = []
+
+    class FailingRetentionService:
+        def clear_owner(self, *, owner_id: str, tenant_id: str) -> SimpleNamespace:
+            pytest.fail(
+                f"New Session attempted destructive retention cleanup for {tenant_id}/{owner_id}"
+            )
+
+    class FakeMessages:
+        def insert(self, **values: object) -> None:
+            inserted.append(values)
+
+    def capture_old_session(owner_id: str) -> list[object]:
+        old_session_ids.append(owner_id)
+        return []
+
+    monkeypatch.setattr(app_main, "batch_retention_service", FailingRetentionService())
+    monkeypatch.setattr(app_main, "get_session_batch_files", capture_old_session)
+    monkeypatch.setattr(app_main, "_clear_session_ocr_cache", cleared_runtime.append)
+    monkeypatch.setattr(
+        app_main.batch_processor,
+        "clear_owner_jobs",
+        lambda **_kwargs: pytest.fail("New Session deleted durable batch jobs"),
+    )
+    monkeypatch.setattr(
+        app_main,
+        "safe_delete",
+        lambda *_args, **_kwargs: pytest.fail("New Session deleted retained state"),
+    )
+    monkeypatch.setattr(app_main, "messages", FakeMessages())
+    monkeypatch.setattr(
+        app_main,
+        "assistant",
+        SimpleNamespace(clear_session=cleared_assistant.append),
+    )
+
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/session/clear",
+            headers={"HX-Request": "true"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/"
+    assert len(old_session_ids) == 1
+    assert cleared_runtime == old_session_ids
+    assert cleared_assistant == old_session_ids
+    assert len(inserted) == 1
+    assert inserted[0]["session_id"] != old_session_ids[0]
+
+
+def test_session_clear_forces_htmx_navigation_and_clears_runtime_state(monkeypatch) -> None:
+    """New Session should navigate and discard browser-addressable OCR state."""
+
+    import app.main as app_main
+
+    cleared_runtime: list[str] = []
+    cleared_jobs: list[tuple[str, str]] = []
+
+    class FakeRetentionService:
+        def clear_owner(self, *, owner_id: str, tenant_id: str) -> SimpleNamespace:
+            return SimpleNamespace(deleted_count=1)
+
+    class FakeMessages:
+        def insert(self, **_values: object) -> None:
+            return None
+
+    monkeypatch.setattr(app_main, "batch_retention_service", FakeRetentionService())
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _owner_id: [])
+    monkeypatch.setattr(app_main, "_clear_session_ocr_cache", cleared_runtime.append)
+    monkeypatch.setattr(
+        app_main.batch_processor,
+        "clear_owner_jobs",
+        lambda *, owner_id, tenant_id: cleared_jobs.append((owner_id, tenant_id)),
+    )
+    monkeypatch.setattr(app_main, "safe_delete", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(app_main, "messages", FakeMessages())
+    monkeypatch.setattr(
+        app_main,
+        "assistant",
+        SimpleNamespace(clear_session=lambda _owner_id: None),
+    )
+
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/session/clear",
+            headers={"HX-Request": "true"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/"
+    assert len(cleared_runtime) == 1
+    assert cleared_jobs == []
+
+
+def test_session_clear_does_not_wait_for_retention(monkeypatch) -> None:
+    """New Session should return without entering the retention deletion path."""
+
+    import app.main as app_main
+
+    runtime_loop: list[asyncio.AbstractEventLoop] = []
+    retention_ran_off_loop: list[bool] = []
+    worker_unwound: list[bool] = []
+
+    def capture_runtime_loop(_owner_id: str) -> list[object]:
+        runtime_loop.append(asyncio.get_running_loop())
+        return []
+
+    class FakeRetentionService:
+        def clear_owner(self, *, owner_id: str, tenant_id: str) -> SimpleNamespace:
+            del owner_id, tenant_id
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                retention_ran_off_loop.append(True)
+            else:
+                retention_ran_off_loop.append(False)
+
+            async def unwind_worker() -> None:
+                worker_unwound.append(True)
+
+            future = asyncio.run_coroutine_threadsafe(
+                unwind_worker(),
+                runtime_loop[0],
+            )
+            try:
+                future.result(timeout=0.5)
+            except TimeoutError:
+                work_pending = True
+            else:
+                work_pending = False
+            return SimpleNamespace(
+                deleted_count=1,
+                work_pending=work_pending,
+                purge_pending=False,
+            )
+
+    class FakeMessages:
+        def insert(self, **_values: object) -> None:
+            return None
+
+    monkeypatch.setattr(app_main, "batch_retention_service", FakeRetentionService())
+    monkeypatch.setattr(app_main, "get_session_batch_files", capture_runtime_loop)
+    monkeypatch.setattr(app_main, "_clear_session_ocr_cache", lambda _owner_id: None)
+    monkeypatch.setattr(
+        app_main.batch_processor,
+        "clear_owner_jobs",
+        lambda *, owner_id, tenant_id: 0,
+    )
+    monkeypatch.setattr(app_main, "safe_delete", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(app_main, "messages", FakeMessages())
+    monkeypatch.setattr(
+        app_main,
+        "assistant",
+        SimpleNamespace(clear_session=lambda _owner_id: None),
+    )
+
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/session/clear",
+            headers={"HX-Request": "true"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/"
+    assert retention_ran_off_loop == []
+    assert worker_unwound == []
 
 
 def test_failed_derivative_purge_is_durable_and_retryable(tmp_path: Path) -> None:
@@ -978,8 +1196,8 @@ def test_processor_cancellation_waits_for_worker_unregistration(tmp_path: Path) 
     assert "job-1" not in processor._active_job_cancellations
 
 
-def test_held_session_clear_keeps_session_state_and_returns_conflict(monkeypatch) -> None:
-    """The reset UX must not claim success or erase chat state for held records."""
+def test_held_session_starts_fresh_without_deleting_protected_history(monkeypatch) -> None:
+    """Retention-protected history must not block a fresh browser session."""
 
     import app.main as app_main
 
@@ -1014,10 +1232,10 @@ def test_held_session_clear_keeps_session_state_and_returns_conflict(monkeypatch
     with TestClient(app_main.app) as client:
         response = client.post("/session/clear", follow_redirects=False)
 
-    assert response.status_code == 409
-    assert "retention protection" in response.text
-    assert inserted == []
-    assert cleared == []
+    assert response.status_code == 303
+    assert len(inserted) == 1
+    assert len(cleared) == 1
+    assert inserted[0]["session_id"] != cleared[0]
 
 
 def test_startup_runs_retention_before_recovery_and_launches_periodic_task(

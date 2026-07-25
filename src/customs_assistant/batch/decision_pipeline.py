@@ -116,6 +116,7 @@ from customs_assistant.batch.taric_enrichment import (
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
+from customs_assistant.batch.valuation import apply_pending_freight_review_to_item
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.config import get_config
 from customs_assistant.core.countries import normalize_country_code
@@ -951,6 +952,7 @@ class BatchDecisionPipeline:
         item.valuation_decided_at = result.decided_at
         item.valuation_correlation_id = result.correlation_id
         item.valuation_cascade_review = valuation_line.cascade_review
+        apply_pending_freight_review_to_item(item, job)
         item.invoice_value = float(valuation_line.valuation_input.base_price)
         item.currency = valuation_line.valuation_input.currency
         item.valuation_review_required_assumptions = list(valuation_line.valuation_input.review_required_assumptions)

@@ -2899,6 +2899,12 @@ class DocumentReconciler(
             record.document_type = document.confirmed_document_type
         if document.confirmed_role is not None:
             record.role = document.confirmed_role
+        if (
+            document.reviewer_confirmed
+            and record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+            and record.role != DocumentRole.IGNORE
+        ):
+            record.role = DocumentRole.SUPPORTING_ORIGIN
         if is_prior_customs_output_type(record.document_type):
             record.role = DocumentRole.IGNORE
         legal_hard_negative_reason = legal_evidence_hard_negative_reason(document.text)
@@ -2909,7 +2915,14 @@ class DocumentReconciler(
                 document_type=record.document_type,
                 role=record.role,
             )
-            if document.segment_authority == SegmentEvidenceAuthority.HARD_NEGATIVE:
+            stale_hard_negative_was_overridden = (
+                document.reviewer_confirmed
+                and computed_authority != SegmentEvidenceAuthority.HARD_NEGATIVE
+            )
+            if (
+                document.segment_authority == SegmentEvidenceAuthority.HARD_NEGATIVE
+                and not stale_hard_negative_was_overridden
+            ):
                 computed_authority = SegmentEvidenceAuthority.HARD_NEGATIVE
                 computed_reason = document.segment_hard_negative_reason or computed_reason
             record.segment_authority = computed_authority

@@ -111,6 +111,7 @@ from app.routes.batch_review_surface import (
     build_packet_review_surface,
 )
 from app.pages.batch.fasthtml_routes import (
+    BATCH_OCR_REVIEW_RUNTIME_VERSION,
     BatchSubmitButton,
     DocumentEvidencePanel,
     FileQueueItemsList,
@@ -121,7 +122,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrTextPanel,
     OcrVerificationPanel,
     OriginBulkApplyBanner,
-    PacketReviewQueuePanel,
+    PacketReviewDocumentPanel,
     PacketReviewSummaryPanel,
     ProgressiveReviewTable,
     ReviewProgressOob,
@@ -136,6 +137,8 @@ from app.pages.batch.fasthtml_routes import (
     batch_files,
     get_session_batch_files,
     normalize_ocr_review_text,
+    packet_review_has_unresolved_actions,
+    result_review_packet_summary,
     review_grid_row_payload,
     render_batch_page,
 )
@@ -194,22 +197,29 @@ from customs_assistant.batch.document_intelligence import (
     ExtractionRunStatus,
     FieldVerificationVerdict,
 )
-from customs_assistant.batch.document_intelligence.review_corrections import (
-    ReviewFieldCorrection,
-    append_human_correction_event,
-    apply_review_corrections,
-)
-from customs_assistant.batch.document_intelligence.review_queue import (
-    apply_review_queue_action,
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    build_material_approval_gate,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
     ReviewRevisionConflict,
     ReviewedGoodsRow,
 )
-from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    ReviewFieldCorrection,
+    append_human_correction_event,
+    apply_review_corrections,
+)
 from customs_assistant.batch.document_intelligence.review_draft_projection import (
     build_reviewed_ocr_draft_projection,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    apply_review_queue_action,
+    rebuild_review_queue_after_validation,
+)
+from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
+from customs_assistant.batch.document_intelligence.review_summary import (
+    build_packet_review_summary,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
@@ -259,6 +269,7 @@ from customs_assistant.batch.sse_events import (
     OcrFileExecutionState,
     OcrProgressSseEvent,
     encode_batch_sse_event,
+    json_safe_mapping_payload,
     json_safe_model_payload,
     resolve_batch_sse_cursor,
 )
@@ -1217,11 +1228,14 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=3.3"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=3.8"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="/assets/pdf-review.js?v=1.1"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
+    Script(
+        f"window.__batchOcrReviewRuntimeVersion={json.dumps(BATCH_OCR_REVIEW_RUNTIME_VERSION)};"
+    ),
     # Global tab-switcher for the OCR verify screen.  Defined here (in <head>) so
     # it is ALWAYS available when an onclick fires, regardless of which HTMX swap
     # path rendered the verification panel.
@@ -1248,6 +1262,16 @@ function batchOcrConfirmedMap() {
     return window.__batchOcrConfirmedDocumentIds;
 }
 
+function batchOcrVisitedMap() {
+    var reviewRoot = document.getElementById('verification-container');
+    if (window.__batchOcrVisitedReviewRoot !== reviewRoot) {
+        window.__batchOcrVisitedReviewRoot = reviewRoot;
+        window.__batchOcrVisitedDocumentIds = {};
+    }
+    window.__batchOcrVisitedDocumentIds = window.__batchOcrVisitedDocumentIds || {};
+    return window.__batchOcrVisitedDocumentIds;
+}
+
 window.mergeBatchOcrConfirmedIntoReviewCache = function() {
     var cache = window.__batchReviewFieldCache || {};
     var confirmedMap = batchOcrConfirmedMap();
@@ -1263,6 +1287,47 @@ window.mergeBatchOcrConfirmedIntoReviewCache = function() {
     });
     window.__batchReviewFieldCache = cache;
     return cache;
+};
+
+window.captureBatchOcrReviewFieldsFromDom = function(fileId) {
+    var id = fileId ? String(fileId) : batchOcrActiveFileId();
+    var panel = document.getElementById('document-evidence-panel');
+    if (!id || !panel) return false;
+    window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+    var cache = window.__batchReviewFieldCache || {};
+    var existing = cache[id] || {};
+    var fields = {};
+    panel.querySelectorAll('[name^="field_"]').forEach(function(input) {
+        if (!input.name || input.name === 'field_review_state_json') return;
+        if (input.closest('[data-segment-detail-panel]')) return;
+        fields[input.name] = input.value || '';
+    });
+    Array.prototype.slice.call(panel.querySelectorAll('[data-segment-detail-panel]')).forEach(function(detail) {
+        var segmentId = detail.getAttribute('data-segment-id') || '';
+        if (!segmentId) return;
+        detail.querySelectorAll('[name^="field_"]').forEach(function(input) {
+            if (!input.name) return;
+            fields['segment_review::' + segmentId + '::' + input.name] = input.value || '';
+            if (!detail.hidden && detail.classList.contains('active')) {
+                fields[input.name] = input.value || '';
+            }
+        });
+    });
+    if (
+        existing.field_document_review_confirmed === 'true' ||
+        (window.__batchOcrConfirmedDocumentIds && window.__batchOcrConfirmedDocumentIds[id])
+    ) {
+        fields.field_document_review_confirmed = 'true';
+    }
+    cache[id] = fields;
+    window.__batchReviewFieldCache = cache;
+    if (window.flushBatchReviewState) {
+        window.flushBatchReviewState();
+    } else {
+        var reviewState = document.getElementById('field-review-state-json');
+        if (reviewState) reviewState.value = JSON.stringify(cache);
+    }
+    return true;
 };
 
 function setBatchOcrOptionStatus(option, confirmed) {
@@ -1287,9 +1352,11 @@ function setBatchOcrOptionStatus(option, confirmed) {
 
 function syncBatchOcrConfirmedState() {
     var confirmedMap = batchOcrConfirmedMap();
+    var visitedMap = batchOcrVisitedMap();
     window.mergeBatchOcrConfirmedIntoReviewCache && window.mergeBatchOcrConfirmedIntoReviewCache();
     var options = batchOcrDocumentOptions();
     var confirmedCount = 0;
+    var visitedCount = 0;
     options.forEach(function(option) {
         var fileId = String(option.getAttribute('data-file-id') || '');
         var confirmed = !!confirmedMap[fileId] || option.getAttribute('data-review-status') === 'confirmed';
@@ -1297,6 +1364,7 @@ function syncBatchOcrConfirmedState() {
             confirmedMap[fileId] = true;
             confirmedCount += 1;
         }
+        if (visitedMap[fileId]) visitedCount += 1;
         setBatchOcrOptionStatus(option, confirmed);
     });
     var count = document.getElementById('batch-ocr-confirmed-count');
@@ -1308,7 +1376,11 @@ function syncBatchOcrConfirmedState() {
         currentStatus.classList.toggle('confirmed', activeConfirmed);
         currentStatus.classList.toggle('pending', !activeConfirmed);
     }
-    return { confirmedCount: confirmedCount, total: options.length };
+    return {
+        confirmedCount: confirmedCount,
+        visitedCount: visitedCount,
+        total: options.length
+    };
 }
 
 window.updateBatchOcrConfirmButton = function(idx, total) {
@@ -1316,18 +1388,18 @@ window.updateBatchOcrConfirmButton = function(idx, total) {
     var text = document.getElementById('batch-ocr-confirm-text');
     if (!button || !text) return;
     var state = syncBatchOcrConfirmedState();
-    var confirmedCount = state.confirmedCount;
+    var visitedCount = state.visitedCount;
     var totalCount = state.total || total || 0;
     var confirmNextLabel = button.getAttribute('data-confirm-next-label') || 'Confirm & Next';
     var completeLabel = button.getAttribute('data-complete-label') || 'Complete Review';
     var finishTemplate = button.getAttribute('data-finish-count-template') || completeLabel + ' ({count}/{total})';
-    var allConfirmed = totalCount > 0 && confirmedCount >= totalCount;
-    var label = allConfirmed
-        ? finishTemplate.replace('{count}', String(confirmedCount)).replace('{total}', String(totalCount))
+    var allReviewed = totalCount > 0 && visitedCount >= totalCount;
+    var label = allReviewed
+        ? finishTemplate.replace('{count}', String(visitedCount)).replace('{total}', String(totalCount))
         : confirmNextLabel;
     text.textContent = label;
     button.setAttribute('aria-label', label);
-    button.classList.toggle('finish-confirmed', allConfirmed);
+    button.classList.toggle('finish-confirmed', allReviewed);
 };
 
 window.setBatchOcrConfirmBusy = function(isBusy) {
@@ -1371,29 +1443,86 @@ function batchOcrFinalSubmitEventMatches(event) {
     return !!(target.closest && target.closest('#verification-container'));
 }
 
-function batchOcrFinalSubmitErrorCode(event) {
+function batchOcrFinalSubmitPayload(event) {
     var xhr = event && event.detail ? event.detail.xhr : null;
-    if (!xhr || !xhr.responseText) return '';
+    if (!xhr || !xhr.responseText) return {};
     try {
         var payload = JSON.parse(xhr.responseText);
-        return String(payload && payload.code ? payload.code : '');
+        return payload && typeof payload === 'object' ? payload : {};
     } catch (_error) {
-        return '';
+        return {};
     }
 }
 
-window.showBatchOcrFinalSubmitError = function(code) {
+function clearBatchOcrRoleConflictMarkers() {
+    batchOcrDocumentOptions().forEach(function(option) {
+        option.classList.remove('role-conflict');
+        option.removeAttribute('aria-invalid');
+    });
+}
+
+window.openBatchOcrRoleConflictDocument = function() {
+    var button = document.getElementById('batch-ocr-submit-error-open-document');
+    var fileId = button ? String(button.getAttribute('data-file-id') || '') : '';
+    var option = fileId
+        ? document.querySelector('[data-batch-ocr-doc-option][data-file-id="' + fileId + '"]')
+        : null;
+    if (option && window.switchVerifyDocumentOption) {
+        window.switchVerifyDocumentOption(option);
+    }
+};
+
+window.showBatchOcrFinalSubmitError = function(result) {
     var alert = document.getElementById('batch-ocr-submit-error');
     var message = document.getElementById('batch-ocr-submit-error-message');
+    var openDocument = document.getElementById('batch-ocr-submit-error-open-document');
     if (!alert || !message) return;
+    var payload = typeof result === 'string' ? { code: result } : (result || {});
+    var code = String(payload.code || '');
     var draftCodes = {
         invalid_ocr_review_draft_revisions: true,
         missing_ocr_review_draft_revisions: true,
         ocr_review_draft_binding_unavailable: true,
         ocr_review_draft_revision_conflict: true
     };
+    clearBatchOcrRoleConflictMarkers();
+    if (openDocument) {
+        openDocument.hidden = true;
+        openDocument.removeAttribute('data-file-id');
+    }
+    var roleText = alert.getAttribute('data-role-conflict-message');
+    if (code === 'review_role_state_conflict') {
+        var conflicts = Array.isArray(payload.conflicts) ? payload.conflicts : [];
+        var conflictCodes = {};
+        var targetFileId = '';
+        conflicts.forEach(function(conflict) {
+            var conflictCode = String(conflict && conflict.code ? conflict.code : '');
+            var fileId = String(conflict && conflict.file_id ? conflict.file_id : '');
+            if (conflictCode) conflictCodes[conflictCode] = true;
+            if (!fileId || fileId === '0') return;
+            if (!targetFileId) targetFileId = fileId;
+            var option = document.querySelector(
+                '[data-batch-ocr-doc-option][data-file-id="' + fileId + '"]'
+            );
+            if (option) {
+                option.classList.add('role-conflict');
+                option.setAttribute('aria-invalid', 'true');
+            }
+        });
+        roleText = conflictCodes.primary_segment_missing
+            ? alert.getAttribute('data-role-missing-message')
+            : conflictCodes.multiple_primary_segments
+                ? alert.getAttribute('data-role-multiple-message')
+                : conflicts.length
+                    ? alert.getAttribute('data-role-mismatch-message')
+                    : roleText;
+        if (openDocument && targetFileId) {
+            openDocument.setAttribute('data-file-id', targetFileId);
+            openDocument.hidden = false;
+        }
+    }
     var text = code === 'review_role_state_conflict'
-        ? alert.getAttribute('data-role-conflict-message')
+        ? roleText
         : draftCodes[code]
             ? alert.getAttribute('data-draft-conflict-message')
             : alert.getAttribute('data-generic-message');
@@ -1405,6 +1534,7 @@ window.showBatchOcrFinalSubmitError = function(code) {
 window.clearBatchOcrFinalSubmitError = function() {
     var alert = document.getElementById('batch-ocr-submit-error');
     if (alert) alert.hidden = true;
+    clearBatchOcrRoleConflictMarkers();
 };
 
 window.resetBatchOcrFinalSubmitGate = function() {
@@ -1418,7 +1548,7 @@ if (!window.__batchOcrFinalSubmitResetHandlersRegistered) {
     document.addEventListener('htmx:responseError', function(event) {
         if (batchOcrFinalSubmitEventMatches(event)) {
             if (window.__batchOcrFinalSubmitInFlight) {
-                window.showBatchOcrFinalSubmitError(batchOcrFinalSubmitErrorCode(event));
+                window.showBatchOcrFinalSubmitError(batchOcrFinalSubmitPayload(event));
             }
             window.resetBatchOcrFinalSubmitGate();
         }
@@ -1540,6 +1670,9 @@ window.switchVerifyDocumentOption = function(option) {
             }).catch(function() {
                 window.__batchVerifySwitchPending = false;
                 window.setBatchOcrConfirmBusy(false);
+                window.showBatchOcrFinalSubmitError && window.showBatchOcrFinalSubmitError(
+                    'ocr_document_switch_failed'
+                );
             });
         } else {
             window.__batchVerifySwitchPending = false;
@@ -1559,6 +1692,7 @@ window.markBatchOcrDocumentConfirmed = function(fileId) {
     var id = fileId ? String(fileId) : batchOcrActiveFileId();
     if (!id) return;
     batchOcrConfirmedMap()[id] = true;
+    batchOcrVisitedMap()[id] = true;
     var cache = window.__batchReviewFieldCache || {};
     cache[id] = cache[id] || {};
     cache[id].field_document_review_confirmed = 'true';
@@ -1570,17 +1704,23 @@ window.markBatchOcrDocumentConfirmed = function(fileId) {
 window.markUntouchedBatchReviewFieldsVerified = function() {
     var panel = document.getElementById('document-evidence-panel');
     if (!panel) return;
-    panel.querySelectorAll('[data-material-field-state-control="true"]').forEach(function(stateControl) {
+    panel.querySelectorAll(
+        '[data-material-field-state-control="true"], [data-verification-state-control="true"]'
+    ).forEach(function(stateControl) {
         if (!String(stateControl.value || '').trim()) stateControl.value = 'verified';
     });
 };
 
-window.findNextUnconfirmedBatchOcrDocument = function() {
+window.findNextUnreviewedBatchOcrDocument = function() {
     var options = batchOcrDocumentOptions();
-    for (var i = 0; i < options.length; i += 1) {
-        if (options[i].getAttribute('data-review-status') !== 'confirmed') {
-            return options[i];
-        }
+    if (!options.length) return null;
+    var visitedMap = batchOcrVisitedMap();
+    var activeIndex = options.indexOf(batchOcrActiveOption());
+    if (activeIndex < 0) activeIndex = -1;
+    for (var offset = 1; offset <= options.length; offset += 1) {
+        var option = options[(activeIndex + offset) % options.length];
+        var fileId = String(option.getAttribute('data-file-id') || '');
+        if (!visitedMap[fileId]) return option;
     }
     return null;
 };
@@ -1600,40 +1740,61 @@ window.handleBatchOcrReviewSubmit = function(event) {
         return false;
     }
     window.clearBatchOcrFinalSubmitError && window.clearBatchOcrFinalSubmitError();
+    window.markUntouchedBatchReviewFieldsVerified && window.markUntouchedBatchReviewFieldsVerified();
     if (window.batchOcrActiveReviewHasBlockers && window.batchOcrActiveReviewHasBlockers()) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         return false;
     }
-    window.markUntouchedBatchReviewFieldsVerified && window.markUntouchedBatchReviewFieldsVerified();
+    if (window.setBatchGoodsReviewed) window.setBatchGoodsReviewed(true);
     if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
+    else if (window.captureBatchOcrReviewFieldsFromDom) {
+        window.captureBatchOcrReviewFieldsFromDom(batchOcrActiveFileId());
+    }
     window.markBatchOcrDocumentConfirmed(batchOcrActiveFileId());
-    var nextOption = window.findNextUnconfirmedBatchOcrDocument();
+    var nextOption = window.findNextUnreviewedBatchOcrDocument();
     var state = syncBatchOcrConfirmedState();
-    if (!nextOption && state.total > 0 && state.confirmedCount >= state.total) {
+    if (!nextOption && state.total > 0 && state.visitedCount >= state.total) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         var form = button ? button.closest('form') : null;
         if (!form && event && event.target && event.target.tagName === 'FORM') form = event.target;
         if (form) {
             window.__batchOcrFinalSubmitInFlight = true;
             window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(true);
-            var flushBatchOcrDraftForFinalSubmit = window.flushBatchOcrDraftForFinalSubmit;
             var submitFinalReview = function() {
+                if (window.htmx && typeof window.htmx.ajax === 'function') {
+                    var htmxTarget = document.querySelector(form.getAttribute('hx-target')) || form;
+                    var request = window.htmx.ajax('POST', form.getAttribute('hx-post'), {
+                        source: form,
+                        target: htmxTarget,
+                        swap: htmxTarget === form ? 'outerHTML' : 'innerHTML'
+                    });
+                    if (request && typeof request.catch === 'function') {
+                        request.catch(function() {
+                            window.showBatchOcrFinalSubmitError && window.showBatchOcrFinalSubmitError('');
+                            window.resetBatchOcrFinalSubmitGate && window.resetBatchOcrFinalSubmitGate();
+                        });
+                    }
+                    return;
+                }
                 window.__batchOcrAllowFinalSubmit = true;
-                if (typeof form.requestSubmit === 'function') form.requestSubmit();
-                else form.submit();
+                if (typeof form.requestSubmit === 'function') {
+                    // Some browsers do not dispatch a useful submit event for a
+                    // form whose only visible action has type="button". Supply
+                    // an explicit, temporary submitter so HTMX receives the
+                    // native form submit exactly once.
+                    var submitter = document.createElement('button');
+                    submitter.type = 'submit';
+                    submitter.hidden = true;
+                    form.appendChild(submitter);
+                    form.requestSubmit(submitter);
+                    submitter.remove();
+                } else form.submit();
             };
-            if (typeof flushBatchOcrDraftForFinalSubmit === 'function') {
-                Promise.resolve(flushBatchOcrDraftForFinalSubmit()).then(
-                    submitFinalReview
-                ).catch(function() {
-                    window.showBatchOcrFinalSubmitError && window.showBatchOcrFinalSubmitError(
-                        'ocr_review_draft_revision_conflict'
-                    );
-                    window.resetBatchOcrFinalSubmitGate && window.resetBatchOcrFinalSubmitGate();
-                });
-            } else {
-                submitFinalReview();
-            }
+            // The authoritative confirmation request contains the complete
+            // active form plus the cached state for every reviewed document.
+            // Submitting it directly avoids a second autosave promise that can
+            // leave the final action permanently busy.
+            submitFinalReview();
         }
         return false;
     }
@@ -2457,11 +2618,12 @@ def _review_state_from_form(
             continue
         if not isinstance(raw_fields, dict):
             continue
-        state[file_id] = {
+        submitted_fields = {
             str(key): value
             for key, value in raw_fields.items()
             if isinstance(key, str) and isinstance(value, (str, int, float, bool))
         }
+        state[file_id] = {**state.get(file_id, {}), **submitted_fields}
     return state
 
 
@@ -2522,6 +2684,33 @@ _REVIEWED_GOODS_DESCRIPTION_RE = re.compile(r"^field_goods_candidate_(\d+)$")
 _REVIEW_SEGMENT_FIELD_RE = re.compile(
     r"^field_segment_(\d+)_(?:segment_id|document_type|role|primary|ignore)$"
 )
+
+
+def _confirm_goods_for_confirmed_documents(
+    review_state: dict[int, dict[str, object]],
+) -> None:
+    """Bind document confirmation to the visible extracted goods rows.
+
+    The global OCR confirmation is the reviewer's explicit approval of the
+    current document surface. Persist the separate goods-row audit marker when
+    that surface contains extracted rows so invoice construction cannot reject
+    the already-confirmed document later in the workflow.
+    """
+
+    for fields in review_state.values():
+        if not _review_confirmation_truthy(
+            fields.get("field_document_review_confirmed")
+        ):
+            continue
+        has_goods_rows = any(
+            _REVIEWED_GOODS_DESCRIPTION_RE.fullmatch(str(key)) is not None
+            for key in fields
+        )
+        removed_all = _review_confirmation_truthy(
+            fields.get("field_goods_candidates_removed_all")
+        )
+        if has_goods_rows or removed_all:
+            fields["field_goods_candidates_reviewed"] = "true"
 
 
 class _ReviewRoleStateConflict(ValueError):
@@ -2694,10 +2883,23 @@ def _validate_review_role_state(
                 for file_id, segment_id in primary_segments
             )
         else:
+            uploaded_primary_ids = [
+                file_id
+                for row in files
+                if bool(_batch_row_value(row, "is_primary", False))
+                and (file_id := _batch_row_id(row)) is not None
+            ]
+            missing_file_id = (
+                uploaded_primary_ids[0]
+                if len(uploaded_primary_ids) == 1
+                else 0
+            )
             conflicts.append(
                 {
-                    "file_id": 0,
-                    "segment_id": "",
+                    "file_id": missing_file_id,
+                    "segment_id": (
+                        f"file:{missing_file_id}" if missing_file_id else ""
+                    ),
                     "field": "field_segment_role",
                     "code": "primary_segment_missing",
                 }
@@ -2839,6 +3041,21 @@ def _inputs_with_reviewed_goods(
     primary_indexes = [
         index for index in eligible_indexes if inputs[index].is_primary
     ]
+    supporting_roles = {
+        DocumentRole.SUPPORTING_TRANSPORT,
+        DocumentRole.SUPPORTING_ORIGIN,
+        DocumentRole.SUPPORTING_PACKING,
+        DocumentRole.SUPPORTING_VALUATION,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        DocumentRole.IGNORE,
+    }
+    if not primary_indexes and all(
+        inputs[index].confirmed_role in supporting_roles
+        for index in eligible_indexes
+    ):
+        # Supporting invoices may expose reviewed rows for verification, but those
+        # rows must not compete with the packet's separately reviewed primary.
+        return inputs
     if len(primary_indexes) != 1:
         raise _ReviewedGoodsPrimaryBindingError(
             "Reviewer-confirmed goods require exactly one primary commercial "
@@ -3031,6 +3248,16 @@ def _segment_review_fields_for_file(
         for key in form.keys():
             if str(key).startswith("field_segment_"):
                 fields[str(key)] = form[key]
+    if _review_confirmation_truthy(
+        review_state.get(file_id, {}).get("field_document_review_confirmed")
+    ):
+        segment_indexes = {
+            match.group(1)
+            for key in fields
+            if (match := re.match(r"field_segment_(\d+)_", str(key))) is not None
+        }
+        for segment_index in segment_indexes:
+            fields[f"field_segment_{segment_index}_review_confirmed"] = "true"
     return fields
 
 
@@ -3712,9 +3939,9 @@ def _primary_verified_invoice_text(
         form: Submitted verification form data.
 
     Returns:
-        Verified primary goods document context. When reviewer line-item fields
-        are present, they are prepended as a verified summary so batch
-        extraction uses the human-reviewed lines as the source of truth.
+        Verified primary OCR context only. Reviewer fields travel through the
+        typed review snapshot and are never serialized back into extraction
+        text, preventing a second extraction of summary and source content.
     """
 
     def verified_primary_context(file_record: dict) -> str:
@@ -3728,25 +3955,14 @@ def _primary_verified_invoice_text(
         if not text:
             return ""
 
-        summary_lines = _field_summary_lines_from_mapping(
-            (review_state or {}).get(file_id, {})
-        )
-        if not summary_lines and file_id == active_file_id and submitted_summary:
-            summary_lines = submitted_summary
-        if not summary_lines:
-            return text
         filename = str(file_record["filename"])
-        return (
-            f"--- {filename} ---\n"
-            f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
-            f"LINE ITEMS / RAW CONTENT:\n{text}"
-        )
+        return f"--- {filename} ---\n{text}"
 
     primary_name = shipment_bundle.primary_goods_document
     primary_scope_names = shipment_bundle.primary_invoice_scope_documents()
     if primary_name:
         if ocr_page_text_cache is not None and triage_cache is not None and form is not None:
-            segment_inputs, segment_text_by_filename = _segment_inputs_from_verified_context(
+            _segment_inputs, segment_text_by_filename = _segment_inputs_from_verified_context(
                 files,
                 active_file_id,
                 active_ocr_text,
@@ -3757,34 +3973,12 @@ def _primary_verified_invoice_text(
                 review_state or {},
                 form,
             )
-            segment_inputs_by_filename = {
-                document_input.filename: document_input
-                for document_input in segment_inputs
-            }
             scoped_sections: list[str] = []
             for scoped_name in primary_scope_names or [primary_name]:
                 segment_text = segment_text_by_filename.get(scoped_name)
                 if not segment_text:
                     continue
-                segment_input = segment_inputs_by_filename.get(scoped_name)
-                source_file_id = segment_input.source_file_id if segment_input else None
-                summary_lines = (
-                    _field_summary_lines_from_mapping(
-                        (review_state or {}).get(int(source_file_id), {})
-                    )
-                    if source_file_id is not None
-                    else []
-                )
-                if not summary_lines and source_file_id == active_file_id and submitted_summary:
-                    summary_lines = submitted_summary
-                if summary_lines:
-                    scoped_sections.append(
-                        f"--- {scoped_name} ---\n"
-                        f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
-                        f"LINE ITEMS / RAW CONTENT:\n{segment_text}"
-                    )
-                else:
-                    scoped_sections.append(f"--- {scoped_name} ---\n{segment_text}")
+                scoped_sections.append(f"--- {scoped_name} ---\n{segment_text}")
             if scoped_sections:
                 return "\n\n".join(scoped_sections)
         scoped_file_sections: list[str] = []
@@ -4189,60 +4383,35 @@ async def post(request, lang: str, session):
 
 
 @rt("/session/clear")
-async def post(session):
-    session_id = session.get("session_id") or ""
-    queued_files = list(get_session_batch_files(session_id))
+async def post(request, session):
+    previous_session_id = session.get("session_id") or ""
+    queued_files = list(get_session_batch_files(previous_session_id))
     if queued_files:
         _emit_broker_event(
             build_broker_workflow_event(
                 event_name=BrokerWorkflowEventName.STEP_ABANDONED,
-                session_id=session_id,
+                session_id=previous_session_id,
                 upload_count=len(queued_files),
                 document_types=_batch_document_types(queued_files),
                 abandoned_step=BrokerWorkflowStep.UPLOAD,
             )
         )
-    if batch_retention_service is not None:
-        retention_result = batch_retention_service.clear_owner(
-            owner_id=session_id,
-            tenant_id="default",
-        )
-        if getattr(retention_result, "retained_for_protection", False):
-            return PlainTextResponse(
-                "This session contains records under retention protection and "
-                "cannot be cleared.",
-                status_code=409,
-            )
-        if getattr(retention_result, "work_pending", False):
-            return PlainTextResponse(
-                "Active packet processing is still stopping. Retry this action.",
-                status_code=503,
-            )
-        if getattr(retention_result, "purge_pending", False):
-            return PlainTextResponse(
-                "The session records were deleted, but derivative cleanup is "
-                "still pending. Retry this action.",
-                status_code=503,
-            )
-    else:
-        scoped_clear = getattr(batch_files, "clear_owner", None)
-        if callable(scoped_clear):
-            scoped_clear(session_id, tenant_id="default")
-        else:
-            safe_delete(batch_files, session_id)
-        _clear_session_ocr_cache(session_id)
-        batch_processor.clear_owner_jobs(owner_id=session_id, tenant_id="default")
-
-    safe_delete(messages, session_id)
+    # A new browser workflow rotates identity; it is not a records-deletion
+    # request. Retained audit history therefore cannot block this action.
+    new_session_id = str(uuid.uuid4())
+    session["session_id"] = new_session_id
+    _clear_session_ocr_cache(previous_session_id)
+    assistant.clear_session(previous_session_id)
+    session.pop("trade_direction", None)
     messages.insert(
         role="assistant",
         content="welcome",
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
-        session_id=session_id,
+        session_id=new_session_id,
     )
-    assistant.clear_session(session_id)
-    session.pop("trade_direction", None)
 
+    if request.headers.get("HX-Request", "").strip().casefold() == "true":
+        return Response(status_code=204, headers={"HX-Redirect": "/"})
     return RedirectResponse(url="/", status_code=303)
 
 
@@ -5917,6 +6086,47 @@ def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | Non
     return batch_processor.get_job(job_id, owner_id=owner_id, tenant_id="default")
 
 
+def _packet_review_fallback_document_file_id(job: BatchJob) -> int | None:
+    """Return the primary linked OCR source when no packet snapshot exists."""
+
+    linked_file_ids = batch_files.file_ids_for_job(
+        job.job_id,
+        owner_id=job.owner_id,
+        tenant_id=job.tenant_id,
+    )
+    if linked_file_ids:
+        linked = set(linked_file_ids)
+        files = [
+            row
+            for row in get_session_batch_files(job.owner_id)
+            if _batch_row_id(row) in linked
+        ]
+        ordered_files = _ordered_ocr_batch_files(files)
+        if ordered_files:
+            return _batch_row_id(ordered_files[0])
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return None
+    source_documents = [
+        document
+        for document in bundle.documents
+        if document.source_file_id is not None
+    ]
+    if not source_documents:
+        return None
+    primary = next(
+        (
+            document
+            for document in source_documents
+            if getattr(document.role, "value", document.role)
+            == "primary_goods_invoice"
+        ),
+        source_documents[0],
+    )
+    return int(primary.source_file_id)
+
+
 def _save_authorized_batch_job(job: BatchJob) -> None:
     """Persist a route mutation through the processor's authoritative store."""
 
@@ -6326,14 +6536,14 @@ async def _finalize_confirmed_batch_job(
             request.job_id,
             stage=PacketFinalizationStage.INVOICE_BUILD,
             percent=95,
-            safe_message="Reusing unchanged verified packet artifacts.",
+            safe_message=t("batch.packet_stage_reuse"),
             cache_reused=True,
         )
         await _run_packet_finalization_stage(
             request,
             stage=PacketFinalizationStage.INVOICE_BUILD,
             percent=98,
-            safe_message="Starting declaration analysis.",
+            safe_message=t("batch.packet_stage_start_analysis"),
             operation=lambda: _start_finalized_packet_pipeline(
                 request.job_id, cached_invoice
             ),
@@ -6344,7 +6554,7 @@ async def _finalize_confirmed_batch_job(
         request,
         stage=PacketFinalizationStage.TRIAGE,
         percent=10,
-        safe_message="Reviewing confirmed document roles.",
+        safe_message=t("batch.packet_stage_triage"),
         operation=lambda: _triage_confirmed_packet(request),
     )
 
@@ -6353,7 +6563,7 @@ async def _finalize_confirmed_batch_job(
         request,
         stage=PacketFinalizationStage.RECONCILIATION,
         percent=45,
-        safe_message="Reconciling verified shipment documents.",
+        safe_message=t("batch.packet_stage_reconciliation"),
         operation=lambda: asyncio.to_thread(
             _build_verified_documents_context,
             files,
@@ -6377,7 +6587,7 @@ async def _finalize_confirmed_batch_job(
         request,
         stage=PacketFinalizationStage.RECONCILIATION,
         percent=62,
-        safe_message="Extracting structured facts from the reviewed packet.",
+        safe_message=t("batch.packet_stage_extraction"),
         operation=lambda: _enrich_finalized_shipment_bundle(
             request,
             active_file_id=active_file_id,
@@ -6388,7 +6598,7 @@ async def _finalize_confirmed_batch_job(
         request,
         stage=PacketFinalizationStage.VALIDATION,
         percent=75,
-        safe_message="Validating the reconciled packet.",
+        safe_message=t("batch.packet_stage_validation"),
         operation=lambda: asyncio.to_thread(
             DocumentValidationEngine().validate, shipment_bundle
         ),
@@ -6397,7 +6607,7 @@ async def _finalize_confirmed_batch_job(
         request,
         stage=PacketFinalizationStage.INVOICE_BUILD,
         percent=90,
-        safe_message="Preparing the declaration decision pipeline.",
+        safe_message=t("batch.packet_stage_invoice_build"),
         operation=lambda: asyncio.to_thread(
             _build_finalized_uploaded_invoice,
             request,
@@ -6423,7 +6633,7 @@ async def _finalize_confirmed_batch_job(
         request,
         stage=PacketFinalizationStage.INVOICE_BUILD,
         percent=98,
-        safe_message="Starting declaration analysis.",
+        safe_message=t("batch.packet_stage_start_analysis"),
         operation=lambda: _start_finalized_packet_pipeline(request.job_id, invoice),
     )
 
@@ -6859,6 +7069,46 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     return text_data
 
 
+async def _recover_persisted_ocr_runtime(row: object, session_id: str) -> bool:
+    """Rebuild process-local review caches from durable OCR after a restart."""
+
+    file_id = _batch_row_id(row)
+    if file_id is None:
+        return False
+    state = _ocr_execution_state.get(file_id)
+    if state is not None and state.status in {
+        OcrExecutionStatus.COMPLETED,
+        OcrExecutionStatus.FAILED,
+        OcrExecutionStatus.TIMED_OUT,
+    }:
+        return True
+    persisted_artifact = _load_persisted_ocr_artifact(row)
+    if persisted_artifact is None or not persisted_artifact.normalized_text.strip():
+        return False
+    try:
+        text_data = await _ocr_and_triage_batch_file(row, session_id)
+    except Exception as exc:
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            "app.ocr_restart_recovery_failed",
+            error=exc,
+        )
+        return False
+    if not text_data.strip():
+        return False
+    _record_ocr_execution_state(
+        OcrFileExecutionState(
+            file_id=file_id,
+            status=OcrExecutionStatus.COMPLETED,
+            attempts=0,
+            max_attempts=get_settings().ocr_file_retry_attempts,
+            cache_hit=True,
+        )
+    )
+    return True
+
+
 def _declaration_lineage_for_files(files: list[object]) -> list[DeclarationEvidenceLineage]:
     """Parse immutable declaration lineage stored with batch files.
 
@@ -7093,6 +7343,41 @@ async def post(request, session):
         return ErrorState(user_msg, cid)
 
 
+def _ocr_verification_panel_for_file(
+    file_id: int,
+    files: list[object],
+    session_id: str,
+) -> object:
+    """Return the complete OCR verification panel for one session-owned file."""
+
+    active_file = next(
+        (row for row in files if _batch_row_id(row) == file_id),
+        None,
+    )
+    if active_file is None:
+        return PlainTextResponse("File not found", status_code=404)
+    text_data = _ocr_cache.get(file_id, "") or _ocr_failure_text_cache.get(
+        file_id,
+        t("ocr.manual_review_fallback"),
+    )
+    review_state = _stored_review_state(files)
+    return OcrVerificationPanel(
+        file_id,
+        extracted_text=text_data,
+        session_id=session_id,
+        evidence_bundle=_document_bundle_cache.get(file_id),
+        triage_result=_triage_cache.get(file_id),
+        page_results=_ocr_page_result_cache.get(file_id),
+        review_state=review_state,
+        draft_revision=_bound_review_draft_revision_from_row(active_file),
+        draft_revisions=_bound_review_draft_revisions(files),
+        batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
+            files,
+            review_state,
+        ),
+    )
+
+
 @rt("/batch/ocr/run")
 async def get(session):
     session_id = session.get("session_id") or ""
@@ -7108,35 +7393,62 @@ async def get(session):
     ordered_ocr_files = _ordered_ocr_batch_files(files)
     if not ordered_ocr_files:
         return t("batch.empty_queue")
-    if not any(
-        _batch_row_id(row) in _ocr_execution_state for row in ordered_ocr_files
-    ):
+    if not _ocr_packet_is_terminal(files):
         _start_ocr_batch_tasks(files, session_id)
     if not _ocr_packet_is_terminal(files):
         return _ocr_loading_container_for_files(files)
 
     primary_id = _batch_row_id(primary_file)
-    text_data = _ocr_cache.get(primary_id or -1, "") or _ocr_failure_text_cache.get(
-        primary_id or -1,
-        t("ocr.manual_review_fallback"),
+    if primary_id is None:
+        return PlainTextResponse("File not found", status_code=404)
+    return _ocr_verification_panel_for_file(primary_id, files, session_id)
+
+
+@rt("/batch/ocr/review/{file_id}")
+async def get(file_id: int, session):
+    """Open a specific uploaded document from packet-review triage."""
+
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
+    active_file = _get_session_batch_file(session_id, file_id)
+    if active_file is None:
+        return PlainTextResponse("File not found", status_code=404)
+    state = _ocr_execution_state.get(file_id)
+    if state is None and file_id not in _ocr_cache and file_id not in _ocr_failure_text_cache:
+        await _recover_persisted_ocr_runtime(active_file, session_id)
+        state = _ocr_execution_state.get(file_id)
+    has_reviewable_ocr = bool(
+        _ocr_cache.get(file_id)
+        or _ocr_failure_text_cache.get(file_id)
+        or (
+            state is not None
+            and state.status
+            in {
+                OcrExecutionStatus.COMPLETED,
+                OcrExecutionStatus.FAILED,
+                OcrExecutionStatus.TIMED_OUT,
+            }
+        )
+    )
+    if not has_reviewable_ocr:
+        _start_ocr_batch_tasks(files, session_id)
+        return _ocr_loading_container_for_files(files), Template(WorkflowHeader("verify"))
+    return (
+        _ocr_verification_panel_for_file(file_id, files, session_id),
+        Template(WorkflowHeader("verify")),
     )
 
-    review_state = _stored_review_state(files)
-    return OcrVerificationPanel(
-        primary_file["id"],
-        extracted_text=text_data,
-        session_id=session_id,
-        evidence_bundle=_document_bundle_cache.get(int(primary_file["id"])),
-        triage_result=_triage_cache.get(int(primary_file["id"])),
-        page_results=_ocr_page_result_cache.get(int(primary_file["id"])),
-        review_state=review_state,
-        draft_revision=_bound_review_draft_revision_from_row(primary_file),
-        draft_revisions=_bound_review_draft_revisions(files),
-        batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
-            files,
-            review_state,
-        ),
-    )
+
+@rt("/batch/packet-review/document/{file_id}")
+async def get(file_id: int, session):
+    """Open a session-owned packet document in the batch detail side sheet."""
+
+    session_id = session.get("session_id") or ""
+    active_file = _get_session_batch_file(session_id, file_id)
+    if active_file is None:
+        return PlainTextResponse("File not found", status_code=404)
+    filename = str(_batch_row_value(active_file, "filename", "") or "")
+    return PacketReviewDocumentPanel(file_id, filename)
 
 
 @rt("/batch/ocr/retry")
@@ -7328,11 +7640,13 @@ async def post(request, session):
 
     active_file_id = _active_document_id_from_form(form)
     review_state = _review_state_from_form(form, files)
+    _confirm_goods_for_confirmed_documents(review_state)
+    pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
     try:
         reviewed_primary_file_id = _validate_review_role_state(
             files,
             review_state,
-            require_exactly_one_primary=True,
+            require_exactly_one_primary=not pending_review_ids,
         )
     except _ReviewRoleStateConflict as exc:
         return JSONResponse(
@@ -7450,6 +7764,12 @@ async def post(request, session):
         )
 
     form_snapshot = {str(key): form.get(key) for key in form.keys()}
+    form_snapshot["field_review_state_json"] = json.dumps(
+        review_state,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     file_snapshot = tuple(
         dict(row) if isinstance(row, Mapping) else row for row in files
     )
@@ -7696,6 +8016,9 @@ async def get(file_id: int, session):
         return PlainTextResponse("File not found", status_code=404)
 
     state = _ocr_execution_state.get(file_id)
+    if state is None:
+        await _recover_persisted_ocr_runtime(active_file, session_id)
+        state = _ocr_execution_state.get(file_id)
     if state is None or state.status not in {
         OcrExecutionStatus.COMPLETED,
         OcrExecutionStatus.FAILED,
@@ -7758,14 +8081,12 @@ def get(job_id: str, session=None):
             PacketFinalizationStatus.FAILED,
         }:
             return Div(
-                PacketReviewSummaryPanel(job, show_source_surface=False),
-                Button(
-                    t("btn.try_again"),
-                    type="button",
-                    cls="btn btn-primary mt-3",
-                    hx_get="/batch/ocr/run",
-                    hx_target="#batch-view",
-                    hx_swap="innerHTML",
+                PacketReviewSummaryPanel(
+                    job,
+                    show_source_surface=True,
+                    fallback_document_file_id=(
+                        _packet_review_fallback_document_file_id(job)
+                    ),
                 ),
                 Template(WorkflowHeader("review")),
                 id="upload-progress-container",
@@ -7848,7 +8169,10 @@ def get(job_id: str, session=None):
     job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Batch job not found", status_code=404)
-    return PacketReviewSummaryPanel(job)
+    return PacketReviewSummaryPanel(
+        job,
+        fallback_document_file_id=_packet_review_fallback_document_file_id(job),
+    )
 
 
 @rt("/batch/packet-review/{job_id}/surface")
@@ -7972,9 +8296,36 @@ async def post(request, job_id: str, session=None):
     current_surface = build_packet_review_surface(
         job, artifact_loader=_ocr_layout_artifact_store.load
     )
+    is_packet_approval = (
+        command_type == ReviewCommandType.APPROVE_DOMAIN and target_id == "packet"
+    )
+    if is_packet_approval and current_surface.is_approved:
+        if job.status in {
+            JobStatus.AWAITING_REVIEW,
+            JobStatus.BLOCKED_BEFORE_DECISION,
+            JobStatus.PROCESSING,
+        }:
+            try:
+                batch_processor.schedule_approved_job_resume(
+                    job.job_id,
+                    owner_id=job.owner_id,
+                    tenant_id=job.tenant_id,
+                )
+            except RuntimeError as exc:
+                return Response(
+                    content=to_xml(
+                        render_packet_review_surface(current_surface, error=str(exc))
+                    ),
+                    media_type="text/html",
+                    status_code=409,
+                )
+        return Response(
+            content="",
+            media_type="text/html",
+            headers={"HX-Redirect": f"/batch/status/{job_id}"},
+        )
     if (
-        command_type == ReviewCommandType.APPROVE_DOMAIN
-        and target_id == "packet"
+        is_packet_approval
         and not current_surface.can_approve
     ):
         return Response(
@@ -7997,6 +8348,12 @@ async def post(request, job_id: str, session=None):
             reason=reason,
             after_value=after_value,
             description=_form_text(form, "description"),
+            quantity=_form_text(form, "quantity"),
+            unit=_form_text(form, "unit"),
+            unit_price=_form_text(form, "unit_price"),
+            line_value=_form_text(form, "line_value"),
+            currency=_form_text(form, "currency"),
+            origin_country=_form_text(form, "origin_country"),
             idempotency_key=_form_text(form, "idempotency_key"),
             field_key=field_key,
             related_target_ids=related_target_ids,
@@ -8050,6 +8407,11 @@ async def post(request, job_id: str, session=None):
                 media_type="text/html",
                 status_code=409,
             )
+        return Response(
+            content="",
+            media_type="text/html",
+            headers={"HX-Redirect": f"/batch/status/{job_id}"},
+        )
     return render_packet_review_surface(
         build_packet_review_surface(
             job, artifact_loader=_ocr_layout_artifact_store.load
@@ -8092,13 +8454,67 @@ async def post(request, job_id: str, session=None):
         )
     except ValueError as exc:
         return Response(
-            content=to_xml(PacketReviewQueuePanel(job, error=str(exc))),
+            content=to_xml(PacketReviewSummaryPanel(job, error=str(exc))),
             media_type="text/html",
             status_code=400,
         )
 
-    job.packet_review_queue = updated_queue
-    if action == "edit" and field_key:
+    modern_review = (
+        job.packet_snapshot_ledger is not None
+        and bool(job.packet_snapshot_ledger.snapshots)
+    )
+    modern_expected_revision: int | None = None
+    if modern_review:
+        expected_revision = (
+            job.packet_review_command_log.revision
+            if job.packet_review_command_log is not None
+            else job.packet_snapshot_ledger.current_snapshot.command_log_position
+        )
+        modern_expected_revision = expected_revision
+        typed_command = (
+            ReviewCommandType.CORRECT_FACT
+            if action == "edit" and field_key and corrected_value is not None
+            else ReviewCommandType.DISMISS_ISSUE
+        )
+        queue_item = next(
+            (item for item in updated_queue.items if item.issue_id == issue_id),
+            None,
+        )
+        if (
+            typed_command is ReviewCommandType.DISMISS_ISSUE
+            and queue_item is not None
+            and queue_item.severity == "blocking"
+        ):
+            return Response(
+                content=to_xml(
+                    PacketReviewSummaryPanel(
+                        job,
+                        error="Blocking evidence issues require a correction, not dismissal.",
+                    )
+                ),
+                media_type="text/html",
+                status_code=400,
+            )
+        job.packet_review_queue = updated_queue
+        try:
+            append_packet_review_command(
+                job,
+                actor_id=reviewer_id,
+                expected_revision=expected_revision,
+                command_type=typed_command,
+                target_id=field_key if typed_command is ReviewCommandType.CORRECT_FACT else issue_id,
+                reason=_form_text(form, "reason") or f"Legacy queue action: {action}",
+                after_value=corrected_value if typed_command is ReviewCommandType.CORRECT_FACT else None,
+                idempotency_key=correction_id,
+            )
+        except (ReviewRevisionConflict, ValueError, PermissionError) as exc:
+            return Response(
+                content=to_xml(PacketReviewSummaryPanel(job, error=str(exc))),
+                media_type="text/html",
+                status_code=409,
+            )
+    elif action == "edit" and field_key:
+        job.packet_review_queue = updated_queue
         _apply_packet_review_bundle_correction(
             job,
             field_key=field_key,
@@ -8114,17 +8530,69 @@ async def post(request, job_id: str, session=None):
                 field_key=field_key,
                 corrected_value=corrected_value,
             )
+    else:
+        job.packet_review_queue = updated_queue
     job.human_correction_events = append_human_correction_event(
         job.human_correction_events,
         event,
     )
-    _save_authorized_batch_job(job)
+    if modern_review and modern_expected_revision is not None:
+        if job.status in {
+            JobStatus.COMPLETE,
+            JobStatus.PROCESSING,
+            JobStatus.BLOCKED_BEFORE_DECISION,
+        }:
+            job.status = JobStatus.AWAITING_REVIEW
+        auto_handoff = False
+        if not packet_review_has_unresolved_actions(job):
+            approval_gate = build_material_approval_gate(job)
+            if approval_gate.can_approve:
+                approval_revision = (
+                    job.packet_review_command_log.revision
+                    if job.packet_review_command_log is not None
+                    else job.packet_snapshot_ledger.current_snapshot.command_log_position
+                )
+                append_packet_review_command(
+                    job,
+                    actor_id=reviewer_id,
+                    expected_revision=approval_revision,
+                    command_type=ReviewCommandType.APPROVE_DOMAIN,
+                    target_id="packet",
+                    reason="Reviewer completed all relevant packet review actions.",
+                    idempotency_key=f"{correction_id}:auto-approve",
+                )
+                job.error = None
+                auto_handoff = True
+        batch_processor.save_reviewed_job(
+            job,
+            expected_revision=modern_expected_revision,
+        )
+        if auto_handoff:
+            try:
+                batch_processor.schedule_approved_job_resume(
+                    job.job_id,
+                    owner_id=job.owner_id,
+                    tenant_id=job.tenant_id,
+                )
+            except RuntimeError as exc:
+                return Response(
+                    content=to_xml(PacketReviewSummaryPanel(job, error=str(exc))),
+                    media_type="text/html",
+                    status_code=409,
+                )
+            return Response(
+                content="",
+                media_type="text/html",
+                headers={"HX-Redirect": f"/batch/status/{job_id}"},
+            )
+    else:
+        _save_authorized_batch_job(job)
     logger.info(
         "Applied packet review queue action for job=%s action=%s",
         job_id,
         action,
     )
-    return PacketReviewQueuePanel(job)
+    return PacketReviewSummaryPanel(job)
 
 
 @rt("/batch/review/{job_id}/feedback")
@@ -8225,9 +8693,18 @@ async def get(request, job_id: str, cursor: int = 0, session=None):
                         item_dict = json_safe_model_payload(item)
                         item_dict.update(_review_grid_money_payload(item_dict))
                         try:
+                            row_payload = json_safe_mapping_payload(
+                                review_grid_row_payload(
+                                    i,
+                                    item,
+                                    packet_review_summary=result_review_packet_summary(current_job),
+                                    total_rows=len(current_items),
+                                )
+                            )
                             rows = _build_review_rows(job_id, [item])
                             row_html = str(rows[0]) if rows else ""
                         except Exception as row_exc:
+                            row_payload = {}
                             user_msg, _ = friendly_error(
                                 row_exc, extra_context="/batch/stream/{job_id} _build_review_rows"
                             )
@@ -8236,6 +8713,7 @@ async def get(request, job_id: str, cursor: int = 0, session=None):
                             cursor=i + 1,
                             index=i,
                             item=item_dict,
+                            row=row_payload,
                             html=row_html,
                         )
                         yield encode_batch_sse_event(item_event, event_id=item_event.cursor)
@@ -9442,12 +9920,17 @@ def _apply_packet_review_bundle_correction(
 
     if job.document_bundle is None or not field_key or corrected_value is None:
         return
+    normalized_value = _packet_review_bundle_correction_value(
+        job,
+        field_key=field_key,
+        corrected_value=corrected_value,
+    )
     result = apply_review_corrections(
         job.document_bundle,
         [
             ReviewFieldCorrection(
                 field_key=field_key,
-                corrected_value=corrected_value,
+                corrected_value=normalized_value,
                 reviewer_id=reviewer_id,
                 source_document=source_document,
                 correction_id=correction_id,
@@ -9458,6 +9941,36 @@ def _apply_packet_review_bundle_correction(
         return
     job.document_bundle = result.updated_bundle
     job.document_validation_report = result.validation_report
+    job.packet_review_summary = build_packet_review_summary(result.validation_report)
+    job.packet_review_queue = rebuild_review_queue_after_validation(
+        result.validation_report,
+        job.packet_review_queue,
+    )
+
+
+def _packet_review_bundle_correction_value(
+    job: BatchJob,
+    *,
+    field_key: str,
+    corrected_value: str,
+) -> str:
+    """Preserve transaction currency when a reviewer selects a numeric amount."""
+
+    value = corrected_value.strip()
+    if field_key not in {"invoice.goods_value", "invoice.total_amount"}:
+        return value
+    if "=" in value:
+        value = value.rsplit("=", 1)[1].strip()
+    if re.search(r"\b[A-Z]{3}\b", value.upper()):
+        return value
+    bundle = job.document_bundle
+    currency_fact = (
+        bundle.declaration_facts.currencies.transaction_currency
+        if bundle is not None
+        else None
+    )
+    currency = str(currency_fact.value or "").strip().upper() if currency_fact else ""
+    return f"{value} {currency}" if re.fullmatch(r"[A-Z]{3}", currency) else value
 
 
 def _normalize_iso2(value: str | None) -> str | None:
@@ -10309,6 +10822,7 @@ def _apply_valuation_adjustment_overrides(
         return False
 
     changed = False
+    resolved_blocker_markers: set[str] = set()
     for collection_name in ("additions", "deductions"):
         adjustments = review.get(collection_name)
         if not isinstance(adjustments, list):
@@ -10328,7 +10842,14 @@ def _apply_valuation_adjustment_overrides(
             old_amount = _parse_valuation_adjustment_decimal(
                 str(adjustment.get("amount") or "0")
             ) or Decimal("0")
-            if _same_optional_decimal(new_amount, old_amount):
+            status = str(adjustment.get("status") or "").strip().lower()
+            source_state = str(adjustment.get("source_state") or "").strip().lower()
+            confirms_prefilled_review = (
+                status == "needs_review"
+                and source_state == "document_extracted"
+                and _same_optional_decimal(new_amount, old_amount)
+            )
+            if _same_optional_decimal(new_amount, old_amount) and not confirms_prefilled_review:
                 continue
             old_source_state = str(adjustment.get("source_state") or adjustment.get("source") or "")
             currency = adjustment.get("currency") or item.currency or "EUR"
@@ -10358,11 +10879,40 @@ def _apply_valuation_adjustment_overrides(
             adjustment["source"] = "reviewer_override"
             adjustment["source_state"] = "reviewer_override"
             adjustment["status"] = "present" if new_amount > 0 else "not_applicable"
+            adjustment_key = str(adjustment.get("key") or "").strip().lower()
+            if adjustment_key:
+                resolved_blocker_markers.add(adjustment_key)
+            if adjustment_key == "transport_to_border":
+                resolved_blocker_markers.add("freight_to_eu_border")
+            elif adjustment_key == "insurance":
+                resolved_blocker_markers.add("insurance_to_eu_border")
             item.valuation_override_records.append(record)
             changed = True
 
     if not changed:
         return False
+
+    if resolved_blocker_markers:
+        def still_unresolved(value: object) -> bool:
+            """Return whether text does not name a resolved adjustment."""
+
+            normalized = re.sub(
+                r"[^a-z0-9]+",
+                "_",
+                str(value or "").strip().lower(),
+            ).strip("_")
+            return not any(
+                marker in normalized for marker in resolved_blocker_markers
+            )
+
+        review["blocking_reasons"] = [
+            reason
+            for reason in review.get("blocking_reasons", []) or []
+            if still_unresolved(reason)
+        ]
+        item.missing_information = [
+            value for value in item.missing_information if still_unresolved(value)
+        ]
 
     try:
         item.valuation_cascade_review = ValuationCascadeReview.model_validate(review)
@@ -10415,6 +10965,9 @@ async def post(request, job_id: str, session=None):
             item.approved = True
             updated_items.append((i, item))
 
+    if updated_items:
+        _save_authorized_batch_job(job)
+
     return _grid_rows_update_script(updated_items)
 
 
@@ -10455,7 +11008,7 @@ def post(
                 item,
                 approval_guard_fields=missing_regulatory_fields,
                 active_tab=detail_tab,
-                packet_review_summary=job.packet_review_summary,
+                packet_review_summary=result_review_packet_summary(job),
             ),
             Tbody(
                 *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -10476,7 +11029,7 @@ def post(
                 idx,
                 item,
                 active_tab=detail_tab or "origin",
-                packet_review_summary=job.packet_review_summary,
+                packet_review_summary=result_review_packet_summary(job),
             ),
             Script(
                 f"const modal=document.getElementById('origin-risk-modal-{job_id}-{idx}');"
@@ -10494,6 +11047,7 @@ def post(
 
     item.approved = True
     item.status = ItemStatus.SUCCESS
+    _save_authorized_batch_item(job, item_index=idx)
 
     return Div(
         Div(id="detail-panel-container", style="display:none;", hx_swap_oob="true"),
@@ -10535,7 +11089,7 @@ async def post(request, job_id: str, idx: int, session=None):
                 idx,
                 item,
                 active_tab=active_tab,
-                packet_review_summary=job.packet_review_summary,
+                packet_review_summary=result_review_packet_summary(job),
             ),
             Script("alert('TARIC must be exactly 10 digits.');"),
         )
@@ -10549,7 +11103,7 @@ async def post(request, job_id: str, idx: int, session=None):
                 idx,
                 item,
                 active_tab=active_tab,
-                packet_review_summary=job.packet_review_summary,
+                packet_review_summary=result_review_packet_summary(job),
             ),
             Script("alert('Origin must be a valid ISO alpha-2 country code.');"),
         )
@@ -10702,7 +11256,7 @@ async def post(request, job_id: str, idx: int, session=None):
             idx,
             item,
             active_tab=active_tab,
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         _grid_row_update_script(idx, item),
         OriginBulkApplyBanner(job_id, idx, origin_country or "", len(other_origin_targets)),
@@ -10732,7 +11286,7 @@ async def post(job_id: str, idx: int, session=None):
                 idx,
                 source_item,
                 active_tab="origin",
-                packet_review_summary=job.packet_review_summary,
+                packet_review_summary=result_review_packet_summary(job),
             )
         )
 
@@ -10785,7 +11339,7 @@ async def post(job_id: str, idx: int, session=None):
             idx,
             source_item,
             active_tab="origin",
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         _grid_rows_update_script([(idx, source_item), *changed]),
         OriginBulkApplyBanner(job_id, idx, "", 0),
@@ -10815,7 +11369,7 @@ async def post(request, job_id: str, idx: int, session=None):
                 idx,
                 job.items[idx],
                 active_tab="origin",
-                packet_review_summary=job.packet_review_summary,
+                packet_review_summary=result_review_packet_summary(job),
             ),
             Script("alert('Select a valid origin evidence file.');"),
         )
@@ -10830,7 +11384,7 @@ async def post(request, job_id: str, idx: int, session=None):
                 idx,
                 job.items[idx],
                 active_tab="origin",
-                packet_review_summary=job.packet_review_summary,
+                packet_review_summary=result_review_packet_summary(job),
             ),
             Script(f"alert({json.dumps(str(exc), ensure_ascii=False)});"),
         )
@@ -10868,7 +11422,7 @@ async def post(request, job_id: str, idx: int, session=None):
             idx,
             job.items[idx],
             active_tab="origin",
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         _grid_rows_update_script(changed),
         Tbody(
@@ -10954,7 +11508,7 @@ async def post(request, job_id: str, idx: int, session=None):
             job_id,
             idx,
             item,
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -11010,7 +11564,7 @@ async def post(request, job_id: str, idx: int, session=None):
             job_id,
             idx,
             item,
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -11038,7 +11592,7 @@ def get(job_id: str, idx: int, active_tab: str = "", session=None):
             idx,
             job.items[idx],
             active_tab=detail_tab,
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -11064,12 +11618,23 @@ def post(job_id: str, idx: int, session=None):
         job_id=job_id,
         fields=("classification.confirmation",),
     )
+    _save_authorized_batch_item(job, item_index=idx)
+    next_tab = "classification"
+    if (
+        not item.missing_regulatory_review_fields()
+        and _valuation_review_blocker_labels_from_data(item.model_dump())
+    ):
+        next_tab = "valuation"
 
-    return ItemDetailPanel(
-        job_id,
-        idx,
-        item,
-        packet_review_summary=job.packet_review_summary,
+    return Div(
+        ItemDetailPanel(
+            job_id,
+            idx,
+            item,
+            active_tab=next_tab,
+            packet_review_summary=result_review_packet_summary(job),
+        ),
+        _grid_row_update_script(idx, item),
     )
 
 
@@ -11098,7 +11663,7 @@ def post(job_id: str, idx: int, session=None):
             job_id,
             idx,
             item,
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -11122,7 +11687,7 @@ def post(job_id: str, idx: int, session=None):
         idx,
         item,
         show_add_details=True,
-        packet_review_summary=job.packet_review_summary,
+        packet_review_summary=result_review_packet_summary(job),
     )
 
 
@@ -11168,7 +11733,7 @@ def post(
             job_id,
             idx,
             item,
-            packet_review_summary=job.packet_review_summary,
+            packet_review_summary=result_review_packet_summary(job),
         ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),

@@ -279,8 +279,8 @@ def test_quality_planner_flags_table_fragmentation_without_structured_cells() ->
     assert OcrPageQualityIssue.TABLE_FRAGMENTED.value in _issue_values(report)
 
 
-def test_verification_ui_displays_specific_page_quality_warnings() -> None:
-    """Verification should show low-contrast and table-fragmentation details."""
+def test_verification_ui_does_not_display_page_quality_warnings() -> None:
+    """OCR quality state should not create yellow warnings in verification."""
 
     set_lang("en")
     page_result = _quality_page_result()
@@ -294,9 +294,10 @@ def test_verification_ui_displays_specific_page_quality_warnings() -> None:
         )
     ).casefold()
 
-    assert "page 1" in html
-    assert "low contrast" in html
-    assert "table alignment" in html
+    assert "page 1" not in html
+    assert "low contrast" not in html
+    assert "table alignment" not in html
+    assert "vibe-segment-quality-warning" not in html
 
 
 def test_material_fields_display_source_confidence_and_provenance() -> None:

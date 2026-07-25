@@ -74,6 +74,36 @@ def test_upload_controls_collect_each_regulatory_input() -> None:
     assert "Use the customs declaration acceptance date, not the invoice date." in html
 
 
+def test_upload_controls_keep_one_stable_grid_for_auto_and_manual_origin() -> None:
+    """Document-derived origin fields should change state without changing layout."""
+
+    set_lang("en")
+    html = to_xml(BatchOriginControls(trade_direction="export"))
+
+    assert 'class="row g-3 vibe-regulatory-grid"' in html
+    assert html.count('class="col-md-4"') == 9
+    assert 'id="batch-origin-manual-fields"' not in html
+    assert "display:none;" not in html
+    assert html.count('class="form-control vibe-origin-mode-field"') == 4
+    assert html.count("readonly") >= 4
+    assert html.count(">Automatic extraction</p>") == 4
+    assert "field.readOnly=auto" in html
+    assert "field.dataset.manualValue" in html
+
+
+def test_preference_claim_uses_styled_dropdown_with_hidden_form_value() -> None:
+    """Preference choices should be styled while preserving the submitted contract."""
+
+    set_lang("en")
+    html = to_xml(BatchOriginControls())
+
+    assert 'type="hidden" name="preference_claim" value="" id="regulatory-preference-claim"' in html
+    assert 'id="regulatory-preference-claim-trigger"' in html
+    assert 'class="dropdown-menu vibe-preference-menu"' in html
+    assert html.count('class="dropdown-item vibe-preference-option') == 3
+    assert '<select id="regulatory-preference-claim"' not in html.lower()
+
+
 def test_submit_job_persists_one_typed_regulatory_context(tmp_path) -> None:
     repository = BatchJobRepository(tmp_path / "jobs.sqlite")
     processor = BatchProcessor(job_repository=repository)

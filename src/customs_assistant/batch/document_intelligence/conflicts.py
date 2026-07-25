@@ -639,7 +639,7 @@ def normalize_party_identity(value: CustomsMetadataValue) -> str:
         and not token.isdigit()
     ]
     if tokens:
-        return " ".join(tokens[:3]).upper()
+        return " ".join(tokens).upper()
     identifier_text = str(identifier_value or value or "")
     identifier = re.search(
         r"\b(?:vat|vkn|eik|bg)\s*[:#-]?\s*([a-z]{0,3}\d{7,})\b",
@@ -647,6 +647,97 @@ def normalize_party_identity(value: CustomsMetadataValue) -> str:
     )
     if identifier:
         return re.sub(r"\W+", "", identifier.group(1)).upper()
+    return ""
+
+
+def party_identities_match(
+    left: CustomsMetadataValue,
+    right: CustomsMetadataValue,
+) -> bool:
+    """Compare party evidence without discarding identifiers or legal-name tokens."""
+
+    left_identifier = _party_identifier(left)
+    right_identifier = _party_identifier(right)
+    if left_identifier and right_identifier:
+        return left_identifier == right_identifier
+
+    left_country = _party_country(left)
+    right_country = _party_country(right)
+    if left_country and right_country and left_country != right_country:
+        return False
+
+    left_name = normalize_party_identity(left)
+    right_name = normalize_party_identity(right)
+    if not left_name or not right_name:
+        return bool(left_identifier and left_identifier == right_identifier)
+    if left_name == right_name:
+        return True
+    left_tokens = frozenset(left_name.split())
+    right_tokens = frozenset(right_name.split())
+    smaller = left_tokens if len(left_tokens) <= len(right_tokens) else right_tokens
+    larger = right_tokens if smaller is left_tokens else left_tokens
+    if not smaller.issubset(larger):
+        return False
+    return len(smaller) >= 2
+
+
+def _party_identifier(value: CustomsMetadataValue) -> str:
+    """Return a normalized VAT/VKN/EIK identifier when explicitly present."""
+
+    candidates: list[str] = []
+    if isinstance(value, dict):
+        for key in (
+            "identifier",
+            "raw_identifier",
+            "vat",
+            "vat_number",
+            "vkn",
+            "eik",
+            "tax_id",
+            "tax_number",
+        ):
+            candidate = value.get(key)
+            if candidate not in (None, ""):
+                candidates.append(str(candidate))
+        candidates.extend(str(item) for item in value.values() if item not in (None, ""))
+    else:
+        candidates.append(str(value or ""))
+    for candidate in candidates:
+        match = re.search(
+            r"\b(?:vat|vkn|eik|tax(?:\s*(?:id|number))?|bg)\s*[:#-]?\s*([a-z]{0,3}\d{7,13})\b",
+            candidate.casefold(),
+        )
+        if match:
+            return re.sub(r"\W+", "", match.group(1)).upper()
+    if isinstance(value, dict):
+        for key in (
+            "identifier",
+            "raw_identifier",
+            "vat",
+            "vat_number",
+            "vkn",
+            "eik",
+            "tax_id",
+            "tax_number",
+        ):
+            direct = value.get(key)
+            if not direct:
+                continue
+            normalized = re.sub(r"\W+", "", str(direct)).upper()
+            if len(normalized) >= 7 and any(character.isdigit() for character in normalized):
+                return normalized
+    return ""
+
+
+def _party_country(value: CustomsMetadataValue) -> str:
+    """Return an explicit structured country marker without inferring from address text."""
+
+    if not isinstance(value, dict):
+        return ""
+    for key in ("country_code", "country", "registered_country"):
+        country = str(value.get(key) or "").strip().upper()
+        if country:
+            return country
     return ""
 
 

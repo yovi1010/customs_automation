@@ -15,6 +15,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFactCategory,
     DeclarationSourceAnchor,
     DocumentBundle,
+    FieldValueOrigin,
+    FieldVerificationVerdict,
 )
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
@@ -181,7 +183,7 @@ class _CorrectionTarget:
     attribute_name: str
     category: DeclarationFactCategory
     label: str
-    missing_aliases: tuple[str, ...]
+    missing_aliases: tuple[str, ...] = ()
 
 
 class ReviewFieldCorrection(BaseModel):
@@ -359,6 +361,20 @@ _STRUCTURED_ROW_FIELD_RE = re.compile(
     r"^(?P<collection>certificate_goods_rows|technical_analysis_rows)"
     r"\[(?P<index>\d+)\]\.(?P<attribute>[a-z_]+)$"
 )
+_PACKAGE_ROW_FIELD_RE = re.compile(
+    r"^package\.rows\[(?P<row_id>[^\]]+)\]\."
+    r"(?P<attribute>package_count|package_type|net_weight|gross_weight|"
+    r"weight_unit|container_number|shipping_marks|complete)$"
+)
+_PACKAGE_ROW_LABELS = {
+    "package_count": "Package count",
+    "package_type": "Package type",
+    "net_weight": "Net weight",
+    "gross_weight": "Gross weight",
+    "weight_unit": "Weight unit",
+    "container_number": "Container number",
+    "shipping_marks": "Shipping marks",
+}
 _STRUCTURED_ROW_FIELDS: dict[str, set[str]] = {
     "certificate_goods_rows": {
         "origin_country",
@@ -402,6 +418,119 @@ def apply_review_corrections(
         Updated bundle, applied-correction audit records, rejected corrections,
         and a validation report for the updated bundle.
     """
+
+    updated_bundle, applied, rejected = _project_correction_results(bundle, corrections)
+
+    validation_report = DocumentValidationEngine().validate(updated_bundle)
+    return ReviewCorrectionResult(
+        updated_bundle=updated_bundle,
+        applied_corrections=applied,
+        rejected_corrections=rejected,
+        validation_report=validation_report,
+    )
+
+
+def _apply_structured_row_correction(
+    bundle: DocumentBundle,
+    correction: ReviewFieldCorrection,
+) -> tuple[
+    bool,
+    ReviewCorrectionAuditRecord | None,
+    ReviewCorrectionRejection | None,
+]:
+    """Apply a correction to a preserved certificate or analysis row."""
+
+    field_key = correction.field_key.strip()
+    package_handled, package_audit, package_rejection = _apply_package_row_correction(
+        bundle,
+        correction,
+    )
+    if package_handled:
+        return package_handled, package_audit, package_rejection
+    match = _STRUCTURED_ROW_FIELD_RE.fullmatch(field_key)
+    if match is None:
+        return False, None, None
+    collection_name = match.group("collection")
+    attribute_name = match.group("attribute")
+    if attribute_name not in _STRUCTURED_ROW_FIELDS[collection_name]:
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Unsupported structured row field: {field_key}",
+        )
+    if not _has_corrected_value(correction.corrected_value):
+        return True, None, _row_correction_rejection(
+            correction,
+            "Correction value is empty.",
+        )
+
+    rows = getattr(bundle.declaration_facts, collection_name)
+    row_index = int(match.group("index"))
+    if row_index >= len(rows):
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Structured row index is out of range: {row_index}",
+        )
+    row = rows[row_index]
+    previous_raw = getattr(row, attribute_name)
+    payload = row.model_dump(mode="python")
+    payload[attribute_name] = correction.corrected_value
+    try:
+        corrected_row = type(row).model_validate(payload)
+    except ValidationError as exc:
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Correction value is invalid for {field_key}: {exc.errors()[0]['msg']}",
+        )
+    rows[row_index] = corrected_row
+
+    first_provenance = corrected_row.source_provenance[0] if corrected_row.source_provenance else None
+    source_document = correction.source_document or (
+        first_provenance.source_document if first_provenance is not None else ""
+    )
+    page_range = list(correction.page_range)
+    if not page_range and first_provenance is not None and first_provenance.page_number is not None:
+        page_range = [first_provenance.page_number]
+    previous_value: CustomsMetadataValue = (
+        str(previous_raw) if isinstance(previous_raw, Decimal) else previous_raw
+    )
+    return (
+        True,
+        ReviewCorrectionAuditRecord(
+            field_key=field_key,
+            previous_value=previous_value,
+            corrected_value=correction.corrected_value,
+            reviewer_id=correction.reviewer_id,
+            source_document=source_document,
+            page_range=page_range,
+            correction_id=correction.correction_id,
+        ),
+        None,
+    )
+
+
+def project_review_corrections(
+    bundle: DocumentBundle,
+    corrections: Sequence[ReviewFieldCorrection | Mapping[str, object]],
+) -> DocumentBundle:
+    """Project reviewer corrections without running packet validation.
+
+    This is used when the caller immediately performs one authoritative
+    validation pass over a larger reviewed snapshot projection.
+    """
+
+    updated_bundle, _, _ = _project_correction_results(bundle, corrections)
+    return updated_bundle
+
+
+def _project_correction_results(
+    bundle: DocumentBundle,
+    corrections: Sequence[ReviewFieldCorrection | Mapping[str, object]],
+) -> tuple[
+    DocumentBundle,
+    list[ReviewCorrectionAuditRecord],
+    list[ReviewCorrectionRejection],
+]:
+    """Apply corrections to a copy and return audit outcomes without validation."""
 
     updated_bundle = bundle.model_copy(deep=True)
     applied: list[ReviewCorrectionAuditRecord] = []
@@ -473,86 +602,7 @@ def apply_review_corrections(
                 removed_missing_information=removed_missing_information,
             )
         )
-
-    validation_report = DocumentValidationEngine().validate(updated_bundle)
-    return ReviewCorrectionResult(
-        updated_bundle=updated_bundle,
-        applied_corrections=applied,
-        rejected_corrections=rejected,
-        validation_report=validation_report,
-    )
-
-
-def _apply_structured_row_correction(
-    bundle: DocumentBundle,
-    correction: ReviewFieldCorrection,
-) -> tuple[
-    bool,
-    ReviewCorrectionAuditRecord | None,
-    ReviewCorrectionRejection | None,
-]:
-    """Apply a correction to a preserved certificate or analysis row."""
-
-    field_key = correction.field_key.strip()
-    match = _STRUCTURED_ROW_FIELD_RE.fullmatch(field_key)
-    if match is None:
-        return False, None, None
-    collection_name = match.group("collection")
-    attribute_name = match.group("attribute")
-    if attribute_name not in _STRUCTURED_ROW_FIELDS[collection_name]:
-        return True, None, _row_correction_rejection(
-            correction,
-            f"Unsupported structured row field: {field_key}",
-        )
-    if not _has_corrected_value(correction.corrected_value):
-        return True, None, _row_correction_rejection(
-            correction,
-            "Correction value is empty.",
-        )
-
-    rows = getattr(bundle.declaration_facts, collection_name)
-    row_index = int(match.group("index"))
-    if row_index >= len(rows):
-        return True, None, _row_correction_rejection(
-            correction,
-            f"Structured row index is out of range: {row_index}",
-        )
-    row = rows[row_index]
-    previous_raw = getattr(row, attribute_name)
-    payload = row.model_dump(mode="python")
-    payload[attribute_name] = correction.corrected_value
-    try:
-        corrected_row = type(row).model_validate(payload)
-    except ValidationError as exc:
-        return True, None, _row_correction_rejection(
-            correction,
-            f"Correction value is invalid for {field_key}: {exc.errors()[0]['msg']}",
-        )
-    rows[row_index] = corrected_row
-
-    first_provenance = corrected_row.source_provenance[0] if corrected_row.source_provenance else None
-    source_document = correction.source_document or (
-        first_provenance.source_document if first_provenance is not None else ""
-    )
-    page_range = list(correction.page_range)
-    if not page_range and first_provenance is not None and first_provenance.page_number is not None:
-        page_range = [first_provenance.page_number]
-    previous_value: CustomsMetadataValue = (
-        str(previous_raw) if isinstance(previous_raw, Decimal) else previous_raw
-    )
-    return (
-        True,
-        ReviewCorrectionAuditRecord(
-            field_key=field_key,
-            previous_value=previous_value,
-            corrected_value=correction.corrected_value,
-            reviewer_id=correction.reviewer_id,
-            source_document=source_document,
-            page_range=page_range,
-            correction_id=correction.correction_id,
-        ),
-        None,
-    )
+    return updated_bundle, applied, rejected
 
 
 def _row_correction_rejection(
@@ -606,7 +656,109 @@ def _build_corrected_fact(
         ],
         material=True,
         requires_confirmation=False,
+        value_origin=FieldValueOrigin.REVIEWER,
+        verification_status=FieldVerificationVerdict.CONFIRMED,
         notes="Reviewer-confirmed field correction.",
+    )
+
+
+def _apply_package_row_correction(
+    bundle: DocumentBundle,
+    correction: ReviewFieldCorrection,
+) -> tuple[
+    bool,
+    ReviewCorrectionAuditRecord | None,
+    ReviewCorrectionRejection | None,
+]:
+    """Apply a reviewer value to the exact preserved package row."""
+
+    field_key = correction.field_key.strip()
+    match = _PACKAGE_ROW_FIELD_RE.fullmatch(field_key)
+    if match is None:
+        return False, None, None
+    if not _has_corrected_value(correction.corrected_value):
+        return True, None, _row_correction_rejection(correction, "Correction value is empty.")
+
+    row_id = match.group("row_id")
+    attribute_name = match.group("attribute")
+    row_index = next(
+        (
+            index
+            for index, row in enumerate(bundle.declaration_facts.packages.rows)
+            if row.row_id == row_id
+        ),
+        None,
+    )
+    if row_index is None:
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Package row was not found: {row_id}",
+        )
+
+    row = bundle.declaration_facts.packages.rows[row_index]
+    previous_raw = getattr(row, attribute_name)
+    source_fact = next(iter(row.facts()), None)
+    source_document = correction.source_document or (
+        source_fact.anchors[0].source_document
+        if source_fact is not None and source_fact.anchors
+        else bundle.primary_goods_document or ""
+    )
+    payload = row.model_dump(mode="python")
+    if attribute_name == "complete":
+        normalized = str(correction.corrected_value).strip().casefold()
+        if normalized not in {"true", "false", "1", "0", "yes", "no"}:
+            return True, None, _row_correction_rejection(
+                correction,
+                f"Correction value is invalid for {field_key}: expected true or false",
+            )
+        payload[attribute_name] = normalized in {"true", "1", "yes"}
+    else:
+        payload[attribute_name] = _build_corrected_fact(
+            field_key=f"package.{attribute_name}",
+            target=_CorrectionTarget(
+                group_name="packages",
+                attribute_name=attribute_name,
+                category=DeclarationFactCategory.PACKAGE,
+                label=_PACKAGE_ROW_LABELS[attribute_name],
+            ),
+            correction=correction,
+            source_document=source_document,
+        ).model_dump(mode="python")
+        payload["complete"] = all(
+            payload.get(required) is not None
+            for required in (
+                "package_count",
+                "package_type",
+                "net_weight",
+                "gross_weight",
+            )
+        )
+    try:
+        corrected_row = type(row).model_validate(payload)
+    except ValidationError as exc:
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Correction value is invalid for {field_key}: {exc.errors()[0]['msg']}",
+        )
+    bundle.declaration_facts.packages.rows[row_index] = corrected_row
+
+    previous_value: CustomsMetadataValue = (
+        previous_raw.value
+        if isinstance(previous_raw, DeclarationFact)
+        else previous_raw
+    )
+    return (
+        True,
+        ReviewCorrectionAuditRecord(
+            field_key=field_key,
+            previous_value=previous_value,
+            corrected_value=correction.corrected_value,
+            reviewer_id=correction.reviewer_id,
+            source_document=source_document,
+            page_range=list(correction.page_range),
+            correction_id=correction.correction_id,
+        ),
+        None,
     )
 
 

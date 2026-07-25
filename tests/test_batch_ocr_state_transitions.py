@@ -25,6 +25,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
+    FieldVerificationResult,
+    FieldVerificationVerdict,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
@@ -113,9 +115,17 @@ def test_ocr_loading_uses_determinate_document_progress() -> None:
     assert "Извлечен" in html  # noqa: RUF001
     assert "CMR_transport.pdf" in html
     assert "Сканиране" in html  # noqa: RUF001
+    assert 'data-ocr-progress-marker="true"' in html
+    assert "syncFileMarker(row, fileState.status)" in html
+    assert "vibe-ocr-progress-mini-spinner" in html
     assert "customs_dec_5.pdf" in html
     assert "В опашката" in html  # noqa: RUF001
     assert "vibe-batch-spinner" not in html
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    assert "@keyframes vibe-ocr-status-pulse" in css
+    assert ".vibe-ocr-progress-file.is-processing .vibe-ocr-progress-file-status" in css
+    assert "animation: vibe-ocr-status-pulse" in css
+    assert "prefers-reduced-motion: reduce" in css
     set_lang("en")
 
 
@@ -202,6 +212,174 @@ def test_ocr_polling_returns_progress_without_waiting_for_ocr(monkeypatch) -> No
         app_main._ocr_cache.pop(file_id, None)
         app_main._ocr_task_cache.pop(file_id, None)
         app_main._session_file_map.pop(file_id, None)
+
+
+def test_ocr_polling_restarts_only_missing_files_after_partial_runtime_loss(monkeypatch) -> None:
+    """A partial restart recovery must enqueue the packet files still missing state."""
+
+    import app.main as app_main
+
+    files = [
+        {
+            "id": 94101,
+            "filename": "invoice.pdf",
+            "content": b"%PDF-1.4\ninvoice",
+            "is_primary": True,
+            "mime_type": "application/pdf",
+        },
+        {
+            "id": 94102,
+            "filename": "packing.pdf",
+            "content": b"%PDF-1.4\npacking",
+            "is_primary": False,
+            "mime_type": "application/pdf",
+        },
+    ]
+    started: list[str] = []
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(
+        app_main,
+        "_start_ocr_batch_tasks",
+        lambda _files, session_id: started.append(session_id) or {},
+    )
+    previous_states = {
+        file_id: app_main._ocr_execution_state.pop(file_id, None)
+        for file_id in (94101, 94102)
+    }
+    app_main._ocr_execution_state[94101] = app_main.OcrFileExecutionState(
+        file_id=94101,
+        status=app_main.OcrExecutionStatus.COMPLETED,
+        cache_hit=True,
+    )
+
+    try:
+        with TestClient(app_main.app) as client:
+            response = client.get("/batch/ocr/run")
+
+        assert response.status_code == 200
+        assert len(started) == 1
+        assert 'id="upload-progress-container"' in response.text
+    finally:
+        for file_id, previous_state in previous_states.items():
+            app_main._ocr_execution_state.pop(file_id, None)
+            if previous_state is not None:
+                app_main._ocr_execution_state[file_id] = previous_state
+
+
+def test_packet_triage_can_open_a_specific_ocr_document(monkeypatch) -> None:
+    """Document-scoped packet actions should open the selected OCR review."""
+
+    import app.main as app_main
+
+    set_lang("en")
+    files = _files()
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _session_id: files)
+    previous_cache = {file_id: app_main._ocr_cache.get(file_id) for file_id in (21, 22)}
+    previous_states = {
+        file_id: app_main._ocr_execution_state.get(file_id) for file_id in (21, 22)
+    }
+    app_main._ocr_cache[21] = "COMMERCIAL INVOICE\nSeller: Example"
+    app_main._ocr_cache[22] = "PACKING LIST\n18 packages"
+    for file_id in (21, 22):
+        app_main._ocr_execution_state[file_id] = app_main.OcrFileExecutionState(
+            file_id=file_id,
+            status=app_main.OcrExecutionStatus.COMPLETED,
+        )
+
+    try:
+        with TestClient(app_main.app) as client:
+            response = client.get("/batch/ocr/review/22")
+
+        assert response.status_code == 200
+        assert re.search(
+            r'<input(?=[^>]*id="vibe-verify-document-input")(?=[^>]*value="22")',
+            response.text,
+        )
+        assert "packing_clean.pdf" in response.text
+        assert 'id="verification-container"' in response.text
+        assert 'id="workflow-header"' in response.text
+    finally:
+        for file_id, previous in previous_cache.items():
+            app_main._ocr_cache.pop(file_id, None)
+            if previous is not None:
+                app_main._ocr_cache[file_id] = previous
+        for file_id, previous in previous_states.items():
+            app_main._ocr_execution_state.pop(file_id, None)
+            if previous is not None:
+                app_main._ocr_execution_state[file_id] = previous
+
+
+def test_packet_triage_opens_cached_review_after_autosave_clears_execution_state(
+    monkeypatch,
+) -> None:
+    """A reviewed document must not fall back to a static OCR progress screen."""
+
+    import app.main as app_main
+
+    set_lang("en")
+    files = _files()
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _session_id: files)
+    previous_cache = app_main._ocr_cache.get(22)
+    previous_state = app_main._ocr_execution_state.pop(22, None)
+    app_main._ocr_cache[22] = "PACKING LIST\n18 packages"
+
+    try:
+        with TestClient(app_main.app) as client:
+            response = client.get("/batch/ocr/review/22")
+
+        assert response.status_code == 200
+        assert 'id="verification-container"' in response.text
+        assert 'role="progressbar"' not in response.text
+    finally:
+        app_main._ocr_cache.pop(22, None)
+        if previous_cache is not None:
+            app_main._ocr_cache[22] = previous_cache
+        if previous_state is not None:
+            app_main._ocr_execution_state[22] = previous_state
+
+
+def test_document_switch_recovers_durable_ocr_after_restart(monkeypatch) -> None:
+    """A restarted process must serve the next reviewed document from durable OCR."""
+
+    import app.main as app_main
+
+    set_lang("en")
+    files = _files()
+    recovered: list[int] = []
+
+    async def recover_runtime(row: object, _session_id: str) -> bool:
+        file_id = int(row["id"])  # type: ignore[index]
+        recovered.append(file_id)
+        app_main._ocr_cache[file_id] = "PACKING LIST\n18 packages"
+        app_main._ocr_execution_state[file_id] = app_main.OcrFileExecutionState(
+            file_id=file_id,
+            status=app_main.OcrExecutionStatus.COMPLETED,
+            cache_hit=True,
+        )
+        return True
+
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(app_main, "_recover_persisted_ocr_runtime", recover_runtime)
+    previous_cache = app_main._ocr_cache.pop(22, None)
+    previous_state = app_main._ocr_execution_state.pop(22, None)
+
+    try:
+        with TestClient(app_main.app) as client:
+            response = client.get("/batch/verify/22")
+
+        assert response.status_code == 200
+        assert recovered == [22]
+        assert "PACKING LIST" in response.text
+    finally:
+        app_main._ocr_cache.pop(22, None)
+        app_main._ocr_execution_state.pop(22, None)
+        if previous_cache is not None:
+            app_main._ocr_cache[22] = previous_cache
+        if previous_state is not None:
+            app_main._ocr_execution_state[22] = previous_state
 
 
 def test_verify_context_strip_supports_document_scoped_oob_updates() -> None:
@@ -398,8 +576,11 @@ def test_ocr_review_submit_gate_runs_after_current_document_confirmation() -> No
     assert match is not None
     body = match.group("body")
 
+    assert body.index("window.setBatchGoodsReviewed(true)") < body.index(
+        "window.cacheBatchReviewFields"
+    )
     assert body.index("window.markBatchOcrDocumentConfirmed") < body.index(
-        "confirmedCount >= state.total"
+        "visitedCount >= state.total"
     )
     assert "!nextOption" in body
     assert "__batchOcrAllowFinalSubmit" in body
@@ -408,13 +589,204 @@ def test_ocr_review_submit_gate_runs_after_current_document_confirmation() -> No
         "__batchOcrAllowFinalSubmit = true"
     )
     assert body.index("window.setBatchOcrConfirmBusy(true)") < body.index(
-        "form.requestSubmit()"
+        "form.requestSubmit(submitter)"
     )
-    assert body.index("flushBatchOcrDraftForFinalSubmit") < body.index(
-        "form.requestSubmit()"
+    assert "flushBatchOcrDraftForFinalSubmit" not in body
+    assert "document.createElement('button')" in body
+    assert "form.requestSubmit(submitter)" in body
+    assert "document.querySelector(form.getAttribute('hx-target')) || form" in body
+    assert "window.htmx.ajax('POST', form.getAttribute('hx-post')" in body
+    assert "target: htmxTarget" in body
+    assert "swap: htmxTarget === form ? 'outerHTML' : 'innerHTML'" in body
+    assert "form.requestSubmit()" not in body
+
+
+def test_ocr_review_submit_has_global_dom_state_capture_fallback() -> None:
+    """Confirmation must capture visible fields before panel-local JS is ready."""
+
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    match = re.search(
+        r"window\.handleBatchOcrReviewSubmit = function\(event\) \{(?P<body>.*?)\n\};",
+        main_source,
+        flags=re.DOTALL,
     )
-    assert "Promise.resolve" in body
-    assert "form.requestSubmit()" in body
+    assert match is not None
+    body = match.group("body")
+
+    assert "window.captureBatchOcrReviewFieldsFromDom" in main_source
+    assert "[data-segment-detail-panel]" in main_source
+    assert "segment_review::" in main_source
+    assert "window.captureBatchOcrReviewFieldsFromDom(batchOcrActiveFileId())" in body
+    assert body.index("window.captureBatchOcrReviewFieldsFromDom") < body.index(
+        "window.markBatchOcrDocumentConfirmed"
+    )
+
+
+def test_partial_confirmation_payload_preserves_durable_primary_review_fields() -> None:
+    """A confirmation-only payload must not erase the saved primary role and goods."""
+
+    import app.main as app_main
+
+    files = [
+        {
+            "id": 6,
+            "filename": "commercial_invoice.pdf",
+            "review_state_json": json.dumps(
+                {
+                    "field_segment_1_document_type": "commercial_invoice",
+                    "field_segment_1_role": "primary_goods_invoice",
+                    "field_segment_1_primary": "true",
+                    "field_goods_candidate_1": "PVC INOVYN 267RC",
+                }
+            ),
+        }
+    ]
+    form = {
+        "field_review_state_json": json.dumps(
+            {"6": {"field_document_review_confirmed": "true"}}
+        )
+    }
+
+    review_state = app_main._review_state_from_form(form, files)
+
+    assert review_state[6] == {
+        "field_segment_1_document_type": "commercial_invoice",
+        "field_segment_1_role": "primary_goods_invoice",
+        "field_segment_1_primary": "true",
+        "field_goods_candidate_1": "PVC INOVYN 267RC",
+        "field_document_review_confirmed": "true",
+    }
+
+
+def test_ocr_review_blocker_guard_accepts_hidden_state_control_itself() -> None:
+    """A hidden document-level verifier state must be resolvable on confirm."""
+
+    control_html = to_xml(
+        batch_routes._field_verification_state_control(
+            FieldVerificationResult(
+                field_key="document.material_field_verification",
+                verdict=FieldVerificationVerdict.NOT_CHECKED,
+                needs_human_review=True,
+            )
+        )
+    )
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert 'data-verification-state-control="true"' in control_html
+    assert 'data-verification-blocking="true"' in control_html
+    assert (
+        "row.matches && row.matches('[data-verification-state-control=\"true\"]')"
+        in route_source
+    )
+    assert "? row" in route_source
+
+
+def test_confirmed_document_review_also_confirms_its_visible_goods_rows() -> None:
+    """The final handoff must preserve explicit review of extracted goods rows."""
+
+    import app.main as app_main
+
+    review_state = {
+        41: {
+            "field_document_review_confirmed": "true",
+            "field_goods_candidate_1": "PVC INOVYN 267RC",
+        },
+        42: {"field_document_review_confirmed": "true"},
+    }
+
+    app_main._confirm_goods_for_confirmed_documents(review_state)
+
+    assert review_state[41]["field_goods_candidates_reviewed"] == "true"
+    assert "field_goods_candidates_reviewed" not in review_state[42]
+
+
+def test_confirmed_document_review_marks_unchanged_segments_confirmed() -> None:
+    """The final handoff must propagate document confirmation to its segments."""
+
+    import app.main as app_main
+
+    review_state = {
+        41: {
+            "field_document_review_confirmed": "true",
+            "field_segment_1_document_type": "cmr",
+            "field_segment_1_role": "supporting_transport",
+        }
+    }
+
+    fields = app_main._segment_review_fields_for_file(41, {}, review_state)
+
+    assert fields["field_segment_1_review_confirmed"] == "true"
+
+
+def test_ocr_review_reloads_when_inline_runtime_is_stale(monkeypatch) -> None:
+    """HTMX OCR markup must not run against handlers from an older app process."""
+
+    set_lang("en")
+    monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _session_id: _files())
+    panel_html = to_xml(
+        OcrVerificationPanel(
+            active_file_id=21,
+            extracted_text="COMMERCIAL INVOICE\nSeller: Example",
+            session_id="stale-ocr-runtime",
+        )
+    )
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+
+    assert "BATCH_OCR_REVIEW_RUNTIME_VERSION" in main_source
+    assert "batch-ocr-review-v6" in panel_html
+    assert "window.__batchOcrReviewRuntimeVersion" in panel_html
+    assert "/batch/ocr/review/" in panel_html
+    assert "window.location.reload()" in panel_html
+    assert "ocr_document_switch_failed" in main_source
+
+
+def test_ocr_review_state_is_namespaced_to_the_uploaded_packet() -> None:
+    """Reused SQLite file IDs must not inherit confirmations from an old packet."""
+
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert "window.__batchOcrReviewPacketKey" in route_source
+    assert "window.__batchReviewFieldCache = incomingReviewState" in route_source
+    assert "window.__batchOcrConfirmedDocumentIds = {{}}" in route_source
+    assert "if (window.__batchOcrReviewPacketKey !== incomingPacketKey)" in route_source
+
+
+def test_reopened_ocr_review_traverses_every_document_even_when_confirmed(
+    monkeypatch,
+) -> None:
+    """Durable confirmations must not skip documents in a new visible review pass."""
+
+    files = [
+        {"id": idx, "filename": f"document_{idx}.pdf", "is_primary": idx == 5}
+        for idx in range(1, 9)
+    ]
+    review_state = {
+        idx: {"field_document_review_confirmed": "true"}
+        for idx in range(1, 9)
+    }
+    monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _sid: files)
+
+    html = to_xml(
+        OcrVerificationPanel(
+            active_file_id=5,
+            extracted_text="COMMERCIAL INVOICE",
+            session_id="reopened-review",
+            review_state=review_state,
+        )
+    )
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+
+    assert html.count('data-review-status="confirmed"') == 8
+    assert "function batchOcrVisitedMap()" in main_source
+    assert "window.__batchOcrVisitedReviewRoot !== reviewRoot" in main_source
+    assert "window.__batchOcrVisitedDocumentIds = {};" in main_source
+    assert "findNextUnreviewedBatchOcrDocument" in main_source
+    assert "visitedCount >= state.total" in main_source
+    assert "findNextUnconfirmedBatchOcrDocument" not in main_source
 
 
 def test_ocr_review_final_submit_gate_resets_after_htmx_failure() -> None:
@@ -429,13 +801,18 @@ def test_ocr_review_final_submit_gate_resets_after_htmx_failure() -> None:
     assert "verification-container" in main_source
     assert "__batchOcrAllowFinalSubmit = false" in main_source
     assert "window.showBatchOcrFinalSubmitError" in main_source
+    assert "batchOcrFinalSubmitPayload" in main_source
+    assert "window.openBatchOcrRoleConflictDocument" in main_source
+    assert "multiple_primary_segments" in main_source
+    assert "primary_segment_missing" in main_source
     assert "ocr_review_draft_revision_conflict" in main_source
     assert "review_role_state_conflict" in main_source
 
 
-def test_ocr_review_final_submit_waits_for_latest_draft_revision() -> None:
-    """Final handoff must serialize behind the active document autosave."""
+def test_ocr_review_final_submit_uses_atomic_form_payload() -> None:
+    """Final handoff must not queue a redundant autosave before confirmation."""
 
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
     route_source = (
         ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
     ).read_text(encoding="utf-8")
@@ -445,7 +822,16 @@ def test_ocr_review_final_submit_waits_for_latest_draft_revision() -> None:
     assert "waitForDraftSaveIdle" in route_source
     assert "waitForAllBatchOcrDraftSaves" in route_source
     assert "__batchOcrDraftSavePromises" in route_source
+    assert "delete registry[entry.fileId]" in route_source
+    assert "sendDraft(latestText)" not in route_source
     assert "updateDraftRevisionSnapshot" in route_source
+    submit_handler = re.search(
+        r"window\.handleBatchOcrReviewSubmit = function\(event\) \{(?P<body>.*?)\n\};",
+        main_source,
+        flags=re.DOTALL,
+    )
+    assert submit_handler is not None
+    assert "flushBatchOcrDraftForFinalSubmit" not in submit_handler.group("body")
 
 
 def test_partial_ocr_document_confirmation_blocks_final_handoff() -> None:
@@ -539,6 +925,37 @@ def test_segment_inputs_mark_file_level_primary_as_tentative() -> None:
     assert inputs[0].confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE
 
 
+def test_primary_invoice_review_panel_initializes_matching_segment_primary_flag() -> None:
+    """The explicitly selected invoice must not render a contradictory primary flag."""
+
+    triage_result = DocumentTriageResult(
+        filename="commercial_invoice.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="commercial_invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+                needs_human_review=True,
+            )
+        ],
+    )
+
+    html = to_xml(
+        DetectedDocumentsPanel(
+            ocr_text="COMMERCIAL INVOICE\nCI-TR-24-064-2\nEUR 20.700,00",
+            filename="commercial_invoice.pdf",
+            file_id=32,
+            triage_result=triage_result,
+            file_is_primary=True,
+        )
+    )
+
+    assert 'value="primary_goods_invoice" selected' in html
+    assert 'name="field_segment_1_primary" value="true"' in html
+
+
 def test_non_primary_invoice_segment_stays_candidate_when_primary_file_selected_elsewhere() -> None:
     """Upload-order primary elsewhere must not erase invoice evidence."""
 
@@ -591,7 +1008,7 @@ def test_non_primary_invoice_segment_stays_candidate_when_primary_file_selected_
 
 
 def test_process_confirmed_route_blocks_when_ocr_documents_remain_pending(monkeypatch) -> None:
-    """The server must not submit a batch job while OCR document approvals are partial."""
+    """A reviewed support document must not trigger a false primary-role conflict."""
 
     import app.main as app_main
 
@@ -618,11 +1035,23 @@ def test_process_confirmed_route_blocks_when_ocr_documents_remain_pending(monkey
     def fail_submit(*_args: object, **_kwargs: object) -> str:
         raise AssertionError("batch job submitted before all OCR docs were confirmed")
 
+    persisted_review_state: dict[int, dict[str, object]] = {}
+
+    def capture_review_state(
+        _session_id: str,
+        _files: list[object],
+        review_state: dict[int, dict[str, object]],
+        **_kwargs: object,
+    ) -> set[int]:
+        persisted_review_state.update(review_state)
+        return set()
+
     monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
     monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _session_id: files)
     monkeypatch.setattr(app_main, "_triage_ocr_text_for_file", no_op_triage)
     monkeypatch.setattr(app_main, "_ocr_and_triage_batch_file", fake_ocr)
     monkeypatch.setattr(app_main.batch_processor, "submit_job", fail_submit)
+    monkeypatch.setattr(app_main, "_persist_review_state", capture_review_state)
 
     touched_ids = [file["id"] for file in files]
     previous_cache = {file_id: app_main._ocr_cache.get(file_id) for file_id in touched_ids}
@@ -637,8 +1066,18 @@ def test_process_confirmed_route_blocks_when_ocr_documents_remain_pending(monkey
                 "ocr_text": "A.TR MOVEMENT CERTIFICATE",
                 "field_review_state_json": json.dumps(
                     {
-                        "1": {"field_document_review_confirmed": "true"},
-                        "2": {"field_document_review_confirmed": "true"},
+                        "1": {
+                            "field_document_review_confirmed": "true",
+                            "field_goods_candidate_1": "Synthetic goods",
+                        },
+                        "2": {
+                            "field_document_review_confirmed": "true",
+                            "field_segment_1_segment_id": "supporting-origin",
+                            "field_segment_1_document_type": "atr_movement_certificate",
+                            "field_segment_1_role": "supporting_origin",
+                            "field_segment_1_primary": "",
+                            "field_segment_1_ignore": "",
+                        },
                     }
                 ),
             },
@@ -650,12 +1089,12 @@ def test_process_confirmed_route_blocks_when_ocr_documents_remain_pending(monkey
                 app_main._ocr_cache[file_id] = previous_cache[file_id] or ""
 
     assert response.status_code == 200
-    assert (
-        "10 document(s) still need OCR verification" in response.text
-        or "остават 10 документа за OCR проверка" in response.text
-    )
+    assert "10 document(s) still need OCR verification" not in response.text
+    assert "остават 10 документа за OCR проверка" not in response.text
+    assert "alert-warning" not in response.text
     assert "document_3.pdf" in response.text
     assert "upload-progress-container" not in response.text
+    assert persisted_review_state[1]["field_goods_candidates_reviewed"] == "true"
 
 
 def test_verify_ocr_populates_from_batch_extractor(monkeypatch) -> None:

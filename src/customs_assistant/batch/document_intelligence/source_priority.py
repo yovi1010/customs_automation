@@ -261,6 +261,13 @@ _DECLARATION_GOODS_LINE_FIELDS = {
     "goods.line_items",
     *{f"goods.{suffix}" for suffix in _DECLARATION_GOODS_LINE_SUFFIXES},
 }
+_DECLARATION_GOODS_ROW_AUTHORITY_SUFFIXES = {
+    "description",
+    "quantity",
+    "unit",
+    "value",
+    "currency",
+}
 _ORIGIN_AUTHORITY_FIELDS = {
     "country.origin_country",
     "goods.origin_country",
@@ -363,6 +370,29 @@ def source_authority_for_field(
             severity="informational",
             reason="supporting_document_can_only_corroborate_primary_invoice_field",
         )
+    if _is_declaration_goods_row_authority_field(normalized):
+        if _is_primary_invoice_source(
+            document_type,
+            document_role,
+            source_document=source_document,
+            primary_source_documents=primary_documents,
+        ):
+            return SourceAuthorityDecision(
+                selectable=True,
+                severity="selected",
+                reason="primary_commercial_invoice_goods_row_authority",
+            )
+        if document_type is DocumentType.COMMERCIAL_INVOICE:
+            return SourceAuthorityDecision(
+                selectable=False,
+                severity="review",
+                reason="non_primary_invoice_goods_row_requires_reviewer_promotion",
+            )
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="informational",
+            reason="supporting_document_goods_text_cannot_create_declaration_row",
+        )
     if normalized in _TRANSPORT_AUTHORITY_FIELDS:
         if document_type in _TRANSPORT_AUTHORITY_TYPES:
             return SourceAuthorityDecision(
@@ -462,6 +492,16 @@ def _is_declaration_goods_line_field(normalized_field: str) -> bool:
         and parts[0] == "goods"
         and parts[2] in _DECLARATION_GOODS_LINE_SUFFIXES
     )
+
+
+def _is_declaration_goods_row_authority_field(normalized_field: str) -> bool:
+    """Return whether a field can establish the existence of an invoice row."""
+
+    if normalized_field == "goods.line_items":
+        return True
+    parts = normalized_field.split(".")
+    suffix = parts[-1] if parts else ""
+    return normalized_field.startswith("goods.") and suffix in _DECLARATION_GOODS_ROW_AUTHORITY_SUFFIXES
 
 
 def source_priority_for_field(field_key: str) -> tuple[DocumentType, ...]:

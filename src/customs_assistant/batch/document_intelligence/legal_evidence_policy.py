@@ -49,6 +49,21 @@ _NON_LIVE_FORM_RE = re.compile(
     r"(?:sample|specimen|example|template|blank)\b",
     re.IGNORECASE,
 )
+_LIVE_ATR_TITLE_RE = re.compile(
+    r"\b(?:movement\s+certificate|dola(?:s|\u015f)[i\u0131]m\s+belgesi|"
+    r"a\.?\s*t\.?\s*r\.?)\b",
+    re.IGNORECASE,
+)
+_LIVE_ATR_FIELD_RES = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bexporter\b",
+        r"\bconsignee\b",
+        r"\bcountry\s+of\s+exportation\b",
+        r"\bcountry\s+of\s+destination\b",
+        r"\ba\.?\s*t\.?\s*r\.?\s*(?:no|number)\b",
+    )
+)
 
 
 def legal_evidence_hard_negative_reason(text: str) -> str | None:
@@ -62,11 +77,22 @@ def legal_evidence_hard_negative_reason(text: str) -> str | None:
         return None
     if _EXPLICIT_DISCLAIMER_RE.search(text) is not None:
         return "explicit_legal_evidence_disclaimer"
-    if _GUIDANCE_OR_INSTRUCTION_RE.search(text) is not None:
-        return "legal_evidence_guidance_or_instructions"
     if _NON_LIVE_FORM_RE.search(text) is not None:
         return "sample_specimen_example_or_template"
+    if (
+        _GUIDANCE_OR_INSTRUCTION_RE.search(text) is not None
+        and not _has_live_atr_form_structure(text)
+    ):
+        return "legal_evidence_guidance_or_instructions"
     return None
+
+
+def _has_live_atr_form_structure(text: str) -> bool:
+    """Return whether text contains enough populated A.TR form structure."""
+
+    return _LIVE_ATR_TITLE_RE.search(text) is not None and sum(
+        pattern.search(text) is not None for pattern in _LIVE_ATR_FIELD_RES
+    ) >= 3
 
 
 def is_legal_evidence_hard_negative(text: str) -> bool:

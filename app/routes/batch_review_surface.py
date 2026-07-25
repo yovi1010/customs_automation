@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -56,8 +58,16 @@ from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewedGoodsRow,
     ReviewRevisionConflict,
 )
+from customs_assistant.batch.document_intelligence.review_queue import (
+    rebuild_review_queue_after_validation,
+)
+from customs_assistant.batch.document_intelligence.review_state import project_reviewed_packet
+from customs_assistant.batch.document_intelligence.review_summary import (
+    build_packet_review_summary,
+)
 from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
+    SnapshotIssue,
     invalidate_for_snapshot_change,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
@@ -143,6 +153,21 @@ def build_packet_review_surface(
         for fact in sorted(facts, key=lambda item: item.key)
         if id(fact) not in goods_fact_ids
     )
+    deleted_review_row_ids: set[str] = set()
+    for command in (
+        job.packet_review_command_log.commands
+        if job.packet_review_command_log is not None
+        else ()
+    ):
+        if command.command_type is ReviewCommandType.DELETE_GOODS_ROW:
+            deleted_review_row_ids.add(command.target_id)
+        elif command.command_type in {
+            ReviewCommandType.ADD_GOODS_ROW,
+            ReviewCommandType.EDIT_GOODS_ROW,
+            ReviewCommandType.REOPEN_GOODS_ROW,
+            ReviewCommandType.PROMOTE_CANDIDATE,
+        }:
+            deleted_review_row_ids.discard(command.target_id)
     extracted_rows = {
         line.line_id: ReviewRow(
             line_id=line.line_id,
@@ -158,6 +183,7 @@ def build_packet_review_surface(
             warning="; ".join(item.reason for item in line.missing_source_warnings),
         )
         for line in (bundle.declaration_facts.goods.lines if bundle else [])
+        if line.line_id not in deleted_review_row_ids
     }
     for row in snapshot.reviewed_rows:
         extracted_rows[row.line_id] = _reviewed_row(row, extracted_rows.get(row.line_id))
@@ -174,21 +200,18 @@ def build_packet_review_surface(
     )
     approval_gate = build_material_approval_gate(job)
     readiness = job.domain_readiness
-    blocker_ids = (
-        tuple(
-            sorted(
-                issue.issue_id
-                for issue in (readiness.issues if readiness else ())
-                if _enum_value(issue.severity) == "blocking"
-            )
+    blocker_ids = tuple(
+        sorted(
+            item.issue_id
+            for item in approval_gate.blockers
+            if item.severity == "blocking"
         )
-        or snapshot.unresolved_blocking_issue_ids
     )
     review_ids = tuple(
         sorted(
-            issue.issue_id
-            for issue in (readiness.issues if readiness else ())
-            if _enum_value(issue.severity) == "review"
+            item.issue_id
+            for item in approval_gate.blockers
+            if item.severity == "review"
         )
     )
     domain_statuses = tuple(
@@ -281,9 +304,12 @@ def build_packet_review_surface(
         snapshot_id=snapshot.snapshot_id,
         snapshot_sha256=snapshot.content_sha256,
         readiness=status,
+        is_approved=ledger.active_approval is not None,
         approval_blockers=tuple(
             ReviewApprovalBlocker(
                 issue_id=item.issue_id,
+                severity=item.severity,
+                blocks_stage=item.blocks_stage,
                 message=item.message,
                 suggested_action=item.suggested_action,
                 field_key=item.field_key,
@@ -620,6 +646,12 @@ def append_packet_review_command(
     reason: str,
     after_value: str | None = None,
     description: str | None = None,
+    quantity: str | None = None,
+    unit: str | None = None,
+    unit_price: str | None = None,
+    line_value: str | None = None,
+    currency: str | None = None,
+    origin_country: str | None = None,
     idempotency_key: str | None = None,
     field_key: str | None = None,
     related_target_ids: tuple[str, ...] = (),
@@ -709,8 +741,18 @@ def append_packet_review_command(
                     )
                 )
                 and (
-                    description is None
-                    or (existing.goods_row is not None and existing.goods_row.description == description)
+                    existing.goods_row is None
+                    or existing.goods_row
+                    == _updated_reviewed_goods_row(
+                        existing.goods_row,
+                        description=description,
+                        quantity=quantity,
+                        unit=unit,
+                        unit_price=unit_price,
+                        line_value=line_value,
+                        currency=currency,
+                        origin_country=origin_country,
+                    )
                 )
             )
             if same_payload:
@@ -748,8 +790,15 @@ def append_packet_review_command(
                 raise ValueError("unknown extraction candidate")
             row = _reviewed_goods_row_from_candidate(candidate)
         else:
-            row = (prior or ReviewedGoodsRow(line_id=target_id, description=description or "")).model_copy(
-                update={"description": description if description is not None else (prior.description if prior else "")}
+            row = _updated_reviewed_goods_row(
+                prior or ReviewedGoodsRow(line_id=target_id, description=description or ""),
+                description=description,
+                quantity=quantity,
+                unit=unit,
+                unit_price=unit_price,
+                line_value=line_value,
+                currency=currency,
+                origin_country=origin_country,
             )
     candidate_commands = {
         ReviewCommandType.PROMOTE_CANDIDATE,
@@ -811,6 +860,21 @@ def append_packet_review_command(
     if command_type == ReviewCommandType.APPROVE_DOMAIN:
         job.packet_review_command_log = updated_log
         if target_id == "packet":
+            issue_stages = {
+                item.issue_id: item.blocks_stage for item in approval_gate.blockers
+            }
+            approval_issues = tuple(
+                issue.model_copy(
+                    update={
+                        "severity": (
+                            "blocking"
+                            if issue_stages.get(issue.issue_id) == "evidence_approval"
+                            else "warning"
+                        )
+                    }
+                )
+                for issue in previous.issues
+            )
             approved_snapshot = _unchanged_review_successor(
                 previous,
                 snapshot_id=f"{job.job_id}:revision:{updated_log.revision}",
@@ -818,6 +882,7 @@ def append_packet_review_command(
                 command_log_position=updated_log.revision,
                 actor_id=actor_id,
                 created_at=datetime.now(UTC),
+                issues=approval_issues,
             )
             job.packet_snapshot_ledger = ledger.add_snapshot(approved_snapshot).approve(
                 snapshot_id=approved_snapshot.snapshot_id,
@@ -843,6 +908,8 @@ def append_packet_review_command(
     rows = {item.line_id: item for item in previous.reviewed_rows}
     reviewed_links = previous.reviewed_links
     reviewed_charge_allocations = previous.reviewed_charge_allocations
+    reviewed_conflicts = previous.reviewed_conflicts
+    reviewed_conflict_field_keys = previous.reviewed_conflict_field_keys
     if command_type == ReviewCommandType.APPROVE_ALLOCATION and candidate_allocation is not None:
         reviewed_charge_allocations = tuple(
             approve_candidate_allocation(
@@ -871,6 +938,16 @@ def append_packet_review_command(
         )
     if command_type == ReviewCommandType.CORRECT_FACT and after_value is not None:
         values[target_id] = after_value
+        reviewed_conflicts = tuple(
+            conflict
+            for conflict in reviewed_conflicts
+            if conflict.field_key != target_id
+        )
+        reviewed_conflict_field_keys = tuple(
+            field_key
+            for field_key in reviewed_conflict_field_keys
+            if field_key != target_id
+        )
     elif (
         command_type
         in {
@@ -905,6 +982,23 @@ def append_packet_review_command(
         issues = tuple(
             item.model_copy(update={"resolved": True}) if item.issue_id == target_id else item for item in issues
         )
+    if command_type is ReviewCommandType.CORRECT_FACT:
+        corrected_conflict_issue_ids = {
+            issue.issue_id
+            for issue in (
+                job.document_validation_report.issues
+                if job.document_validation_report is not None
+                else ()
+            )
+            if issue.field_key == target_id
+            and issue.issue_id.startswith("bundle_conflict:")
+        }
+        issues = tuple(
+            issue.model_copy(update={"resolved": True})
+            if issue.issue_id in corrected_conflict_issue_ids
+            else issue
+            for issue in issues
+        )
     if (
         command_type == ReviewCommandType.APPROVE_ALLOCATION
         and candidate_allocation is not None
@@ -938,8 +1032,8 @@ def append_packet_review_command(
         reviewed_entities=previous.reviewed_entities,
         reviewed_links=reviewed_links,
         reviewed_charge_allocations=reviewed_charge_allocations,
-        reviewed_conflicts=previous.reviewed_conflicts,
-        reviewed_conflict_field_keys=previous.reviewed_conflict_field_keys,
+        reviewed_conflicts=reviewed_conflicts,
+        reviewed_conflict_field_keys=reviewed_conflict_field_keys,
         reviewed_document_roles=previous.reviewed_document_roles,
         reviewed_missing_information=tuple(sorted(reviewed_missing_information)),
         reviewed_ocr_draft=(
@@ -1103,7 +1197,19 @@ def _rerun_review_validation(
             }
         )
         bundle.invoice_line_extraction = InvoiceLineExtractionResult.model_validate(payload)
-    job.document_validation_report = DocumentValidationEngine().validate(bundle)
+    ledger = job.packet_snapshot_ledger
+    effective_bundle = (
+        project_reviewed_packet(bundle, ledger.current_snapshot)
+        if ledger is not None and ledger.snapshots
+        else bundle
+    )
+    report = DocumentValidationEngine().validate(effective_bundle)
+    job.document_validation_report = report
+    job.packet_review_summary = build_packet_review_summary(report)
+    job.packet_review_queue = rebuild_review_queue_after_validation(
+        report,
+        job.packet_review_queue,
+    )
 
 
 def _project_review_coverage_input(
@@ -1265,6 +1371,72 @@ def _reviewed_exact_number(
     return exact
 
 
+def _optional_reviewed_exact_number(
+    raw_value: str | None,
+    *,
+    currency: str | None = None,
+) -> ExactCustomsNumber | None:
+    """Parse an optional reviewer numeric field without inventing zeroes."""
+
+    if raw_value is None or not raw_value.strip():
+        return None
+    return _reviewed_exact_number(raw_value, currency=currency)
+
+
+def _updated_reviewed_goods_row(
+    row: ReviewedGoodsRow,
+    *,
+    description: str | None,
+    quantity: str | None,
+    unit: str | None,
+    unit_price: str | None,
+    line_value: str | None,
+    currency: str | None,
+    origin_country: str | None,
+) -> ReviewedGoodsRow:
+    """Apply all editable grid fields to one immutable reviewed row."""
+
+    normalized_currency = (
+        normalize_iso_currency_code(currency)
+        if currency is not None and currency.strip()
+        else row.currency
+    )
+    if currency is not None and currency.strip() and normalized_currency is None:
+        raise ValueError("reviewed currency must be a supported ISO 4217 code")
+    updates: dict[str, object] = {
+        "description": description.strip() if description is not None else row.description,
+        "quantity": (
+            _optional_reviewed_exact_number(quantity)
+            if quantity is not None
+            else row.quantity
+        ),
+        "unit": (unit.strip() or None) if unit is not None else row.unit,
+        "unit_price": (
+            _optional_reviewed_exact_number(unit_price, currency=normalized_currency)
+            if unit_price is not None
+            else row.unit_price
+        ),
+        "line_value": (
+            _optional_reviewed_exact_number(line_value, currency=normalized_currency)
+            if line_value is not None
+            else row.line_value
+        ),
+        "currency": normalized_currency,
+        "origin_country": (
+            origin_country.strip().upper() or None
+            if origin_country is not None
+            else row.origin_country
+        ),
+    }
+    if not str(updates["description"]).strip():
+        raise ValueError("reviewed description must not be empty")
+    for key in ("unit_price", "line_value"):
+        number = updates[key]
+        if isinstance(number, ExactCustomsNumber) and normalized_currency:
+            updates[key] = number.model_copy(update={"currency": normalized_currency})
+    return row.model_copy(update=updates)
+
+
 def _clear_reviewed_candidate_field(
     candidate: GoodsLineCandidate,
     field_key: str | None,
@@ -1349,6 +1521,17 @@ def _line_set_derivation_event(
             reason=command.reason,
             occurred_at=command.occurred_at,
         )
+    if command.command_type is ReviewCommandType.PROMOTE_CANDIDATE:
+        return LineSetChangeEvent(
+            event_id=f"line-set:{command.command_id}",
+            change_type=LineSetChangeType.RECOVERY,
+            from_stage=LineSetStage.EXTRACTION,
+            to_stage=LineSetStage.REVIEW,
+            result_line_ids=(command.target_id,),
+            actor_id=command.actor_id,
+            reason=command.reason,
+            occurred_at=command.occurred_at,
+        )
     if command.command_type is ReviewCommandType.REOPEN_GOODS_ROW and command.target_id not in previous_ids:
         return LineSetChangeEvent(
             event_id=f"line-set:{command.command_id}",
@@ -1382,6 +1565,8 @@ def _unchanged_review_successor(
     command_log_position: int,
     actor_id: str,
     created_at: datetime,
+    resolve_issues: bool = False,
+    issues: tuple[SnapshotIssue, ...] | None = None,
 ) -> ReviewedPacketSnapshot:
     """Copy typed reviewed content into the next approval-only revision."""
 
@@ -1403,7 +1588,11 @@ def _unchanged_review_successor(
         reviewed_document_roles=previous.reviewed_document_roles,
         reviewed_missing_information=previous.reviewed_missing_information,
         reviewed_ocr_draft=previous.reviewed_ocr_draft,
-        issues=previous.issues,
+        issues=issues if issues is not None else (
+            tuple(issue.model_copy(update={"resolved": True}) for issue in previous.issues)
+            if resolve_issues
+            else previous.issues
+        ),
         schema_versions=dict(previous.schema_versions),
         actor_id=actor_id,
         created_at=created_at,
@@ -1512,15 +1701,74 @@ def _review_fact(
         or getattr(fact, "contradictions", ())
         or getattr(fact, "missing_source_warnings", ())
     )
+    reviewed_value = reviewed_values.get(fact.key)
     return ReviewFact(
         field_key=fact.key,
         label=fact.label or fact.key.replace("_", " ").title(),
-        value=reviewed_values.get(fact.key, str(fact.value) if fact.value is not None else ""),
+        value=(
+            reviewed_value
+            if reviewed_value is not None
+            else _review_value_text(getattr(fact, "value", None))
+        ),
         confidence=fact.confidence,
         sources=sources,
         state="ambiguous" if ambiguous else "confirmed" if sources else "missing",
         value_origin=_enum_value(getattr(fact, "value_origin", "printed")),
     )
+
+
+def _review_value_text(value: object) -> str:
+    """Return a concise human-readable value without leaking parser dictionaries."""
+
+    if value is None:
+        return ""
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        value = model_dump(mode="python")
+    if isinstance(value, Mapping):
+        for key in (
+            "parsed_date",
+            "canonical",
+            "normalized",
+            "display_value",
+            "amount",
+            "value",
+            "raw_date",
+        ):
+            candidate = value.get(key)
+            if candidate is not None and candidate != "":
+                return _review_value_text(candidate)
+        return "; ".join(
+            f"{str(key).replace('_', ' ').title()}: {item_text}"
+            for key, item in value.items()
+            if item is not None
+            and item is not False
+            and (item_text := _review_value_text(item))
+        )
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return "; ".join(
+            item_text
+            for item in value
+            if (item_text := _review_value_text(item))
+        )
+    if isinstance(value, str):
+        stripped = value.strip()
+        if (
+            len(stripped) <= 4096
+            and stripped.startswith("{")
+            and stripped.endswith("}")
+        ):
+            try:
+                parsed = ast.literal_eval(stripped)
+            except (SyntaxError, ValueError):
+                parsed = None
+            if isinstance(parsed, Mapping):
+                return _review_value_text(parsed)
+        return value
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return str(isoformat())
+    return str(value)
 
 
 def _reviewed_row(row: ReviewedGoodsRow, extracted: ReviewRow | None) -> ReviewRow:

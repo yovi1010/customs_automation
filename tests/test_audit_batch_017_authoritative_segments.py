@@ -6,6 +6,7 @@ import pytest
 
 from customs_assistant.batch.document_intelligence import (
     DocumentEvidenceUse,
+    DocumentInput,
     DocumentRole,
     DocumentTriageClassifier,
     DocumentTriageGroup,
@@ -13,6 +14,9 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     SegmentEvidenceAuthority,
     summarize_file_role,
+)
+from customs_assistant.batch.document_intelligence.legal_evidence_policy import (
+    legal_evidence_hard_negative_reason,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
 from customs_assistant.batch.document_intelligence.segment_authority import (
@@ -31,6 +35,15 @@ Description Quantity Unit Price Line Total
 Soap noodles 22000 KG 0.85 USD 18700.00 USD
 Goods value 18700.00 USD
 Invoice total 18700.00 USD
+"""
+
+_LIVE_ATR_WITH_COMPLETION_NOTE = """DOLASIM BELGESI (MOVEMENT CERTIFICATE)
+A.TR No G 1443208
+Exporter: Synthetic Exporter Ltd.
+Consignee: Synthetic Importer Ltd.
+Country of exportation: Türkiye
+Country of destination: Bulgaria
+Rules to be observed when completing this certificate
 """
 
 
@@ -70,7 +83,6 @@ def test_set6_invoice_and_cargo_images_become_authoritative_separate_segments() 
             pages=list(range(1, 9)),
         ),
     )
-
     assert [segment.page_range for segment in segments] == [[1], list(range(2, 9))]
     assert segments[0].document_type == DocumentType.COMMERCIAL_INVOICE
     assert segments[0].evidence_authority == SegmentEvidenceAuthority.DECLARATION_SOURCE
@@ -138,6 +150,37 @@ Invoice total 999.00 EUR
         ]
         for provenance in fact.provenance
     )
+
+
+def test_live_atr_form_is_not_rejected_for_its_printed_completion_note() -> None:
+    """A live A.TR form may contain printed instructions without becoming guidance."""
+
+    assert legal_evidence_hard_negative_reason(_LIVE_ATR_WITH_COMPLETION_NOTE) is None
+
+
+def test_reviewer_confirmed_atr_type_and_role_survive_reconciliation() -> None:
+    """A reviewer-confirmed A.TR cannot be overwritten by stale hard-negative metadata."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="synthetic_atr.pdf",
+                text=_LIVE_ATR_WITH_COMPLETION_NOTE,
+                segment_id="segment-atr-1",
+                confirmed_document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+                reviewer_confirmed=True,
+                segment_authority=SegmentEvidenceAuthority.HARD_NEGATIVE,
+                segment_hard_negative_reason="legal_evidence_guidance_or_instructions",
+            )
+        ]
+    )
+
+    record = bundle.documents[0]
+    assert record.document_type is DocumentType.ATR_MOVEMENT_CERTIFICATE
+    assert record.role is DocumentRole.SUPPORTING_ORIGIN
+    assert record.segment_authority is SegmentEvidenceAuthority.SUPPORTING_SOURCE
+    assert record.segment_hard_negative_reason == ""
 
 
 @pytest.mark.asyncio

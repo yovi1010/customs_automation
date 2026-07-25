@@ -15,6 +15,9 @@ from customs_assistant.batch.document_intelligence import (
     DocumentTriageResult,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.segments import (
+    _segment_reviewer_confirmed,
+)
 from tests.fixtures.batch_page_segmentation_case import (
     LogicalDocumentFixture,
     SegmentExpectation,
@@ -190,6 +193,23 @@ def test_three_document_role_state_has_one_canonical_primary_segment() -> None:
     ) == 1
 
 
+def test_explicit_segment_review_confirms_unchanged_detection() -> None:
+    """Confirming a document must also confirm its unchanged logical segment."""
+
+    confirmed = _segment_reviewer_confirmed(
+        {"field_segment_1_review_confirmed": "true"},
+        1,
+        detected_type=DocumentType.CMR,
+        detected_role=DocumentRole.SUPPORTING_TRANSPORT,
+        detected_page_range=[1],
+        page_range=[1],
+        selected_primary=False,
+        ignored=False,
+    )
+
+    assert confirmed is True
+
+
 def test_contradictory_document_and_segment_roles_are_rejected_with_identity() -> None:
     """A crafted stale summary cannot override the canonical segment role."""
 
@@ -253,6 +273,38 @@ def test_two_explicit_primary_segments_are_rejected_without_silent_demotion() ->
         (1, "segment-main", "multiple_primary_segments"),
         (3, "segment-supporting", "multiple_primary_segments"),
     }
+
+
+def test_missing_primary_conflict_points_to_the_uploaded_primary_document() -> None:
+    """A missing reviewed role should send the reviewer to the selected invoice."""
+
+    files = [
+        {"id": 1, "filename": "main-invoice.pdf", "is_primary": True},
+        {"id": 2, "filename": "origin.pdf", "is_primary": False},
+    ]
+    state = {
+        2: _single_segment_role_fields(
+            "segment-origin",
+            document_type="certificate_of_origin",
+            role="supporting_origin",
+        ),
+    }
+
+    with pytest.raises(_ReviewRoleStateConflict) as caught:
+        _validate_review_role_state(
+            files,
+            state,
+            require_exactly_one_primary=True,
+        )
+
+    assert caught.value.conflicts == (
+        {
+            "file_id": 1,
+            "segment_id": "file:1",
+            "field": "field_segment_role",
+            "code": "primary_segment_missing",
+        },
+    )
 
 
 def test_role_controls_expose_atomic_document_segment_synchronization() -> None:

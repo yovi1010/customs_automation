@@ -7,7 +7,12 @@ import pytest
 from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
-from app.components.batch_review_surface import render_packet_review_surface
+from app.components.batch_review_surface import (
+    PacketReviewSurface,
+    ReviewFact,
+    ReviewRow,
+    render_packet_review_surface,
+)
 from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
@@ -26,15 +31,27 @@ from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
     ReviewRevisionConflict,
 )
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+    project_reviewed_packet,
+)
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
     SnapshotIssue,
 )
-from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+)
+from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem
 from customs_assistant.batch.orchestration import BatchJobRepository
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.models import EvidenceConflict
 from customs_assistant.core.observations import ExactCustomsNumber
+from tests.batch_set1_helpers import hostalen_document_bundle
 
 
 def _job(*, blocked: bool = False) -> BatchJob:
@@ -58,6 +75,170 @@ def _job(*, blocked: bool = False) -> BatchJob:
             snapshot
         ),
     )
+
+
+def test_reviewed_goods_row_exposes_audited_delete_action() -> None:
+    """A duplicate reviewed row must be removable from the work surface."""
+
+    surface = PacketReviewSurface(
+        packet_id="packet-delete-row",
+        revision=3,
+        snapshot_id="snapshot-delete-row",
+        snapshot_sha256="a" * 64,
+        readiness="needs_review",
+        rows=(
+            ReviewRow(
+                line_id="goods-duplicate",
+                values=(
+                    ReviewFact(
+                        field_key="goods.description",
+                        label="Description",
+                        value="Duplicate goods row",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    html = to_xml(render_packet_review_surface(surface))
+
+    assert 'value="delete_goods_row" name="command_type"' in html
+    assert 'value="goods-duplicate" name="target_id"' in html
+    assert "Delete row" in html
+
+
+def test_deleted_base_goods_row_is_removed_from_surface_projection() -> None:
+    """Deleting an extracted base row must not re-add it from the source bundle."""
+
+    bundle = hostalen_document_bundle()
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="packet-delete-base-row",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    job = BatchJob(
+        job_id="packet-delete-base-row",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+    target_id = bundle.declaration_facts.goods.lines[0].line_id
+
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.DELETE_GOODS_ROW,
+        target_id=target_id,
+        reason="Duplicate row superseded by reviewed source evidence.",
+    )
+
+    surface = build_packet_review_surface(job)
+
+    assert target_id not in {row.line_id for row in surface.rows}
+
+
+def test_reviewed_goods_row_full_crud_fields_are_typed_and_audited() -> None:
+    """One edit command must persist every user-editable declaration-row field."""
+
+    bundle = hostalen_document_bundle()
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="packet-edit-full-row",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    job = BatchJob(
+        job_id="packet-edit-full-row",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+    target_id = ledger.current_snapshot.reviewed_rows[0].line_id
+
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.EDIT_GOODS_ROW,
+        target_id=target_id,
+        reason="Checked all invoice columns against the source row",
+        description="Reviewed polymer resin",
+        quantity="25.500",
+        unit="MT",
+        unit_price="1100.00",
+        line_value="28050.00",
+        currency="eur",
+        origin_country="tr",
+    )
+
+    row = job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0]
+    assert row.description == "Reviewed polymer resin"
+    assert row.quantity is not None and row.quantity.canonical == "25.500"
+    assert row.unit == "MT"
+    assert row.unit_price is not None and row.unit_price.canonical == "1100.00"
+    assert row.line_value is not None and row.line_value.canonical == "28050.00"
+    assert row.currency == "EUR"
+    assert row.origin_country == "TR"
+    assert job.packet_review_command_log.commands[0].goods_row == row
+
+
+def test_corrected_fact_resolves_only_its_conflict_in_reviewed_projection() -> None:
+    """Choosing an authoritative value clears its conflict without mutating OCR facts."""
+
+    bundle = hostalen_document_bundle()
+    bundle.conflicts = [
+        EvidenceConflict(
+            field_key="invoice.goods_value",
+            values=["25712.50", "25000.00"],
+            explanation="Two printed packet values need a reviewer choice.",
+        )
+    ]
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="bundle_conflict:1",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="invoice.goods_value",
+                message="Choose the authoritative invoice goods value.",
+            )
+        ],
+    )
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="packet-correct-conflict",
+        owner_id="owner-1",
+        bundle=bundle,
+        validation_report=report,
+    )
+    job = BatchJob(
+        job_id="packet-correct-conflict",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        document_validation_report=report,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="invoice.goods_value",
+        after_value="25712.50",
+        reason="Selected the primary commercial-invoice amount.",
+    )
+
+    snapshot = job.packet_snapshot_ledger.current_snapshot
+    projected = project_reviewed_packet(bundle, snapshot)
+    assert snapshot.issues[0].resolved is True
+    assert "invoice.goods_value" not in snapshot.reviewed_conflict_field_keys
+    assert projected.conflicts == []
+    assert bundle.conflicts[0].field_key == "invoice.goods_value"
 
 
 def _allocation_job(
@@ -324,7 +505,8 @@ def test_reviewer_can_promote_a_visible_candidate_allocation() -> None:
     previous = job.packet_snapshot_ledger.current_snapshot
     before = build_packet_review_surface(job)
     assert any("invoice-1=100.00 EUR" in label for label in before.conflict_labels)
-    assert before.blocker_ids == ("migration:legacy-charge-allocation:test",)
+    assert before.blocker_ids == ("packet_material_validation_not_checked",)
+    assert "migration:legacy-charge-allocation:test" in before.review_issue_ids
     assert before.charge_allocations[0].candidates[0].target_entity_id == "invoice-1"
     before_html = to_xml(render_packet_review_surface(before))
     assert 'value="approve_allocation"' in before_html
@@ -444,7 +626,12 @@ def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch)
     job = _job()
     job.status = "awaiting_review"
     surface = build_packet_review_surface(job).model_copy(
-        update={"readiness": "ready", "approval_blockers": ()}
+        update={
+            "readiness": "ready",
+            "approval_blockers": (),
+            "blocker_ids": (),
+            "stale_domains": (),
+        }
     )
     scheduled: list[tuple[str, str, str]] = []
     monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
@@ -484,6 +671,85 @@ def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch)
 
     assert response.status_code == 200
     assert scheduled == [("packet-1", "owner-1", "default")]
+    assert response.headers["HX-Redirect"] == "/batch/status/packet-1"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_scheduled"),
+    [
+        (JobStatus.COMPLETE, []),
+        (JobStatus.AWAITING_REVIEW, ["packet-1"]),
+    ],
+)
+def test_approved_packet_surface_hides_duplicate_approval_and_retry_is_idempotent(
+    monkeypatch,
+    status: JobStatus,
+    expected_scheduled: list[str],
+) -> None:
+    """An exact active approval must render as state, not as a repeatable command."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    job = _job()
+    job.status = status
+    assert job.packet_snapshot_ledger is not None
+    snapshot = job.packet_snapshot_ledger.current_snapshot
+    job.packet_snapshot_ledger = job.packet_snapshot_ledger.approve(
+        snapshot_id=snapshot.snapshot_id,
+        expected_sha256=snapshot.content_sha256,
+        actor_id="reviewer-1",
+        owner_id=job.owner_id,
+        reason="All material evidence reviewed",
+        approved_at=datetime.now(UTC),
+    )
+    surface = build_packet_review_surface(job).model_copy(
+        update={
+            "readiness": "ready",
+            "approval_blockers": (),
+            "blocker_ids": (),
+            "stale_domains": (),
+        }
+    )
+    html = to_xml(render_packet_review_surface(surface))
+    saves: list[int] = []
+    scheduled: list[str] = []
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: saves.append(expected_revision),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        main.batch_processor,
+        "schedule_approved_job_resume",
+        lambda job_id, **_kwargs: scheduled.append(job_id),
+        raising=False,
+    )
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/batch/packet-review/packet-1/commands",
+            data={
+                "expected_revision": "0",
+                "command_type": "approve_domain",
+                "target_id": "packet",
+                "reason": "All material evidence reviewed",
+            },
+            headers={"HX-Request": "true"},
+        )
+
+    assert surface.is_approved is True
+    assert "Revision 0 approved" in html
+    assert "Approve exact revision 0" not in html
+    assert response.status_code == 200
+    assert response.headers["HX-Redirect"] == "/batch/status/packet-1"
+    assert saves == []
+    assert scheduled == expected_scheduled
+    assert job.packet_review_command_log is None
+    assert len(job.packet_snapshot_ledger.approvals) == 1
 
 
 def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> None:

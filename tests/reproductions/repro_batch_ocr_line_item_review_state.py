@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
-import json
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from fasthtml.core import to_xml
 
@@ -18,10 +15,19 @@ sys.path.insert(0, str(ROOT_DIR / "src"))
 from app.i18n import set_lang
 from app.main import _primary_verified_invoice_text
 from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
-from customs_assistant.batch.document_intelligence import DocumentBundle, DocumentInput, DocumentReconciler
-from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentInput,
+    DocumentReconciler,
+)
+from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+    project_reviewed_packet,
+)
 from customs_assistant.batch.ocr import DocumentExtractor
-
+from customs_assistant.core.observations import ExactCustomsNumber
 
 INVOICE_OCR = """
 INVOICE
@@ -132,31 +138,43 @@ def _assert_reviewer_money_thousands_are_preserved() -> None:
         assert extractor._parse_reviewer_goods_value(raw) == expected
 
 
-async def _assert_reviewed_line_items_drive_final_extraction() -> None:
-    provider = MagicMock()
-    provider.generate = AsyncMock(return_value=json.dumps({"invoice_date": "", "items": []}))
-    extractor = DocumentExtractor()
-    invoice = UploadedInvoice(
-        filename="INVOICE - IM (2).jpg",
-        file_type="jpg",
-        raw_content=b"unused",
-        additional_context=_primary_text_with_review_state(),
-        ocr_verified=True,
+def _assert_reviewed_snapshot_drives_canonical_lines_without_mutating_ocr() -> None:
+    """Typed review state, rather than synthetic OCR, owns downstream values."""
+
+    raw_bundle = _shipment_bundle()
+    reviewed_row = ReviewedGoodsRow(
+        line_id="reviewed-row-001",
+        description="REVIEWED BOOKS",
+        quantity=ExactCustomsNumber.parse("260.000", locale="en-US"),
+        unit="pcs",
+        unit_price=ExactCustomsNumber.parse("9.00", locale="en-US", currency="EUR"),
+        line_value=ExactCustomsNumber.parse("2340.00", locale="en-US", currency="EUR"),
+        currency="EUR",
+        origin_country="UA",
+    )
+    ledger, _command_log = initialize_packet_review_state(
+        packet_id="ocr-review-handoff",
+        owner_id="reviewer-1",
+        bundle=raw_bundle,
+        reviewed_ocr_rows=(reviewed_row,),
     )
 
-    with (
-        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider),
-        patch("customs_assistant.batch.ocr.get_valuation_config"),
-    ):
-        items, _invoice_date = await extractor.extract_items(invoice)
+    reviewed_bundle = project_reviewed_packet(raw_bundle, ledger.current_snapshot)
+    normalized = normalize_declaration_lines(
+        reviewed_bundle.declaration_facts,
+        primary_goods_document=reviewed_bundle.primary_goods_document,
+    )
 
-    assert [item["description"] for item in items] == ["BOOKS"]
-    assert items[0]["value"] == 2250.0
-    assert items[0]["currency"] == "EUR"
-    assert items[0]["origin_country"] == "UA"
-    assert items[0]["quantity"] == 250.0
-    assert items[0]["unit"] == "pcs"
-    provider.generate.assert_not_awaited()
+    assert normalized.lines[0].description == "REVIEWED BOOKS"
+    assert normalized.lines[0].quantity == 260
+    assert normalized.lines[0].value == "2340.00"
+    assert normalized.lines[0].currency == "EUR"
+    assert normalized.lines[0].origin_country == "UA"
+    assert raw_bundle.declaration_facts.goods.lines == []
+    extraction_text = _primary_text_with_review_state()
+    assert "VERIFIED SUMMARY" not in extraction_text
+    assert "REVIEWED BOOKS" not in extraction_text
+    assert "BOOKS 250.000 9.00 2 250.00" in extraction_text
 
 
 def main() -> int:
@@ -165,8 +183,8 @@ def main() -> int:
         ("footer rows are not goods", _assert_invoice_footer_rows_are_not_goods),
         ("reviewer money thousands are preserved", _assert_reviewer_money_thousands_are_preserved),
         (
-            "reviewed line items drive final extraction",
-            lambda: asyncio.run(_assert_reviewed_line_items_drive_final_extraction()),
+            "reviewed snapshot drives canonical lines without mutating OCR",
+            _assert_reviewed_snapshot_drives_canonical_lines_without_mutating_ocr,
         ),
     ]
     for label, check in checks:

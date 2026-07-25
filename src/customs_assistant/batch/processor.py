@@ -37,6 +37,9 @@ from customs_assistant.batch.declaration_lines import (
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginRuleProvider,
 )
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    build_material_approval_gate,
+)
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     review_packet_consistency,
@@ -145,6 +148,7 @@ _NO_NORMALIZED_LINES_MESSAGE = (
 )
 _STAGE_LEASE_SECONDS = 3600
 _STAGE_HEARTBEAT_INTERVAL_SECONDS = 300.0
+_STAGE_PREPARATION_LEASE_SECONDS = 5.0
 _APPROVED_DECISION_STAGE = "approved_decision_pipeline"
 _APPROVED_DECISION_STAGE_VERSION = "approved_decision_pipeline.v1"
 _APPROVED_DECISION_FAILURE_MESSAGE = (
@@ -226,6 +230,41 @@ def _ensure_packet_review_state(job: BatchJob) -> None:
     )
     job.packet_snapshot_ledger = ledger
     job.packet_review_command_log = command_log
+
+
+def _approve_ocr_verified_packet(job: BatchJob, invoice: UploadedInvoice) -> bool:
+    """Bind final OCR confirmation to the exact ready packet snapshot.
+
+    The Batch UI's final OCR action is an explicit reviewer confirmation. When
+    that confirmed packet has no material approval blockers, reuse the same
+    confirmation at the immutable packet boundary instead of forcing a second,
+    hidden approval before classification.
+    """
+
+    ledger = job.packet_snapshot_ledger
+    if (
+        not invoice.ocr_verified
+        or ledger is None
+        or not requires_approved_extraction_handoff(ledger)
+        or ledger.active_approval is not None
+    ):
+        return False
+    snapshot = ledger.current_snapshot
+    if snapshot.unresolved_blocking_issue_ids:
+        return False
+    if not build_material_approval_gate(job).can_approve:
+        return False
+
+    job.packet_snapshot_ledger = ledger.approve(
+        snapshot_id=snapshot.snapshot_id,
+        expected_sha256=snapshot.content_sha256,
+        actor_id=job.owner_id,
+        owner_id=job.owner_id,
+        reason="Reviewer confirmed the finalized OCR packet.",
+        approved_at=datetime.now(UTC),
+    )
+    _refresh_job_domain_readiness(job)
+    return True
 
 
 def _refresh_job_domain_readiness(job: BatchJob) -> None:
@@ -1061,6 +1100,12 @@ class BatchProcessor:
                 )
                 if job is None:
                     continue
+                if job.status not in {
+                    JobStatus.AWAITING_REVIEW,
+                    JobStatus.BLOCKED_BEFORE_DECISION,
+                    JobStatus.PROCESSING,
+                }:
+                    continue
                 self._assert_resume_approval_matches(job, request)
             except (ApprovedStageResumeBlockedError, ValueError, PermissionError):
                 continue
@@ -1286,10 +1331,14 @@ class BatchProcessor:
     ) -> None:
         """Renew one exact stage lease until processing ends or ownership is lost."""
 
+        heartbeat_interval = min(
+            _STAGE_HEARTBEAT_INTERVAL_SECONDS,
+            max(float(_STAGE_LEASE_SECONDS) / 3.0, 0.001),
+        )
         while not stop.is_set():
             try:
                 await asyncio.wait_for(
-                    stop.wait(), timeout=_STAGE_HEARTBEAT_INTERVAL_SECONDS
+                    stop.wait(), timeout=heartbeat_interval
                 )
             except TimeoutError:
                 if self.stage_orchestrator is None:
@@ -1405,7 +1454,11 @@ class BatchProcessor:
                 status=ApprovedStageResumeStatus.ALREADY_COMPLETED,
                 job_status=persisted.status,
             )
-        if job.status not in {JobStatus.AWAITING_REVIEW, JobStatus.PROCESSING}:
+        if job.status not in {
+            JobStatus.AWAITING_REVIEW,
+            JobStatus.BLOCKED_BEFORE_DECISION,
+            JobStatus.PROCESSING,
+        }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.invalid_job_status",
                 "Only an awaiting-review packet can enter the approved decision stage.",
@@ -1415,7 +1468,10 @@ class BatchProcessor:
             _APPROVED_DECISION_STAGE,
             stage.input_key,
             f"approved-resume-{uuid.uuid4().hex}",
-            lease_seconds=_STAGE_LEASE_SECONDS,
+            lease_seconds=max(
+                _STAGE_LEASE_SECONDS,
+                _STAGE_PREPARATION_LEASE_SECONDS,
+            ),
         )
         if attempt is None:
             current = orchestrator.get(
@@ -1466,6 +1522,20 @@ class BatchProcessor:
                     "approved_resume.document_bundle_missing",
                     "The approved packet document bundle is unavailable.",
                 )
+            decision_gate = build_material_approval_gate(current)
+            decision_blocker = next(
+                (
+                    blocker
+                    for blocker in decision_gate.blockers
+                    if blocker.blocks_stage == "decision"
+                ),
+                None,
+            )
+            if decision_blocker is not None:
+                raise ApprovedStageResumeBlockedError(
+                    decision_blocker.issue_id,
+                    "Resolve the highlighted packet inconsistency before classification.",
+                )
             current.status = JobStatus.PROCESSING
             current.error = None
             orchestrator.save_job_with_lease(attempt, current)
@@ -1477,6 +1547,13 @@ class BatchProcessor:
             )
             self._validate_approved_resume_handoff(result, request)
             self._apply_approved_resume_result(current, result)
+            orchestrator.heartbeat(
+                attempt,
+                lease_seconds=max(
+                    _STAGE_LEASE_SECONDS,
+                    _STAGE_PREPARATION_LEASE_SECONDS,
+                ),
+            )
             orchestrator.commit_approved_decision(
                 attempt,
                 {
@@ -1641,7 +1718,11 @@ class BatchProcessor:
                 "approved_resume.stage_not_runnable",
                 "The approved decision stage requires operator review before retry.",
             )
-        if job.status not in {JobStatus.AWAITING_REVIEW, JobStatus.PROCESSING}:
+        if job.status not in {
+            JobStatus.AWAITING_REVIEW,
+            JobStatus.BLOCKED_BEFORE_DECISION,
+            JobStatus.PROCESSING,
+        }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.invalid_job_status",
                 "Only an awaiting-review packet can enter the approved decision stage.",
@@ -2097,6 +2178,8 @@ class BatchProcessor:
                 if (
                     validation_report.status == DocumentValidationStatus.BLOCKED
                     or not validation_report.can_process
+                ) and not requires_approved_extraction_handoff(
+                    job.packet_snapshot_ledger
                 ):
                     message = _blocking_validation_message(validation_report)
                     packet_decision_trace = (
@@ -2156,6 +2239,7 @@ class BatchProcessor:
                     job.processing_start_time = datetime.now()
                     _ensure_packet_review_state(job)
                     _refresh_job_domain_readiness(job)
+                    _approve_ocr_verified_packet(job, invoice)
                     self._checkpoint_progress(job)
 
                     ledger = job.packet_snapshot_ledger
@@ -2177,6 +2261,24 @@ class BatchProcessor:
                         job.error = None
                         job.total_items = len(ledger.current_snapshot.reviewed_rows)
                         job.processed_items = 0
+                        self._checkpoint_progress(job)
+                        return
+
+                    decision_gate = build_material_approval_gate(job)
+                    decision_blocker = next(
+                        (
+                            blocker
+                            for blocker in decision_gate.blockers
+                            if blocker.blocks_stage == "decision"
+                        ),
+                        None,
+                    )
+                    if decision_blocker is not None:
+                        job.status = JobStatus.AWAITING_REVIEW
+                        job.error = (
+                            "Resolve the highlighted packet inconsistency before "
+                            "classification."
+                        )
                         self._checkpoint_progress(job)
                         return
 

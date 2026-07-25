@@ -264,6 +264,14 @@ def test_upload_context_and_primary_action_polish() -> None:
     assert "padding: 16px !important;" in css
     assert "#batch-origin-auto-copy" in css
     assert "font-size: 12px !important;" in css
+    assert ".vibe-regulatory-grid" in css
+    assert ".vibe-origin-mode-field[readonly]" in css
+    assert "grid-template-columns: repeat(3, minmax(0, 1fr)) !important;" in css
+    assert "border: 1px solid #E2E8F0 !important;" in css
+    assert ".vibe-preference-menu" in css
+    assert "box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;" in css
+    assert ".vibe-preference-option.active" in css
+    assert "background: #EFF6FF !important;" in css
     assert ".vibe-btn-primary:hover i.bi-arrow-right" in css
     assert "transform: translateX(2px) !important;" in css
 
@@ -366,6 +374,16 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     )
     assert "vibe-verify-sticky-header" in html
     assert "vibe-verify-action-group" in html
+    assert "vibe-verify-title-group" not in html
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    dropdown_rule = _css_rule(css, ".vibe-verify-document-dropdown {")
+    menu_rule = _css_rule(css, ".vibe-verify-document-menu {")
+    sticky_rule = _css_rule(css, ".vibe-verify-sticky-header {")
+    assert "max-width: 448px !important;" in dropdown_rule
+    assert "min-width: 0 !important;" in dropdown_rule
+    assert "z-index: 1050 !important;" in menu_rule
+    assert "background: #FFFFFF !important;" in menu_rule
+    assert "z-index: 50 !important;" in sticky_rule
     assert html.index('id="ocr-draft-save-status"') < html.index(
         'id="batch-ocr-confirm-btn"'
     )
@@ -399,8 +417,8 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert "button.removeAttribute('data-busy-previous-label')" in main_source
 
 
-def test_ocr_verification_renders_main_invoice_required_warning(monkeypatch) -> None:
-    """The confirmation blocker should keep the reviewer in OCR verification."""
+def test_ocr_verification_does_not_render_yellow_workflow_warnings(monkeypatch) -> None:
+    """Workflow blockers should remain stateful without yellow warning banners."""
 
     set_lang("en")
     monkeypatch.setattr(
@@ -418,8 +436,8 @@ def test_ocr_verification_renders_main_invoice_required_warning(monkeypatch) -> 
         )
     )
 
-    assert 'role="alert"' in html
-    assert "A main commercial invoice is required before batch classification." in html
+    assert "A main commercial invoice is required before batch classification." not in html
+    assert "alert-warning" not in html
     assert "verification-container" in html
 
 
@@ -445,12 +463,12 @@ def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
     assert "vibe-ocr-warning-banner" not in warning_html
     assert 'class="vibe-doc-evidence-card"' in warning_html
     assert "vibe-doc-evidence-card warning" not in warning_html
-    assert "vibe-doc-evidence-badge warning" in warning_html
-    assert "OCR Warnings" in warning_html
+    assert "vibe-doc-evidence-badge warning" not in warning_html
+    assert "OCR Warnings" not in warning_html
     assert "View OCR Warnings" not in warning_html
-    assert "vibe-ocr-warning-accordion" in warning_html
-    assert "Formatting altered during extraction. Please double-check table values." in warning_html
-    assert "Column alignment may be shifted. Verify that amounts match their descriptions." in warning_html
+    assert "vibe-ocr-warning-accordion" not in warning_html
+    assert "Formatting altered during extraction. Please double-check table values." not in warning_html
+    assert "Column alignment may be shifted. Verify that amounts match their descriptions." not in warning_html
     assert "Compare the structured fields" not in warning_html
     assert re.search(r'class="vibe-doc-evidence-title">Verify Data</div>', warning_html)
     assert "vibe-ocr-warning-footnote" not in warning_html
@@ -458,12 +476,8 @@ def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
     assert "Broken closing tags" not in warning_html
 
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
-    warning_rule = _css_rule(css, ".vibe-ocr-warning-accordion {")
-    warning_descendant_rule = _css_rule(css, ".vibe-ocr-warning-accordion * {")
-    warning_list_rule = _css_rule(css, ".vibe-ocr-warning-list {")
-    assert "color: #854D0E" in warning_rule
-    assert "color: #854D0E" in warning_descendant_rule
-    assert "color: #854D0E" in warning_list_rule
+    assert ".vibe-ocr-warning-accordion" not in css
+    assert ".vibe-ocr-warning-list" not in css
 
 
 def test_ocr_goods_candidates_use_editable_fields(monkeypatch) -> None:
@@ -933,6 +947,11 @@ def test_ocr_review_uses_implicit_field_auditing_and_transient_save_feedback() -
     assert "stateControl.value = 'corrected'" in routes_source
     assert "markUntouchedBatchReviewFieldsVerified" in main_source
     assert "window.markUntouchedBatchReviewFieldsVerified" in main_source
+    assert main_source.index(
+        "window.markUntouchedBatchReviewFieldsVerified && window.markUntouchedBatchReviewFieldsVerified();"
+    ) < main_source.index(
+        "window.batchOcrActiveReviewHasBlockers && window.batchOcrActiveReviewHasBlockers()"
+    )
     assert "setTimeout(function()" in routes_source
     assert "setDraftSaveState('idle')" in routes_source
     assert '.vibe-ocr-draft-save-status[data-ocr-draft-save-state="idle"]' in css
@@ -1102,7 +1121,7 @@ def test_ocr_verify_interactions_preserve_state() -> None:
     assert "nextBtn.setAttribute('data-target-id', nextOption.value)" not in main_source
     assert "window.handleBatchOcrReviewSubmit" in main_source
     assert "window.markBatchOcrDocumentConfirmed" in main_source
-    assert "window.findNextUnconfirmedBatchOcrDocument" in main_source
+    assert "window.findNextUnreviewedBatchOcrDocument" in main_source
     assert "window.setBatchOcrConfirmBusy(true)" in main_source
     assert "window.setBatchOcrConfirmBusy(false)" in main_source
     assert "button && button.disabled" in main_source
@@ -1944,7 +1963,7 @@ def test_packet_review_value_conflict_routes_to_inline_valuation_field() -> None
     assert "vibe-packet-conflict-source-summary" in panel_html
     assert 'data-packet-conflict-field="invoice.total_amount"' in panel_html
     assert 'data-packet-conflict-control="invoice_value"' in panel_html
-    assert 'data-packet-conflict-value="20700.00"' in panel_html
+    assert 'data-packet-conflict-value="20700"' in panel_html
     assert "commercial_invoice.pdf#pages=1" in panel_html
     assert "packing_list.pdf#pages=1" in panel_html
     assert 'id="resolved-packet-conflict-fields-packet-conflict-0"' in panel_html
@@ -2372,6 +2391,61 @@ def test_valuation_adjustment_override_preserves_estimate_audit_and_recalculates
     record = item.valuation_override_records[0]
     assert record.old_value == "62.10 EUR (fallback_estimate)"
     assert record.new_value == "75.00 EUR (reviewer_override)"
+
+
+def test_valuation_adjustment_save_confirms_unchanged_extracted_freight() -> None:
+    """Saving a prefilled review amount confirms it without forcing a fake edit."""
+
+    from app.main import _apply_valuation_adjustment_overrides
+
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RC",
+        taric_code="3904220090",
+        origin_country="BE",
+        invoice_value=20250.0,
+        currency="EUR",
+        duty_rate=0.0,
+        status=ItemStatus.SUCCESS,
+        valuation_cascade_review={
+            "selected_method_code": "A",
+            "selected_method": "Transaction value",
+            "incoterm": {"incoterm": "FCA", "review_required": True},
+            "additions": [
+                {
+                    "key": "transport_to_border",
+                    "label": "Transport to EU border",
+                    "category": "addition",
+                    "article": "UCC Art. 71(1)(e)",
+                    "amount": Decimal("1250.00"),
+                    "currency": "EUR",
+                    "status": "needs_review",
+                    "source": "freight-forwarding-invoice.pdf:valuation.freight_amount",
+                    "source_state": "document_extracted",
+                }
+            ],
+        },
+    )
+
+    changed = _apply_valuation_adjustment_overrides(
+        item,
+        {"valuation_addition_transport_to_border": "1250.00"},
+        reviewer_identity="reviewer-test",
+        target_row_index=0,
+    )
+
+    assert changed is True
+    assert item.customs_value == 21500.0
+    assert item.duty_amount == 0.0
+    assert item.valuation_cascade_review is not None
+    freight = item.valuation_cascade_review.additions[0]
+    assert freight.amount == Decimal("1250.00")
+    assert freight.status == "present"
+    assert freight.source_state == "reviewer_override"
+    assert len(item.valuation_override_records) == 1
+    record = item.valuation_override_records[0]
+    assert record.old_value == "1250.00 EUR (document_extracted)"
+    assert record.new_value == "1250.00 EUR (reviewer_override)"
     assert record.reviewer_identity == "reviewer-test"
     assert record.recalculation_status == "completed"
 
@@ -2512,6 +2586,25 @@ def test_progressive_review_loading_state_uses_full_width_table_header() -> None
     assert "display: flex !important;" in duty_cell_rule
     assert "justify-content: flex-end !important;" in duty_cell_rule
     assert "margin-right: auto !important;" in duty_skeleton_rule
+
+
+def test_standalone_review_status_keeps_classification_grid_visible() -> None:
+    """The direct status route must not collapse its classified rows to zero height."""
+
+    set_lang("en")
+    html = to_xml(ProgressiveReviewTable("standalone-review", _job()))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+
+    assert html.startswith('<div id="review-table-container"')
+    assert 'id="review-ag-grid"' in html
+    assert '"taric_code": "2204.21.78"' in html
+    assert '"origin_country": "CA"' in html
+    assert "'/batch/item/standalone-review/' + event.data.idx + '/detail'" in html
+    assert "event.data.details_available === false" not in html
+    standalone_rule = _css_rule(css, "body > .review-table-card {")
+    assert "min-height: calc(100dvh - 56px) !important;" in standalone_rule
+    assert '/assets/custom.css?v=3.8' in main_source
 
 
 def test_classification_detail_card_localizes_and_tracks_manual_override() -> None:
@@ -2867,7 +2960,9 @@ def test_numeric_grid_cells_preserve_ag_grid_column_widths() -> None:
         description="Ford Fusion 2017 Accidented Vehicle for Export",
         taric_code="8703239000",
         invoice_value=2100.0,
+        customs_value=2150.0,
         currency="CAD",
+        duty_rate=5.0,
         duty_amount=0.0,
         status=ItemStatus.SUCCESS,
         classification_confidence="medium",
@@ -2876,7 +2971,11 @@ def test_numeric_grid_cells_preserve_ag_grid_column_widths() -> None:
     grid_source = _build_review_grid_script("numeric-widths", [item])
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
-    value_column = grid_source.split("field: 'invoice_value_display'", 1)[1].split(
+    value_column = grid_source.split("field: 'customs_value_display'", 1)[1].split(
+        "field: 'duty_rate_display'",
+        1,
+    )[0]
+    duty_rate_column = grid_source.split("field: 'duty_rate_display'", 1)[1].split(
         "field: 'duty_amount_display'",
         1,
     )[0]
@@ -2893,11 +2992,13 @@ def test_numeric_grid_cells_preserve_ag_grid_column_widths() -> None:
         ".ag-grid-container .ag-theme-alpine .ag-cell.cell-numeric .ag-cell-value",
     )
 
-    assert "2,100.00 CAD" in grid_source
+    assert "\\u20ac 2,150.00" in grid_source
+    assert "5.00%" in grid_source
     assert "minWidth: 160" in value_column
+    assert "minWidth: 96" in duty_rate_column
     assert "minWidth: 128" in duty_column
     assert "autoSizeFinancialColumns" in grid_source
-    assert "api.autoSizeColumns(['invoice_value_display', 'duty_amount_display'], false)" in grid_source
+    assert "api.autoSizeColumns(['customs_value_display', 'duty_rate_display', 'duty_amount_display'], false)" in grid_source
     assert "onFirstDataRendered: function(params)" in grid_source
     assert "width: 100%" not in numeric_cell_rule
     assert "width: 100% !important;" in numeric_value_rule
@@ -3009,7 +3110,7 @@ def test_batch_css_enforces_design_system_tokens() -> None:
     assert ".batch-review-workflow-needs_review" in css and "background: #FEF9C3 !important;" in css
     assert ".batch-review-workflow-approved" in css and "background: #DCFCE7 !important;" in css
     assert ".batch-review-workflow-approved" in css and "color: #166534 !important;" in css
-    assert ".vibe-ocr-warning-accordion" in css and "background: #FEF9C3 !important;" in css
+    assert ".vibe-ocr-warning-accordion" not in css
     assert ".vibe-batch-detail-panel .vibe-accordion-item" in css
     assert ".ag-grid-container .ag-theme-alpine .ag-header-cell-text" in css
     assert "color: #64748B !important;" in css

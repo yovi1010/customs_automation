@@ -154,6 +154,11 @@ def main() -> None:
     assert invoice.declaration_facts.invoice.total_amount.value == "20.700,00 EUR"
     assert invoice.declaration_facts.currencies.transaction_currency is not None
     assert invoice.declaration_facts.currencies.transaction_currency.value == "EUR"
+    assert invoice.declaration_facts.parties.seller is not None
+    assert "HUZUR PLASTIK" in invoice.declaration_facts.parties.seller.value
+    assert invoice.declaration_facts.parties.buyer is not None
+    assert "BULTEM LTD" in invoice.declaration_facts.parties.buyer.value
+    assert "HUZUR PLASTIK" not in invoice.declaration_facts.parties.buyer.value
     assert [line.description for line in invoice.goods_candidates] == ["PVC INOVYN 267RD"]
     assert invoice.goods_candidates[0].value == 20700.0
 

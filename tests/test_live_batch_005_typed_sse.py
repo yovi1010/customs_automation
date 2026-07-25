@@ -10,6 +10,15 @@ from starlette.testclient import TestClient
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ProgressiveReviewTable
+from customs_assistant.batch.document_intelligence import (
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+    PacketReviewIssueCard,
+    PacketReviewIssueSection,
+    PacketReviewIssueSectionSummary,
+    PacketReviewStatus,
+    PacketReviewSummary,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
@@ -83,6 +92,31 @@ def test_completed_stream_delivers_item_once_and_resumes_from_cursor() -> None:
     set_lang("en")
     batch_processor.clear_jobs()
     client = TestClient(app)
+    invoice_issue = PacketReviewIssueCard(
+        issue_id="missing_fact:invoice.invoice_number",
+        severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+        field_key="invoice.invoice_number",
+        document="commercial_invoice.pdf",
+        page_range=[1],
+        message="Invoice number needs reviewer confirmation.",
+        suggested_action="Confirm the invoice number.",
+        section=PacketReviewIssueSection.INVOICE_FACTS,
+    )
+    packet_summary = PacketReviewSummary(
+        status=PacketReviewStatus.NEEDS_REVIEW,
+        validation_status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        issue_count=1,
+        review_issue_count=1,
+        issues=[invoice_issue],
+        issue_sections=[
+            PacketReviewIssueSectionSummary(
+                section=PacketReviewIssueSection.INVOICE_FACTS,
+                issue_count=1,
+                issues=[invoice_issue],
+            )
+        ],
+    )
     job = BatchJob(
         job_id="typed-sse-complete",
         status=JobStatus.COMPLETE,
@@ -92,6 +126,7 @@ def test_completed_stream_delivers_item_once_and_resumes_from_cursor() -> None:
             ProcessedLineItem(
                 line_number=1,
                 description="Expanded perlite",
+                taric_code="6806209000",
                 invoice_value=Decimal("616.09"),
                 currency="EUR",
                 status=ItemStatus.SUCCESS,
@@ -106,6 +141,7 @@ def test_completed_stream_delivers_item_once_and_resumes_from_cursor() -> None:
                 ],
             )
         ],
+        packet_review_summary=packet_summary,
     )
     batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
@@ -123,6 +159,9 @@ def test_completed_stream_delivers_item_once_and_resumes_from_cursor() -> None:
     assert item_payload["item"]["classification_confidence"] == "high"
     assert item_payload["item"]["classification_decided_at"] == "2026-07-14T12:30:00Z"
     assert item_payload["item"]["alternatives"][0]["code"] == "6806209000"
+    assert item_payload["row"]["description"] == "Expanded perlite"
+    assert item_payload["row"]["taric_code"] == "6806.20.90"
+    assert item_payload["row"]["packet_review_sections"] == ["invoice_facts"]
     assert resumed.status_code == 200
     assert "event: item" not in resumed.text
     assert _event_payloads(resumed.text, "complete") == [
@@ -146,6 +185,7 @@ def test_progressive_review_client_deduplicates_inserts_and_polls_on_failure() -
 
     assert "const deliveredItemEventIds = new Set();" in html
     assert "if (deliveredItemEventIds.has(eventId)) return;" in html
+    assert "const streamedRow = data.row;" in html
     assert "?cursor=${lastItemCursor}" in html
     assert "applyTransaction({ add: [rowData] })" in html
     assert "batch-stream-recovery" in html

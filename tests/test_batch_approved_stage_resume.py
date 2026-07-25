@@ -6,7 +6,8 @@ import asyncio
 import threading
 import time
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -27,6 +28,7 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
 )
+from customs_assistant.batch.document_intelligence.snapshots import SnapshotIssue
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
@@ -38,8 +40,10 @@ from customs_assistant.batch.line_set_integrity import (
 from customs_assistant.batch.models import (
     ApprovedStageResumeStatus,
     BatchJob,
+    ItemStatus,
     JobStatus,
     ProcessedLineItem,
+    UploadedInvoice,
 )
 from customs_assistant.batch.orchestration import (
     BatchJobRepository,
@@ -160,6 +164,187 @@ def _processor(repository: BatchJobRepository, result: BatchDecisionPipelineResu
 
 
 @pytest.mark.asyncio
+async def test_ocr_confirmed_ready_packet_continues_to_classified_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Final OCR confirmation must not introduce a second hidden approval stop."""
+
+    job, result = _approved_job("ocr-confirmed-ready")
+    assert job.packet_snapshot_ledger is not None
+    job.packet_snapshot_ledger = job.packet_snapshot_ledger.model_copy(
+        update={"approvals": (), "audit_events": ()}
+    )
+    result = result.model_copy(
+        update={
+            "processed_items": [
+                result.processed_items[0].model_copy(
+                    update={
+                        "taric_code": "3904220090",
+                        "origin_country": "BE",
+                        "status": ItemStatus.SUCCESS,
+                    }
+                )
+            ]
+        }
+    )
+    processor = BatchProcessor(requests_per_minute=999)
+    processor.jobs[job.job_id] = job
+    processor.decision_pipeline.run = AsyncMock(return_value=result)
+    monkeypatch.setattr(
+        "customs_assistant.batch.processor.build_material_approval_gate",
+        lambda _job: SimpleNamespace(can_approve=True, blockers=()),
+    )
+    invoice = UploadedInvoice(
+        filename="commercial_invoice.pdf",
+        file_type="pdf",
+        raw_content=b"synthetic",
+        ocr_verified=True,
+        document_bundle=job.document_bundle,
+        document_validation_report=job.document_validation_report,
+    )
+
+    with patch("customs_assistant.batch.processor.threading.Thread.start"):
+        assert processor.start_reserved_job(job.job_id, invoice) is True
+
+    started = processor.get_job(
+        job.job_id,
+        owner_id=job.owner_id,
+        tenant_id=job.tenant_id,
+    )
+    assert started is not None
+    assert started.packet_snapshot_ledger is not None
+    assert started.packet_snapshot_ledger.active_approval is None
+
+    await processor._process_job(job.job_id, invoice)
+
+    completed = processor.get_job(
+        job.job_id,
+        owner_id=job.owner_id,
+        tenant_id=job.tenant_id,
+    )
+    assert completed is not None
+    assert completed.status is JobStatus.COMPLETE
+    assert completed.packet_snapshot_ledger is not None
+    assert completed.packet_snapshot_ledger.active_approval is not None
+    assert completed.items[0].taric_code == "3904220090"
+    assert completed.items[0].origin_country == "BE"
+
+
+@pytest.mark.asyncio
+async def test_ocr_confirmation_waits_for_review_when_snapshot_still_has_blocker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A divergent aggregate gate must never force approval of a blocked snapshot."""
+
+    job, result = _approved_job("ocr-confirmed-blocked-snapshot")
+    assert job.packet_snapshot_ledger is not None
+    current = job.packet_snapshot_ledger.current_snapshot.model_copy(
+        update={
+            "issues": (
+                SnapshotIssue(
+                    issue_id="material-source-conflict",
+                    severity="blocking",
+                ),
+            )
+        }
+    )
+    job.packet_snapshot_ledger = job.packet_snapshot_ledger.model_copy(
+        update={
+            "snapshots": (current,),
+            "approvals": (),
+            "audit_events": (),
+        }
+    )
+    processor = BatchProcessor(requests_per_minute=999)
+    processor.jobs[job.job_id] = job
+    processor.decision_pipeline.run = AsyncMock(return_value=result)
+    monkeypatch.setattr(
+        "customs_assistant.batch.processor.build_material_approval_gate",
+        lambda _job: SimpleNamespace(can_approve=True, blockers=()),
+    )
+    invoice = UploadedInvoice(
+        filename="commercial_invoice.pdf",
+        file_type="pdf",
+        raw_content=b"synthetic",
+        ocr_verified=True,
+        document_bundle=job.document_bundle,
+        document_validation_report=job.document_validation_report,
+    )
+
+    await processor._process_job(job.job_id, invoice)
+
+    waiting = processor.get_job(
+        job.job_id,
+        owner_id=job.owner_id,
+        tenant_id=job.tenant_id,
+    )
+    assert waiting is not None
+    assert waiting.status is JobStatus.AWAITING_REVIEW
+    assert waiting.error is None
+    assert waiting.packet_snapshot_ledger is not None
+    assert waiting.packet_snapshot_ledger.active_approval is None
+    processor.decision_pipeline.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_approved_blocked_before_decision_job_can_resume(tmp_path) -> None:
+    """A packet blocked at the approval boundary must resume after exact approval."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("approved-blocked-before-decision")
+    job.status = JobStatus.BLOCKED_BEFORE_DECISION
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+
+    resumed = await processor.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert resumed.status is ApprovedStageResumeStatus.COMPLETED
+    assert resumed.job_status is JobStatus.COMPLETE
+
+
+@pytest.mark.asyncio
+async def test_decision_stage_inconsistency_stops_before_provider_reasoning(tmp_path) -> None:
+    """Approved evidence may wait for a decision correction without calling models."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("approved-decision-conflict")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    gate = SimpleNamespace(
+        blockers=(
+            SimpleNamespace(
+                issue_id="invoice_line_value_mismatch:goods-001",
+                blocks_stage="decision",
+            ),
+        )
+    )
+
+    with patch(
+        "customs_assistant.batch.processor.build_material_approval_gate",
+        return_value=gate,
+    ), pytest.raises(ApprovedStageResumeBlockedError) as blocked:
+        await processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+
+    assert blocked.value.issue_id == "invoice_line_value_mismatch:goods-001"
+    processor.decision_pipeline.run.assert_not_awaited()
+    persisted = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert persisted is not None
+    assert persisted.status is JobStatus.AWAITING_REVIEW
+
+
+@pytest.mark.asyncio
 async def test_approved_resume_runs_real_pipeline_with_only_fake_domain_providers(tmp_path) -> None:
     repository = BatchJobRepository(tmp_path / "batch.sqlite")
     job, _ = _approved_job("real-approved-resume")
@@ -267,6 +452,30 @@ async def test_scheduled_approval_survives_restart_before_worker_launch(tmp_path
         raise AssertionError("recovered approved decision stage did not complete")
 
     restarted.decision_pipeline.run.assert_awaited_once()
+
+
+def test_recovery_does_not_relaunch_queued_approval_for_completed_job(tmp_path) -> None:
+    """A duplicate queued approval must not revive a packet that already completed."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("completed-approval-recovery")
+    repository[job.job_id] = job
+    first = _processor(repository, result)
+    first._launch_approved_job_resume = lambda _request: False
+    first.schedule_approved_job_resume(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    job.status = JobStatus.COMPLETE
+    repository[job.job_id] = job
+
+    restarted = _processor(repository, result)
+    launch = Mock(return_value=True)
+    restarted._launch_approved_job_resume = launch
+
+    assert restarted.recover_pending_jobs() == 0
+    launch.assert_not_called()
 
 
 def test_duplicate_approval_schedules_share_one_local_worker(tmp_path) -> None:
