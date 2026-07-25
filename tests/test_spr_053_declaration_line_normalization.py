@@ -13,7 +13,6 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationFactCategory,
     DeclarationGoodsLine,
     DeclarationSourceAnchor,
-    DocumentInput,
     DocumentReconciler,
     DocumentType,
     GoodsDeclarationFacts,

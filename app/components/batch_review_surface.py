@@ -40,15 +40,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.i18n import t, t_strict
 from app.review_issue_localization import (
     localize_review_issue,
-    review_issue_document_label,
     review_issue_field_label,
 )
 from customs_assistant.batch.document_intelligence.models import CustomsOutputVariance  # noqa: TC001
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
-from customs_assistant.batch.document_intelligence.review_summary import (
-    review_issue_error_class,
-    stable_packet_review_issue_code,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
