@@ -7,7 +7,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Literal, TypeAlias
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from customs_assistant.batch.document_intelligence.extraction_evidence import (
     EvidenceRegionKind,
@@ -185,6 +185,19 @@ class CandidateChunkValidation(BaseModel):
 
     response: CandidateChunkResponse | None = None
     issue_codes: tuple[str, ...] = ()
+    validation_error_paths: tuple[str, ...] = ()
+
+
+def _safe_validation_location(item: dict[str, object]) -> tuple[str | int, ...]:
+    """Return a bounded schema location without leaking untrusted property names."""
+
+    raw_location = item.get("loc", ())
+    if not isinstance(raw_location, (list, tuple)):
+        return ()
+    location = [part if isinstance(part, (str, int)) else "$invalid" for part in raw_location]
+    if item.get("type") == "extra_forbidden" and location:
+        location[-1] = "$unknown_field"
+    return tuple(location)
 
 
 def parse_and_validate_candidate_chunk(
@@ -204,10 +217,40 @@ def parse_and_validate_candidate_chunk(
             raise ValueError("candidate response must be an object")
         unknown_candidate_key = _unknown_candidate_key(payload)
         if unknown_candidate_key is not None:
-            return CandidateChunkValidation(issue_codes=("unknown_schema_field",))
+            return CandidateChunkValidation(
+                issue_codes=("unknown_schema_field",),
+                validation_error_paths=("row_responses.*.$unknown_field",),
+            )
         response = CandidateChunkResponse.model_validate(payload)
-    except (json.JSONDecodeError, ValueError):
-        return CandidateChunkValidation(issue_codes=("candidate_response_invalid",))
+    except json.JSONDecodeError:
+        return CandidateChunkValidation(
+            issue_codes=("candidate_response_invalid",),
+            validation_error_paths=("response_json",),
+        )
+    except ValidationError as exc:
+        paths = tuple(
+            dict.fromkeys(
+                ".".join(
+                    f"[{part}]" if isinstance(part, int) else str(part)
+                    for part in _safe_validation_location(item)
+                )[:160]
+                for item in exc.errors(
+                    include_url=False,
+                    include_context=False,
+                    include_input=False,
+                )
+                if item.get("loc")
+            )
+        )[:32]
+        return CandidateChunkValidation(
+            issue_codes=("candidate_response_invalid",),
+            validation_error_paths=paths or ("response_schema",),
+        )
+    except ValueError:
+        return CandidateChunkValidation(
+            issue_codes=("candidate_response_invalid",),
+            validation_error_paths=("response_root",),
+        )
     issues: list[str] = []
     if response.chunk_id is not None and response.chunk_id != chunk.chunk_id:
         issues.append("candidate_chunk_id_unknown")

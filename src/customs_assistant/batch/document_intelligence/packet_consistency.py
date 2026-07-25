@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
-from customs_assistant.batch.document_intelligence.conflicts import normalize_party_identity
+from customs_assistant.batch.document_intelligence.conflicts import (
+    normalize_party_identity,
+    party_identities_match,
+)
 from customs_assistant.batch.document_intelligence.models import DocumentType
 from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
@@ -294,6 +297,20 @@ class PacketConsistencyReviewer:
         for row in rows:
             if row.complete:
                 continue
+            missing_attributes = [
+                attribute
+                for attribute in (
+                    "package_count",
+                    "package_type",
+                    "net_weight",
+                    "gross_weight",
+                )
+                if getattr(row, attribute) is None
+            ]
+            field_keys = [
+                f"package.rows[{row.row_id}].{attribute}"
+                for attribute in missing_attributes
+            ] or [f"package.rows[{row.row_id}].complete"]
             observations = [
                 observation
                 for fact in row.facts()
@@ -307,12 +324,7 @@ class PacketConsistencyReviewer:
                     issue_id=f"package_row_incomplete:{row.row_id}",
                     severity=PacketConsistencySeverity.BLOCKING,
                     issue_type=PacketConsistencyIssueType.PACKAGE_ROW_INCOMPLETE,
-                    field_keys=[
-                        "package.package_count",
-                        "package.package_type",
-                        "package.net_weight",
-                        "package.gross_weight",
-                    ],
+                    field_keys=field_keys,
                     observations=observations,
                     explanation=(
                         "A package/container row lacks count, type, net mass, or gross mass "
@@ -648,44 +660,8 @@ class PacketConsistencyReviewer:
             observations,
             atr_document_names=atr_document_names,
         )
-        non_atr_product_origin_observations = [
-            observation
-            for observation in product_origin_observations
-            if observation.source_document not in atr_document_names
-        ]
-        atr_origin_observations = _product_origin_observations(atr_observations)
-        conflict_observations = _origin_context_conflict_observations(
-            atr_origin_observations,
-            non_atr_product_origin_observations,
-        )
-
         issues: list[PacketConsistencyIssue] = []
-        if conflict_observations:
-            issues.append(
-                _build_issue(
-                    issue_id="origin_mismatch:atr_origin_context",
-                    severity=PacketConsistencySeverity.REVIEW_REQUIRED,
-                    issue_type=PacketConsistencyIssueType.ORIGIN_MISMATCH,
-                    field_keys=["origin.claimed_origin", "country.origin_country"],
-                    observations=conflict_observations,
-                    explanation=(
-                        "A.TR movement/free-circulation context differs from invoice "
-                        "or line product-origin evidence. A.TR is not standalone "
-                        "product-origin proof, so the apparent origin mismatch needs review."
-                    ),
-                    suggested_action=(
-                        "Confirm the product origin evidence independently and reconcile "
-                        "invoice or line origin with A.TR movement/free-circulation context "
-                        "before relying on any origin claim."
-                    ),
-                    evidence_snippets=[
-                        _text_snippet(observation)
-                        for observation in conflict_observations
-                    ],
-                )
-            )
-
-        if not independent_origin_proofs and not conflict_observations:
+        if not independent_origin_proofs:
             issue_observations = [
                 *_representative_observations(atr_observations, limit=2),
                 *_representative_observations(product_origin_observations, limit=2),
@@ -754,7 +730,11 @@ class PacketConsistencyReviewer:
                 continue
             left_value = _normalize_party(left[0].value)
             right_value = _normalize_party(right[0].value)
-            if not left_value or not right_value or left_value == right_value:
+            if (
+                not left_value
+                or not right_value
+                or party_identities_match(left[0].value, right[0].value)
+            ):
                 continue
             issue_observations = [left[0], right[0]]
             issues.append(

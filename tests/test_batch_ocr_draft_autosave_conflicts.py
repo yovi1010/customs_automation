@@ -267,13 +267,15 @@ def test_normal_autosave_returns_revision_and_restart_renders_bound_draft(
     assert 'name="expected_revision"' in reloaded.text
     assert 'value="0"' in reloaded.text
     assert "Reviewer seller" in reloaded.text
-    assert 'data-ocr-draft-save-state="idle"' in reloaded.text
+    assert 'data-ocr-draft-save-state="idle"' not in reloaded.text
+    assert 'data-ocr-draft-save-state="idle"' in full_panel.text
     assert "resp.status === 409" in reloaded.text
     assert "draftRevisionInput.value = String(data.revision)" in reloaded.text
     assert "window.__batchOcrDraftConflict = true" in reloaded.text
     assert "pendingDraftText" in reloaded.text
     assert "updateDraftRevisionSnapshot" in reloaded.text
-    assert 'id="ocr-draft-conflict-reload"' in reloaded.text
+    assert 'id="ocr-draft-conflict-reload"' not in reloaded.text
+    assert 'id="ocr-draft-conflict-reload"' in full_panel.text
     assert full_panel.status_code == 200
     assert 'name="draft_review_revisions_json"' in full_panel.text
     assert 'id="draft-review-revisions-json"' in full_panel.text

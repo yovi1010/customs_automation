@@ -1864,7 +1864,8 @@ def test_document_evidence_panel_renders_review_contract():
     assert "field_document_type" in html
     assert "field_goods_candidates" in html
     assert "field_origin_context" in html
-    assert "commercial invoice value missing" in html
+    assert "commercial invoice value missing" not in html
+    assert "vibe-doc-evidence-issue" not in html
     assert "field_goods_candidate_1" in html
     assert "field_goods_candidate_1_decision" in html
     assert "vibe-doc-line-grid" in html
@@ -1895,8 +1896,9 @@ def test_document_evidence_panel_renders_excluded_support_notes():
         )
     )
 
-    assert "turkish_freight.pdf was not applied" in html
-    assert "no shared shipment reference" in html
+    assert "turkish_freight.pdf was not applied" not in html
+    assert "no shared shipment reference" not in html
+    assert "vibe-doc-evidence-issue" not in html
 
 
 def test_document_evidence_panel_renders_original_invoice_as_invoice():

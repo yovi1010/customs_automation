@@ -57,13 +57,13 @@ def _assert_warning_copy_is_operator_facing() -> None:
     )
 
     assert "Verify Data" in html
-    assert "OCR Warnings" in html
+    assert "OCR Warnings" not in html
     assert "View OCR Warnings" not in html
     assert "Compare the structured fields" not in html
     assert "HTML or markup artifacts" not in html
     assert "Broken closing tags" not in html
-    assert "Formatting altered during extraction. Please double-check table values." in html
-    assert "Column alignment may be shifted. Verify that amounts match their descriptions." in html
+    assert "Formatting altered during extraction. Please double-check table values." not in html
+    assert "Column alignment may be shifted. Verify that amounts match their descriptions." not in html
 
 
 def _assert_candidate_layout_has_source_and_stable_labels() -> None:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import random
 
+import pytest
+
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -185,6 +187,47 @@ def test_review_only_documents_cannot_authorize_declaration_goods_lines() -> Non
 
             assert decision.selectable is False
             assert decision.reason != "source_priority_policy"
+
+
+@pytest.mark.parametrize(
+    "document_type,document_role",
+    [
+        (DocumentType.CMR, DocumentRole.SUPPORTING_TRANSPORT),
+        (DocumentType.BILL_OF_LADING, DocumentRole.SUPPORTING_TRANSPORT),
+        (DocumentType.AIR_WAYBILL, DocumentRole.SUPPORTING_TRANSPORT),
+        (DocumentType.TRANSPORT_DOCUMENT, DocumentRole.SUPPORTING_TRANSPORT),
+        (DocumentType.PACKING_LIST, DocumentRole.SUPPORTING_PACKING),
+    ],
+)
+def test_transport_and_packing_goods_text_cannot_authorize_declaration_rows(
+    document_type: DocumentType,
+    document_role: DocumentRole,
+) -> None:
+    """Supporting logistics descriptions remain evidence, not invoice rows."""
+
+    decision = source_authority_for_field(
+        "goods.goods-001.description",
+        document_type,
+        document_role,
+    )
+
+    assert decision.selectable is False
+    assert decision.reason == "supporting_document_goods_text_cannot_create_declaration_row"
+
+
+def test_primary_invoice_scope_authorizes_goods_row_description() -> None:
+    """Only a selected invoice or its scoped continuation can establish a row."""
+
+    decision = source_authority_for_field(
+        "goods.goods-001.description",
+        DocumentType.COMMERCIAL_INVOICE,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        source_document="invoice-continuation",
+        primary_source_documents={"invoice-continuation"},
+    )
+
+    assert decision.selectable is True
+    assert decision.reason == "primary_commercial_invoice_goods_row_authority"
 
 
 def test_technical_supporting_facts_do_not_authorize_declaration_goods_line() -> None:
@@ -442,6 +485,42 @@ def test_ca04_freight_invoice_cannot_populate_primary_invoice_number_or_date() -
     assert date.selected_fact is not None
     assert date.selected_fact.value == "2026-05-01"
     assert date.conflict is None
+
+
+def test_primary_invoice_is_authoritative_for_seller_and_buyer() -> None:
+    """Supporting documents must not replace the primary invoice parties."""
+
+    source_types = {
+        "commercial_invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+        "packing_list.pdf": DocumentType.PACKING_LIST,
+        "cmr.pdf": DocumentType.CMR,
+    }
+    source_roles = {
+        "commercial_invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
+        "packing_list.pdf": DocumentRole.SUPPORTING_PACKING,
+        "cmr.pdf": DocumentRole.SUPPORTING_TRANSPORT,
+    }
+
+    for field_key, primary_value, supporting_value in (
+        ("party.seller", "HUZUR PLASTIK", "BULTEM LTD"),
+        ("party.buyer", "BULTEM LTD", "HUZUR PLASTIK"),
+    ):
+        result = merge_declaration_fact_candidates(
+            field_key,
+            [
+                _fact(field_key, supporting_value, "packing_list.pdf"),
+                _fact(field_key, primary_value, "commercial_invoice.pdf"),
+                _fact(field_key, supporting_value, "cmr.pdf"),
+            ],
+            source_types,
+            source_roles,
+            primary_source_documents={"commercial_invoice.pdf"},
+        )
+
+        assert result.selected_fact is not None
+        assert result.selected_fact.value == primary_value
+        assert result.conflict is None
+        assert {fact.value for fact in result.rejected_alternatives} == {supporting_value}
 
 
 def test_freight_invoice_cannot_populate_goods_value_fields() -> None:

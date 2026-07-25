@@ -91,6 +91,92 @@ _VALUATION_ADJUSTMENT_ALIASES: dict[str, str] = {
 }
 
 
+def _duty_treatment_country_for_item(item: ProcessedLineItem) -> str | None:
+    """Return the separate duty-area country for an A.TR customs-union route."""
+
+    treatment = item.duty_treatment_result
+    if treatment is None or treatment.route != "customs_union":
+        return None
+    movement_document = re.sub(
+        r"[^a-z]",
+        "",
+        str(treatment.movement_free_circulation_document or "").casefold(),
+    )
+    if movement_document == "atr":
+        return "TR"
+    return None
+
+
+def apply_pending_freight_review_to_item(
+    item: ProcessedLineItem,
+    job: BatchJob | None,
+) -> bool:
+    """Surface one extracted, unallocated freight charge for item review.
+
+    The shipment worksheet retains unlinked freight as a review-required
+    charge. Item-side recalculation must not collapse that evidence to
+    ``not_applicable`` before a reviewer can include or reject it.
+
+    Args:
+        item: Processed declaration line whose cascade review is updated.
+        job: Batch job containing the authoritative shipment worksheet.
+
+    Returns:
+        True when a single pending freight charge was projected to the item.
+    """
+
+    worksheet = job.declaration_valuation_worksheet if job is not None else None
+    review = item.valuation_cascade_review
+    if worksheet is None or review is None:
+        return False
+
+    pending_freight = [
+        charge
+        for charge in worksheet.shipment.charge_decisions
+        if charge.section_key == "freight"
+        and charge.amount > 0
+        and (charge.customs_value_decision or charge.decision) == "review_required"
+        and (charge.customs_value_review_required or charge.review_required)
+        and charge.included_in_price != "included"
+        and charge.inclusion_decision == "pending"
+    ]
+    if len(pending_freight) != 1:
+        return False
+
+    freight = pending_freight[0]
+    transport = next(
+        (
+            adjustment
+            for adjustment in review.additions
+            if adjustment.key == "transport_to_border"
+        ),
+        None,
+    )
+    if transport is None:
+        return False
+    if transport.status == "present" or transport.source_state == "reviewer_override":
+        return False
+
+    transport.amount = freight.amount
+    transport.currency = freight.currency or item.currency or "EUR"
+    transport.eur_amount = freight.amount if transport.currency.upper() == "EUR" else None
+    transport.status = "needs_review"
+    transport.source = f"{freight.source_document}:{freight.source_field or 'valuation.freight_amount'}"
+    transport.source_state = "document_extracted"
+    transport.note = freight.customs_value_reason or freight.reason
+    review.review_required = True
+
+    line_worksheet = item.declaration_valuation_worksheet
+    if line_worksheet is not None:
+        line_worksheet.cascade_review = review
+        line_worksheet.additions = list(review.additions)
+        line_worksheet.valuation_result = line_worksheet.valuation_result.model_copy(
+            update={"cascade_review": review},
+            deep=True,
+        )
+    return True
+
+
 def _insurance_text_is_insured_value_without_premium(value: str) -> bool:
     """Return whether legacy text describes coverage value, not insurance cost."""
 
@@ -867,6 +953,8 @@ JSON ONLY. No markdown."""
                 result=val_result,
                 reviewer_overrides=reviewer_overrides,
             )
+            item.valuation_cascade_review = item.declaration_valuation_worksheet.cascade_review
+            apply_pending_freight_review_to_item(item, job)
         except Exception:
             logger.debug("Could not attach declaration valuation worksheet", exc_info=True)
 
@@ -1391,6 +1479,7 @@ JSON ONLY. No markdown."""
             def __init__(self, i):
                 self.taric_code = i.taric_code
                 self.country_of_origin = i.origin_country
+                self.duty_treatment_country = _duty_treatment_country_for_item(i)
                 self.preference_eligible = i.preference_eligible
                 self.description = i.description
                 self.language = lang
@@ -1453,6 +1542,7 @@ JSON ONLY. No markdown."""
             item.valuation_decided_at = val_result.decided_at
             item.valuation_correlation_id = val_result.correlation_id
             item.valuation_cascade_review = self._extract_cascade_review(val_result)
+            apply_pending_freight_review_to_item(item, job)
             logger.error(f"Item {item.line_number}: All valuation methods (A-F) exhausted — marking as ERROR to prevent 0-duty declaration")
             return item
 
@@ -1472,6 +1562,7 @@ JSON ONLY. No markdown."""
             item.valuation_decided_at = val_result.decided_at
             item.valuation_correlation_id = val_result.correlation_id
             item.valuation_cascade_review = self._extract_cascade_review(val_result)
+            apply_pending_freight_review_to_item(item, job)
             log_safe_event(
                 logger,
                 logging.WARNING,
@@ -1500,6 +1591,7 @@ JSON ONLY. No markdown."""
         item.valuation_decided_at = val_result.decided_at
         item.valuation_correlation_id = val_result.correlation_id
         item.valuation_cascade_review = self._extract_cascade_review(val_result)
+        apply_pending_freight_review_to_item(item, job)
         item.regulatory_warnings, item.regulatory_citations = self._extract_regulatory_context(
             val_result,
             item,

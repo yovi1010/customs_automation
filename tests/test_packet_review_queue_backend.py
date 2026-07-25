@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -14,18 +16,32 @@ os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 from app.i18n import set_lang
+from app.pages.batch.fasthtml_routes import _packet_queue_item_choices
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentRecord,
     DocumentRole,
     DocumentType,
+    DocumentValidationEngine,
+)
+from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandType,
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueue,
+    ReviewQueueItem,
+    ReviewQueueSourceReference,
+    apply_review_queue_action,
     build_review_queue,
+    rebuild_review_queue_after_validation,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     PacketReviewIssueSection,
+)
+from customs_assistant.batch.document_intelligence.snapshots import (
+    PacketSnapshotLedger,
+    ReviewedPacketSnapshot,
+    SnapshotIssue,
 )
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationIssue,
@@ -33,7 +49,9 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
+from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.core.models import ConfirmationRequest
+from tests.batch_set1_helpers import hostalen_document_bundle
 
 
 def _validation_issue(
@@ -302,6 +320,72 @@ def test_review_queue_serializes_in_batch_job_state() -> None:
     assert payload["packet_review_queue"]["items"][0]["status"] == "open"
 
 
+def test_revalidation_reopens_corrected_issue_that_still_exists() -> None:
+    """A correction is not a resolution while validation still emits the issue."""
+
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        can_process=False,
+        blocking_issue_count=1,
+        issues=[
+            _validation_issue(
+                "package_row_incomplete:package-row-1",
+                DocumentValidationSeverity.BLOCKING,
+                field_key="package.rows[package-row-1].net_weight",
+            )
+        ],
+    )
+    queue, _ = apply_review_queue_action(
+        build_review_queue(report),
+        issue_id="package_row_incomplete:package-row-1",
+        action="edit",
+        correction_id="correction-1",
+        corrected_value="2000",
+    )
+
+    rebuilt = rebuild_review_queue_after_validation(report, queue)
+
+    assert rebuilt.items[0].status == "open"
+
+
+def test_revalidation_preserves_explicit_resolution_only_for_nonblocking_issue() -> None:
+    """Explicit warning resolutions persist, but cannot suppress a current blocker."""
+
+    warning_report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            _validation_issue(
+                "confirmation_required:invoice-total",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+            )
+        ],
+    )
+    warning_queue, _ = apply_review_queue_action(
+        build_review_queue(warning_report),
+        issue_id="confirmation_required:invoice-total",
+        action="resolve_issue",
+        correction_id="resolution-1",
+    )
+    assert rebuild_review_queue_after_validation(warning_report, warning_queue).items[0].status == "resolved"
+
+    blocking_report = warning_report.model_copy(
+        update={
+            "status": DocumentValidationStatus.BLOCKED,
+            "can_process": False,
+            "blocking_issue_count": 1,
+            "review_issue_count": 0,
+            "issues": [
+                warning_report.issues[0].model_copy(
+                    update={"severity": DocumentValidationSeverity.BLOCKING}
+                )
+            ],
+        }
+    )
+    assert rebuild_review_queue_after_validation(blocking_report, warning_queue).items[0].status == "open"
+
+
 @pytest.fixture()
 def packet_review_action_client() -> Iterator[tuple[TestClient, object]]:
     """Return the FastHTML app client and in-memory batch processor."""
@@ -425,7 +509,10 @@ def test_review_queue_action_route_edit_updates_status_and_event(
     assert response.status_code == 200
     job = _persisted_job(batch_processor, job)
     assert job.packet_review_queue is not None
-    assert job.packet_review_queue.items[0].status == "corrected"
+    assert all(
+        item.issue_id != "missing_fact:invoice.invoice_number"
+        for item in job.packet_review_queue.items
+    )
     assert len(job.human_correction_events) == 1
     event = job.human_correction_events[0]
     assert event.correction_type == "edit"
@@ -504,7 +591,7 @@ def test_review_queue_action_route_edit_updates_target_row_payload(
     assert job.items[0].packet_conflict_resolved_fields == ["invoice.goods_value"]
     assert len(job.human_correction_events) == 1
     assert job.human_correction_events[0].new_value == "1250.00"
-    assert "✓ Стойността е обновена" not in response.text
+    assert 'id="packet-review-summary"' in response.text
 
 
 def test_review_queue_action_route_reject_updates_status_and_event(
@@ -630,3 +717,228 @@ def test_review_queue_action_route_ignore_without_reason_fails_validation(
     assert job.packet_review_queue is not None
     assert job.packet_review_queue.items[0].status == "open"
     assert job.human_correction_events == []
+
+
+def test_confirmation_issue_keeps_the_proposed_goods_source() -> None:
+    """A proposed cargo description must retain its document/page provenance."""
+
+    bundle = hostalen_document_bundle()
+    description = bundle.declaration_facts.goods.lines[0].description
+    assert description.anchors
+    source = description.anchors[0]
+    bundle.confirmation_requests = [
+        ConfirmationRequest(
+            confirmation_id="confirm-goods-description",
+            field_key="goods.description",
+            proposed_value=description.value,
+            question="Confirm that the extracted product description is classifiable goods.",
+            required=False,
+        )
+    ]
+
+    report = DocumentValidationEngine().validate(bundle)
+
+    issue = next(item for item in report.issues if item.issue_id == "confirmation_required:1")
+    assert issue.document == source.source_document
+    assert issue.page_range == [source.page_number]
+    assert issue.evidence_snippets == [str(description.value)]
+
+
+def test_legacy_page_anchor_values_render_as_clean_selectable_weight_choices() -> None:
+    """Legacy ``#pages=1=value`` references must not leak into choice labels."""
+
+    set_lang("bg")
+    try:
+        item = ReviewQueueItem(
+            issue_id="packet_consistency:weight_mismatch:net_weight",
+            source_type="packet_consistency",
+            severity="review_required",
+            section=PacketReviewIssueSection.PACKING,
+            title="Net weight review",
+            message="Net weight evidence differs across packet documents.",
+            field_keys=["package.net_weight"],
+            evidence_snippets=[
+                "package.net_weight from a_tr.pdf#pages=1=22500 kg",
+                "package.net_weight from certificate_of_origin.pdf#pages=1=22500 kg",
+                "package.net_weight from commercial_invoice.pdf#pages=1=656 kg",
+            ],
+        )
+
+        choices = _packet_queue_item_choices(item)
+
+        assert [choice.value for choice in choices] == ["22500 kg", "656 kg"]
+        assert [choice.control_value for choice in choices] == ["22500 kg", "656 kg"]
+        assert choices[0].source == "Сертификат (a_tr.pdf, стр. 1)"
+        assert choices[1].source == "Фактура (commercial_invoice.pdf, стр. 1)"
+        assert all("package.net_weight from" not in choice.value for choice in choices)
+    finally:
+        set_lang("en")
+
+
+def test_goods_confirmation_renders_as_data_review_not_missing_information(
+    packet_review_action_client: tuple[TestClient, object],
+) -> None:
+    """An extracted product-description confirmation must not claim cargo is missing."""
+
+    client, batch_processor = packet_review_action_client
+    set_lang("bg")
+    try:
+        queue = ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id="confirmation_required:1",
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.MISSING_INFORMATION,
+                    title="Goods description confirmation",
+                    message="Confirm that the extracted product description is classifiable goods.",
+                    affected_documents=["commercial_invoice.pdf#pages=1"],
+                    field_keys=["goods.description"],
+                    evidence_snippets=["Synthetic polymer resin"],
+                    source_references=[
+                        ReviewQueueSourceReference(
+                            document="commercial_invoice.pdf#pages=1",
+                            page_range=[1],
+                            field_key="goods.description",
+                        )
+                    ],
+                )
+            ],
+            review_required_count=1,
+        )
+        job = BatchJob(
+            job_id="goods-confirmation-copy",
+            status=JobStatus.COMPLETE,
+            packet_review_queue=queue,
+        )
+        _store_job(client, batch_processor, job)
+
+        response = client.get("/batch/packet-review/goods-confirmation-copy")
+
+        assert response.status_code == 200
+        assert "Данни по фактура" in response.text
+        assert "Проверка: Описание на стоката" in response.text
+        assert "Липсваща информация: Описание на стоката" not in response.text
+        assert "Synthetic polymer resin" in response.text
+    finally:
+        set_lang("en")
+
+
+def test_revalidation_preserves_a_nonblocking_reviewer_correction() -> None:
+    """A source choice resolves a review warning even if raw documents still disagree."""
+
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            _validation_issue(
+                "packet_consistency:weight_mismatch:net_weight",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="package.net_weight",
+            )
+        ],
+    )
+    corrected, _ = apply_review_queue_action(
+        build_review_queue(report),
+        issue_id="packet_consistency:weight_mismatch:net_weight",
+        action="edit",
+        correction_id="choose-net-weight",
+        corrected_value="22500 kg",
+    )
+
+    rebuilt = rebuild_review_queue_after_validation(report, corrected)
+
+    assert rebuilt.items[0].status == "corrected"
+
+
+def test_last_relevant_queue_action_auto_approves_and_redirects_to_results(
+    packet_review_action_client: tuple[TestClient, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The final answered question should hand off to reasoning without another gate."""
+
+    import app.main as main
+    import app.routes.batch_review_surface as review_route
+
+    client, _batch_processor = packet_review_action_client
+    issue_id = "packet_consistency:weight_mismatch:net_weight"
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="auto-handoff:revision:0",
+        packet_id="auto-handoff",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        issues=(SnapshotIssue(issue_id=issue_id, severity="warning"),),
+        actor_id="system",
+        created_at=datetime.now(UTC),
+    )
+    job = BatchJob(
+        job_id="auto-handoff",
+        owner_id="owner-1",
+        status=JobStatus.COMPLETE,
+        packet_snapshot_ledger=(
+            PacketSnapshotLedger.empty(packet_id="auto-handoff", owner_id="owner-1")
+            .add_snapshot(snapshot)
+        ),
+        packet_review_queue=ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id=issue_id,
+                    source_type="packet_consistency",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.PACKING,
+                    title="Net weight review",
+                    message="Net weight evidence differs across packet documents.",
+                    field_keys=["package.net_weight"],
+                    evidence_snippets=["22500 kg", "656 kg"],
+                )
+            ],
+            review_required_count=1,
+        ),
+    )
+    gate = SimpleNamespace(can_approve=True, blockers=())
+    saves: list[int] = []
+    scheduled: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(main, "build_material_approval_gate", lambda _job: gate)
+    monkeypatch.setattr(review_route, "build_material_approval_gate", lambda _job: gate)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: saves.append(expected_revision),
+    )
+    monkeypatch.setattr(
+        main.batch_processor,
+        "schedule_approved_job_resume",
+        lambda job_id, *, owner_id, tenant_id="default": scheduled.append(
+            (job_id, owner_id, tenant_id)
+        ),
+    )
+
+    response = client.post(
+        "/batch/packet-review/auto-handoff/queue-action",
+        data={
+            "issue_id": issue_id,
+            "action": "edit",
+            "corrected_value": "22500 kg",
+            "field_key": "package.net_weight",
+            "source_label": "Certificate (a_tr.pdf, p. 1)",
+        },
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 200
+    assert response.headers["HX-Redirect"] == "/batch/status/auto-handoff"
+    assert saves == [0]
+    assert scheduled == [("auto-handoff", "owner-1", "default")]
+    assert job.status is JobStatus.AWAITING_REVIEW
+    assert job.packet_snapshot_ledger.active_approval is not None
+    assert job.packet_review_command_log is not None
+    assert [command.command_type for command in job.packet_review_command_log.commands] == [
+        ReviewCommandType.CORRECT_FACT,
+        ReviewCommandType.APPROVE_DOMAIN,
+    ]

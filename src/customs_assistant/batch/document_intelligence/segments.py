@@ -194,6 +194,12 @@ def build_document_page_segments(
             selected_primary=selected_primary,
             ignored=ignored,
         )
+        if (
+            reviewer_confirmed
+            and document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+            and role != DocumentRole.IGNORE
+        ):
+            role = DocumentRole.SUPPORTING_ORIGIN
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
         text = _segment_text(page_range, segment_pages, segment_full_text)
@@ -491,6 +497,8 @@ def _segment_reviewer_confirmed(
 ) -> bool:
     """Return whether posted segment fields represent an explicit correction."""
 
+    if _review_flag(fields, index, "review_confirmed"):
+        return True
     if selected_primary or ignored:
         return True
     raw_type = _field_value(fields, index, "document_type")

@@ -1161,6 +1161,7 @@ class ReconcilerMergingMixin:
                     line,
                     source_types_by_document,
                     source_roles_by_document,
+                    primary_source_documents,
                 )
             )
             existing_alternative_keys = {self._declaration_fact_dedup_key(fact) for fact in merged.alternatives}
@@ -1282,19 +1283,11 @@ class ReconcilerMergingMixin:
         line: DeclarationGoodsLine,
         source_types_by_document: dict[str, DocumentType],
         source_roles_by_document: dict[str, DocumentRole],
+        primary_source_documents: set[str] | None = None,
     ) -> bool:
-        """Return whether at least one goods-line fact has selectable authority."""
+        """Return whether the row itself is evidenced by the primary invoice."""
 
-        line_authority_facts = (
-            line.description,
-            line.quantity,
-            line.unit,
-            line.value,
-            line.currency,
-            line.origin_country,
-            line.hs_code,
-            line.package_count,
-        )
+        line_authority_facts = (line.description, line.quantity, line.value)
         for fact in line_authority_facts:
             if fact is None:
                 continue
@@ -1306,6 +1299,7 @@ class ReconcilerMergingMixin:
                 source_types_by_document.get(source_key, DocumentType.UNKNOWN),
                 source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
                 source_document=source_document,
+                primary_source_documents=primary_source_documents,
             )
             if authority.selectable:
                 return True

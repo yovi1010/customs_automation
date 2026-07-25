@@ -13,7 +13,6 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationFactCategory,
     DeclarationGoodsLine,
     DeclarationSourceAnchor,
-    DocumentInput,
     DocumentReconciler,
     DocumentType,
     GoodsDeclarationFacts,
@@ -89,29 +88,35 @@ def test_normalize_declaration_lines_carries_core_line_fields() -> None:
 def test_normalize_declaration_lines_detects_duplicates_and_split_controls() -> None:
     """Potential duplicates and multi-product descriptions get reviewer controls."""
 
-    bundle = DocumentReconciler().reconcile_documents(
-        [
-            DocumentInput(
-                filename="invoice-1.pdf",
-                text="""
-                Commercial Invoice
-                Country of origin: China
-                Product Steel screws and washers HS code 731815 quantity 100 pcs goods value 500 EUR
-                """,
-                is_primary=True,
-            ),
-            DocumentInput(
-                filename="invoice-2.pdf",
-                text="""
-                Commercial Invoice
-                Country of origin: China
-                Product Steel screws and washers HS code 731815 quantity 100 pcs goods value 500 EUR
-                """,
-            ),
-        ]
+    invoice = "invoice-1.pdf"
+    bundle = DeclarationFactBundle(
+        goods=GoodsDeclarationFacts(
+            lines=[
+                DeclarationGoodsLine(
+                    line_id=f"goods-{index:03d}",
+                    description=_fact(
+                        "goods.description",
+                        "Steel screws and washers",
+                        document=invoice,
+                    ),
+                    quantity=_fact("goods.quantity", "100", document=invoice),
+                    unit=_fact("goods.unit", "pcs", document=invoice),
+                    value=_fact("goods.value", "500 EUR", document=invoice),
+                    currency=_fact("goods.currency", "EUR", document=invoice),
+                    origin_country=_fact(
+                        "goods.origin_country",
+                        "CN",
+                        document=invoice,
+                    ),
+                    hs_code=_fact("goods.hs_code", "731815", document=invoice),
+                    source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                )
+                for index in (1, 2)
+            ]
+        )
     )
 
-    result = normalize_declaration_lines(bundle.declaration_facts)
+    result = normalize_declaration_lines(bundle)
 
     assert result.duplicate_groups == {
         "dup-001": ["decl-line-001", "decl-line-002"],

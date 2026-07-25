@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -20,6 +21,9 @@ from customs_assistant.batch.document_intelligence import (
     ExtractionStage,
     ExtractionStageEvent,
     GoodsLineCandidate,
+)
+from customs_assistant.batch.document_intelligence.extraction_candidates import (
+    CandidateChunkResponse,
 )
 from customs_assistant.batch.document_intelligence.review_state import (
     _base_artifact_hashes,
@@ -386,6 +390,15 @@ async def test_successful_enrichment_persists_ordered_terminal_trace() -> None:
         ExtractionStage.PROMOTION,
     ]
     assert trace.events[-1].candidate_counts["accepted_rows"] == 1
+    generation = next(
+        event for event in trace.events if event.stage is ExtractionStage.GENERATION
+    )
+    parse = next(event for event in trace.events if event.stage is ExtractionStage.PARSE)
+    expected_bytes = _payload().encode("utf-8")
+    assert generation.response_sha256 == hashlib.sha256(expected_bytes).hexdigest()
+    assert generation.response_byte_count == len(expected_bytes)
+    assert parse.response_sha256 == generation.response_sha256
+    assert _payload() not in trace.model_dump_json()
 
 
 @pytest.mark.asyncio
@@ -538,6 +551,13 @@ async def test_parse_and_provider_failures_return_reviewable_terminal_traces() -
     assert parse_trace.terminal_status == ExtractionRunStatus.FAILED
     assert parse_trace.first_failing_stage == ExtractionStage.PARSE
     assert "parse_failed" in parse_trace.issue_codes
+    parse_event = next(
+        event for event in parse_trace.events if event.stage is ExtractionStage.PARSE
+    )
+    assert parse_event.response_sha256 == hashlib.sha256(b"not-json").hexdigest()
+    assert parse_event.response_byte_count == len(b"not-json")
+    assert parse_event.validation_error_paths == ("response_json",)
+    assert "not-json" not in parse_trace.model_dump_json()
 
     provider_bundle = await DocumentObjectExtractionAgent(
         llm_provider=FailingProvider(""),
@@ -779,3 +799,16 @@ def test_trace_timestamps_do_not_change_source_artifact_fallback_hash() -> None:
     bundle.extraction_run_traces.append(trace)
 
     assert _base_artifact_hashes(bundle) == before
+
+
+def test_validation_diagnostics_redact_unknown_model_property_names() -> None:
+    """Safe parse diagnostics expose schema locations, never authored key text."""
+
+    malicious_key = "private_customer_name"
+    with pytest.raises(ValidationError) as caught:
+        CandidateChunkResponse.model_validate({malicious_key: "sensitive value"})
+
+    paths = DocumentObjectExtractionAgent._validation_error_paths(caught.value)
+
+    assert any("$unknown_field" in path for path in paths)
+    assert all(malicious_key not in path for path in paths)

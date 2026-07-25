@@ -732,7 +732,11 @@ def pipeline_line_set_integrity_report(
         invoice_total=invoice_total,
         invoice_currency=invoice_currency,
     )
-    return _apply_extraction_state_gate(report, bundle)
+    return _apply_extraction_state_gate(
+        report,
+        bundle,
+        reviewed_rows=reviewed_rows,
+    )
 
 
 def _invoice_total(bundle: DocumentBundle) -> tuple[Decimal | None, str]:
@@ -803,6 +807,8 @@ def _authoritative_extraction_candidates(
 def _apply_extraction_state_gate(
     report: LineSetIntegrityReport,
     bundle: DocumentBundle,
+    *,
+    reviewed_rows: Sequence[ReviewedGoodsRow] = (),
 ) -> LineSetIntegrityReport:
     """Block incomplete or unscoped invoice extraction before decisions."""
 
@@ -824,6 +830,8 @@ def _apply_extraction_state_gate(
         and not has_invoice_signals
         and not claimed_checked
     ):
+        return report
+    if _reviewed_rows_supersede_incomplete_extraction(report, reviewed_rows):
         return report
     problems: list[str] = []
     if (
@@ -894,6 +902,34 @@ def _apply_extraction_state_gate(
         },
         deep=True,
     )
+
+
+def _reviewed_rows_supersede_incomplete_extraction(
+    report: LineSetIntegrityReport,
+    reviewed_rows: Sequence[ReviewedGoodsRow],
+) -> bool:
+    """Return whether source-bound review fully replaces incomplete extraction."""
+
+    if not reviewed_rows or any(
+        not row.description.strip()
+        or not row.observation_ids
+        or (row.quantity is None and row.line_value is None)
+        for row in reviewed_rows
+    ):
+        return False
+    snapshots = {snapshot.stage: snapshot for snapshot in report.snapshots}
+    review = snapshots.get(LineSetStage.REVIEW)
+    normalization = snapshots.get(LineSetStage.NORMALIZATION)
+    if review is None or normalization is None or not review.entries:
+        return False
+    if review.line_set_sha256 != normalization.line_set_sha256:
+        return False
+    if report.invoice_total is not None and review.total_amount != report.invoice_total:
+        return False
+    expected_currency = normalize_monetary_currency(report.invoice_currency) or ""
+    if expected_currency and review.currency != expected_currency:
+        return False
+    return True
 
 
 def _reviewed_row_score(

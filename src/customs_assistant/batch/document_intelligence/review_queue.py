@@ -19,17 +19,17 @@ from customs_assistant.batch.document_intelligence.review_summary import (
     route_packet_review_issue,
     stable_packet_review_issue_code,
 )
-from customs_assistant.batch.document_intelligence.validation import (
-    DocumentValidationIssue,
-    DocumentValidationReport,
-    DocumentValidationSeverity,
-)
-from customs_assistant.core.models import CustomsMetadataValue
 
 if TYPE_CHECKING:
     from customs_assistant.batch.document_intelligence.packet_consistency import (
         PacketConsistencyReport,
     )
+    from customs_assistant.batch.document_intelligence.validation import (
+        DocumentValidationIssue,
+        DocumentValidationReport,
+        DocumentValidationSeverity,
+    )
+    from customs_assistant.core.models import CustomsMetadataValue
 
 
 ReviewQueueSeverity = Literal["blocking", "review_required", "info"]
@@ -190,7 +190,7 @@ _STATUS_BY_ACTION: dict[HumanCorrectionType, ReviewQueueItemStatus] = {
 def build_review_queue(
     validation_report: DocumentValidationReport | None = None,
     *,
-    packet_consistency_report: "PacketConsistencyReport | None" = None,
+    packet_consistency_report: PacketConsistencyReport | None = None,
     packet_document_checklist: object | None = None,
     field_verification_batches: Iterable[object] | None = None,
 ) -> ReviewQueue:
@@ -249,6 +249,42 @@ def build_review_queue(
             1 for item in sorted_items if item.severity == "review_required"
         ),
         info_count=sum(1 for item in sorted_items if item.severity == "info"),
+    )
+
+
+def rebuild_review_queue_after_validation(
+    validation_report: DocumentValidationReport,
+    previous_queue: ReviewQueue | None,
+) -> ReviewQueue:
+    """Rebuild queue state from current validation without hiding live blockers.
+
+    A submitted edit remains provisional for blocking issues until revalidation
+    removes them. Explicit resolutions and source-backed corrections remain
+    attached to review-only issues, whose underlying source discrepancy is
+    expected to remain present after the reviewer chooses the authoritative value.
+    """
+
+    current_queue = build_review_queue(validation_report)
+    if previous_queue is None:
+        return current_queue
+    previous_by_id = {item.issue_id: item for item in previous_queue.items}
+    updated_items: list[ReviewQueueItem] = []
+    for item in current_queue.items:
+        previous = previous_by_id.get(item.issue_id)
+        status: ReviewQueueItemStatus = "open"
+        if (
+            previous is not None
+            and item.severity != "blocking"
+            and previous.status
+            in {"accepted", "corrected", "rejected", "ignored", "resolved"}
+        ):
+            status = previous.status
+        updated_items.append(item.model_copy(update={"status": status}))
+    return current_queue.model_copy(
+        update={
+            "items": updated_items,
+            "sections": _review_queue_sections(updated_items),
+        }
     )
 
 
@@ -523,7 +559,7 @@ def _items_from_field_verification_batches(
 
 
 def _items_from_packet_consistency_report(
-    report: "PacketConsistencyReport | None",
+    report: PacketConsistencyReport | None,
 ) -> list[ReviewQueueItem]:
     if report is None:
         return []
@@ -795,7 +831,7 @@ def _text(value: object) -> str:
     if value is None:
         return ""
     if hasattr(value, "value"):
-        value = getattr(value, "value")
+        value = value.value
     return str(value).strip()
 
 

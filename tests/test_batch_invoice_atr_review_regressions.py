@@ -8,7 +8,11 @@ import pytest
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
-from app.main import _build_verified_documents_context, _shipment_has_confirmed_primary_invoice
+from app.main import (
+    _build_verified_documents_context,
+    _packet_review_bundle_correction_value,
+    _shipment_has_confirmed_primary_invoice,
+)
 from app.pages.batch.fasthtml_routes import (
     ReviewSecondaryActions,
     _packet_queue_item_choices,
@@ -61,6 +65,7 @@ from customs_assistant.batch.document_intelligence.segments import (
     document_inputs_from_page_segments,
 )
 from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
+from customs_assistant.batch.models import BatchJob
 from customs_assistant.core.config import get_config
 from customs_assistant.core.models import (
     ConfidenceLevel,
@@ -68,6 +73,7 @@ from customs_assistant.core.models import (
     ValuationResult,
 )
 from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
+from tests.batch_set1_helpers import hostalen_document_bundle
 
 PLASMAR_COMMERCIAL_INVOICE = """
 COMMERCIAL INVOICE
@@ -165,6 +171,15 @@ COUNTRY OF GOODS ORIGIN:BELGIUM
 HS CODE : 390410
 22,50 PVC INOVYN 267RD EUR 920,00 EUR 20.700,00
 TOTAL FCA EUR 20.700,00
+"""
+
+
+SET4_COMMERCIAL_INVOICE_WITH_FOOTER_STAMP = """
+<table><tr><td colspan="4">COMMERCIAL INVOICE</td></tr>
+<tr><td>SHIPPER/EXPORTER<br/>HUZUR PLASTIK KIMYEVI MAD ITH IHR SAN VE TIC LTD STI<br/>MAHMUTBEY MH. TASOCAGI YOLU CD. No: 19/2 IC KAPI NO:11 34217 BAGCILAR / ISTANBUL</td></tr>
+<tr><td>CONSIGNEE / IMPORTER<br/>BULTEM LTD<br/>BG:126705405<br/>City Haskovo, bul. Bulgaria 150, fl.5</td></tr>
+<tr><td>"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT."</td><td>TOTAL FCA</td><td>EUR 20.250,00</td></tr></table>
+HUZUR PLASTIK KIMYEVI MADDELER
 """
 
 
@@ -2111,6 +2126,46 @@ def test_packet_conflict_currency_choices_are_deduped_by_value() -> None:
     assert [choice.value for choice in choices] == ["EUR", "ZAR"]
 
 
+def test_packet_invoice_total_choice_uses_normalized_control_value() -> None:
+    """Money choices must submit a numeric value instead of the rendered source label."""
+
+    item = ReviewQueueItem(
+        issue_id="value_disagreement:invoice.total_amount",
+        source_type="validation",
+        severity="review_required",
+        section=PacketReviewIssueSection.TOTALS,
+        title="Invoice total conflict",
+        message=(
+            "value_disagreement: conflicting declaration values were extracted for "
+            "invoice.total_amount: commercial_invoice.pdf: invoice.total_amount=20.250,00 EUR; "
+            "e_faktura.pdf: goods.line_values_sum=20250 EUR."
+        ),
+        affected_documents=["commercial_invoice.pdf", "e_faktura.pdf"],
+        field_keys=["invoice.total_amount"],
+    )
+
+    choices = _packet_queue_item_choices(item)
+
+    assert [choice.control_value for choice in choices] == ["20250"]
+
+
+def test_packet_invoice_total_correction_preserves_transaction_currency() -> None:
+    """A numeric queue correction must remain a canonical money fact."""
+
+    job = BatchJob(
+        job_id="money-review-job",
+        document_bundle=hostalen_document_bundle(),
+    )
+
+    value = _packet_review_bundle_correction_value(
+        job,
+        field_key="invoice.total_amount",
+        corrected_value="invoice.total_amount=20700",
+    )
+
+    assert value == "20700 EUR"
+
+
 def test_set4_supporting_document_identifiers_do_not_conflict_with_primary_invoice() -> None:
     """Different identifiers on e-faktura, freight invoice, and CMR are legitimate."""
 
@@ -2195,6 +2250,26 @@ def test_set4_packing_list_importer_aliases_to_buyer_without_goods_heading() -> 
     assert "COMMODITY DESCRIPTION" not in str(importer.value)
     assert "COMMODITY DESCRIPTION" not in str(buyer.value)
     assert "PVC INOVYN" not in str(buyer.value)
+
+
+def test_set4_explicit_invoice_importer_overrides_unlabelled_footer_stamp() -> None:
+    """An exporter stamp below the totals must not replace the labelled buyer."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET4_COMMERCIAL_INVOICE_WITH_FOOTER_STAMP,
+        filename="commercial_invoice.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    buyer = bundle.declaration_facts.parties.buyer
+    importer = bundle.declaration_facts.parties.importer
+
+    assert importer is not None
+    assert buyer is not None
+    assert "BULTEM LTD" in str(importer.value)
+    assert "BULTEM LTD" in str(buyer.value)
+    assert "HUZUR PLASTIK KIMYEVI MADDELER" not in str(buyer.value)
 
 
 def test_set4_packing_list_table_importer_wins_over_unlabelled_shipper_header() -> None:
@@ -2414,8 +2489,89 @@ def test_field_verification_choice_uses_real_source_document_label() -> None:
         choices = _packet_queue_item_choices(item)
 
         assert [choice.value for choice in choices] == ["PVC INOVYN 267"]
-        assert choices[0].source == "Опаковъчен лист (packing_list.pdf)"
+        assert choices[0].source == "Опаковъчен лист (packing_list.pdf, стр. 1)"
         assert "Източник от документ" not in choices[0].source
+    finally:
+        set_lang("en")
+
+
+def test_package_count_choice_drops_filenames_paths_and_other_package_fields() -> None:
+    """Package count triage should expose only the numeric fact for the target field."""
+
+    set_lang("bg")
+    try:
+        item = ReviewQueueItem(
+            issue_id="field_verification:cmr.pdf:package_count:1",
+            source_type="field_verification",
+            severity="review_required",
+            section=PacketReviewIssueSection.PACKING,
+            title="Package count review",
+            message="Confirm the package count.",
+            affected_documents=["cmr.pdf"],
+            field_keys=["package.rows[656f2bd3598c1706].package_count"],
+            evidence_snippets=[
+                "cmr.pdf",
+                "package.row.656f2bd3598c1706.package_count from cmr.pdf 18",
+                "package.row.656f2bd3598c1706.package_type from cmr.pdf BIGBAGS",
+            ],
+            source_references=[
+                ReviewQueueSourceReference(
+                    document="cmr.pdf",
+                    page_range=[1],
+                    field_key="package.rows[656f2bd3598c1706].package_count",
+                )
+            ],
+        )
+
+        choices = _packet_queue_item_choices(item)
+
+        assert [choice.value for choice in choices] == ["18"]
+        assert [choice.control_value for choice in choices] == ["18"]
+        assert choices[0].source == "Транспортен документ (cmr.pdf, стр. 1)"
+        assert all("package.row" not in choice.value for choice in choices)
+        assert all(choice.value != "cmr.pdf" for choice in choices)
+        assert all("BIGBAGS" not in choice.value for choice in choices)
+    finally:
+        set_lang("en")
+
+
+def test_origin_country_choice_separates_source_and_canonical_value() -> None:
+    """Origin triage should strip backend paths and OCR tail noise from the value."""
+
+    set_lang("bg")
+    try:
+        item = ReviewQueueItem(
+            issue_id="field_verification:e_faktura.pdf:origin_country:1",
+            source_type="field_verification",
+            severity="review_required",
+            section=PacketReviewIssueSection.ORIGIN,
+            title="Origin country review",
+            message="Confirm the origin country.",
+            affected_documents=["e_faktura.pdf"],
+            field_keys=["country.origin_country"],
+            evidence_snippets=[
+                "e_faktura.pdf",
+                (
+                    "country.origin_country from e_faktura.pdf "
+                    "BELÇİKA/ÖDEME/PEŞİN/BANKA/VAKİFBANK/POLİVİNİL"
+                ),
+            ],
+            source_references=[
+                ReviewQueueSourceReference(
+                    document="e_faktura.pdf",
+                    page_range=[1],
+                    field_key="country.origin_country",
+                )
+            ],
+        )
+
+        choices = _packet_queue_item_choices(item)
+
+        assert [choice.value for choice in choices] == ["BELGIUM"]
+        assert [choice.control_value for choice in choices] == ["BE"]
+        assert choices[0].source == "Фактура (e_faktura.pdf, стр. 1)"
+        assert "country.origin_country" not in choices[0].value
+        assert "ÖDEME" not in choices[0].value
     finally:
         set_lang("en")
 

@@ -244,7 +244,7 @@ def _ocr_document_selector_contract() -> None:
     assert "vibe-verify-document-select" in html
     assert "vibe-verify-document-menu" in html
     assert 'data-review-status="pending"' in html
-    assert "0/12" in html
+    assert "0/12" not in html
     assert "Document 1 of 12" in html
     assert "verification-toolbar" not in html
     assert "verify-context-strip" not in html
@@ -256,6 +256,7 @@ def _ocr_document_selector_contract() -> None:
         for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', html)
     )
     assert "vibe-verify-sticky-header" in html
+    assert "vibe-verify-title-group" not in html
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
     assert "verification-review-panels" in html
@@ -271,11 +272,11 @@ def _ocr_fallback_and_warning_contract() -> None:
     assert 'class="vibe-doc-evidence-card"' in warning_html
     assert "vibe-doc-evidence-card warning" not in warning_html
     assert "vibe-doc-evidence-badge warning" in warning_html
-    assert "OCR Warnings" in warning_html
+    assert "OCR Warnings" not in warning_html
     assert "View OCR Warnings" not in warning_html
-    assert "vibe-ocr-warning-accordion" in warning_html
-    assert "Formatting altered during extraction. Please double-check table values." in warning_html
-    assert "Column alignment may be shifted. Verify that amounts match their descriptions." in warning_html
+    assert "vibe-ocr-warning-accordion" not in warning_html
+    assert "Formatting altered during extraction. Please double-check table values." not in warning_html
+    assert "Column alignment may be shifted. Verify that amounts match their descriptions." not in warning_html
     assert "Compare the structured fields" not in warning_html
     assert "vibe-ocr-warning-footnote" not in warning_html
     assert "HTML or markup artifacts" not in warning_html
@@ -443,8 +444,7 @@ def _css_design_contract() -> None:
     assert ".vibe-batch-reviewed-badge" in css
     assert "background: #DCFCE7 !important;" in css
     assert "color: #166534 !important;" in css
-    assert ".vibe-ocr-warning-accordion" in css
-    assert "background: #FEF9C3 !important;" in css
+    assert ".vibe-ocr-warning-accordion" not in css
     assert ".vibe-batch-detail-panel .vibe-accordion-item" in css
     assert ".ag-grid-container .ag-theme-alpine .ag-header-cell-text" in css
 

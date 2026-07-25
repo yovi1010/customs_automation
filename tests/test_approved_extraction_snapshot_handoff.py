@@ -5,6 +5,7 @@ import pytest
 
 from customs_assistant.batch.approved_snapshot_handoff import (
     build_approved_extraction_snapshot_handoff,
+    requires_approved_extraction_handoff,
 )
 from customs_assistant.batch.declaration_lines import (
     DeclarationLineNormalizationResult,
@@ -85,6 +86,29 @@ def _approved_ledger(
         reason="Reviewed invoice rows are complete.",
         approved_at=datetime(2026, 7, 17, tzinfo=UTC),
     )
+
+
+def test_legacy_bundle_without_schema_result_retains_migration_path() -> None:
+    """Persisted pre-schema packets remain processable during the migration."""
+
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snapshot-without-schema-result",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "b" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        schema_versions={"document_bundle": "document_bundle.v1"},
+        actor_id="system",
+        created_at=datetime(2026, 7, 17, tzinfo=UTC),
+    )
+    ledger = PacketSnapshotLedger.empty(
+        packet_id="packet-1",
+        owner_id="owner-1",
+    ).add_snapshot(snapshot)
+
+    assert requires_approved_extraction_handoff(ledger) is False
 
 
 def test_approved_set8_rows_create_exactly_two_snapshot_bound_lines() -> None:

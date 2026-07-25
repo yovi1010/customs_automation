@@ -38,16 +38,17 @@ def _assert_custom_status_picker() -> None:
     assert "vibe-verify-document-menu" in html
     assert 'data-review-status="pending"' in html
     assert "commercial_invoice.pdf" in html
-    assert "0/3" in html
+    assert html.count('data-batch-ocr-doc-option="true"') == 3
+    assert "Document 2 of 3" in html
     assert "Confirm &amp; Next" in html
     assert "Confirm Document 2" not in html
 
 
-def _assert_confirm_script_uses_next_unconfirmed() -> None:
+def _assert_confirm_script_uses_next_unreviewed() -> None:
     source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
 
     assert "markBatchOcrDocumentConfirmed" in source
-    assert "findNextUnconfirmedBatchOcrDocument" in source
+    assert "findNextUnreviewedBatchOcrDocument" in source
     assert "batch-ocr-confirmed-count" in source
     assert "finish-confirmed" in source
     assert "currentIndex < total - 1" not in source
@@ -56,5 +57,5 @@ def _assert_confirm_script_uses_next_unconfirmed() -> None:
 if __name__ == "__main__":
     set_lang("en")
     _assert_custom_status_picker()
-    _assert_confirm_script_uses_next_unconfirmed()
+    _assert_confirm_script_uses_next_unreviewed()
     print("Batch OCR review status navigation reproduction passed.")

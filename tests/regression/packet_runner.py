@@ -29,6 +29,7 @@ from app.main import (
     _review_state_from_form,
 )
 from app.pages.batch.fasthtml_routes import review_grid_row_payload
+from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.declaration_origin import (
     ContentRepositoryDeclarationOriginRuleProvider,
     DeclarationOriginPsrRule,
@@ -37,6 +38,9 @@ from customs_assistant.batch.document_intelligence import (
     DocumentObjectExtractionAgent,
     DocumentTriageClassifier,
 )
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    build_material_approval_gate,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageGroup,
     DocumentTriageResult,
@@ -44,6 +48,7 @@ from customs_assistant.batch.document_intelligence.models import (
     ExtractionRunStatus,
     ExtractionStage,
 )
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
 from customs_assistant.batch.models import BatchJob, JobStatus, SupportingDocContext, UploadedInvoice
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
@@ -946,6 +951,7 @@ async def run_packet_regression(
     job.regulatory_effective_date = manifest.regulatory_effective_date
     processor.jobs[job_id] = job
     await processor._process_job(job_id, invoice)
+    await _complete_synthetic_review_cycle(processor, job_id=job_id, invoice=invoice)
     completed = processor.jobs[job_id].model_copy(deep=True)
     snapshot = _sanitize_packet_snapshot(manifest, completed)
     stage_telemetry: tuple[LiveStageTelemetry, ...] = ()
@@ -977,6 +983,61 @@ async def run_packet_regression(
         stage_telemetry=stage_telemetry,
         live_report=live_report,
     )
+
+
+async def _complete_synthetic_review_cycle(
+    processor: BatchProcessor,
+    *,
+    job_id: str,
+    invoice: UploadedInvoice,
+) -> None:
+    """Exercise approval, decision conflict correction, and exact reapproval."""
+
+    for _ in range(4):
+        pending = processor.jobs[job_id]
+        if pending.status is not JobStatus.AWAITING_REVIEW:
+            return
+        ledger = pending.packet_snapshot_ledger
+        command_log = pending.packet_review_command_log
+        if ledger is None or command_log is None:
+            raise RuntimeError("packet regression review state was not initialized")
+
+        if ledger.active_approval is not None:
+            decision_blockers = tuple(
+                blocker
+                for blocker in build_material_approval_gate(pending).blockers
+                if blocker.blocks_stage == "decision"
+            )
+            if not decision_blockers:
+                raise RuntimeError("approved synthetic packet remained awaiting review without a decision blocker")
+            for blocker in decision_blockers:
+                snapshot = pending.packet_snapshot_ledger.current_snapshot
+                selected_value = snapshot.reviewed_values.get(blocker.field_key)
+                if not blocker.field_key or selected_value is None:
+                    raise RuntimeError(
+                        f"synthetic packet requires an explicit fixture correction for {blocker.issue_id}"
+                    )
+                append_packet_review_command(
+                    pending,
+                    actor_id="synthetic-regression-reviewer",
+                    expected_revision=pending.packet_review_command_log.revision,
+                    command_type=ReviewCommandType.CORRECT_FACT,
+                    target_id=blocker.field_key,
+                    after_value=selected_value,
+                    reason="Selected the reviewed primary-source value for this synthetic conflict.",
+                )
+
+        if pending.packet_snapshot_ledger.active_approval is None:
+            append_packet_review_command(
+                pending,
+                actor_id="synthetic-regression-reviewer",
+                expected_revision=pending.packet_review_command_log.revision,
+                command_type=ReviewCommandType.APPROVE_DOMAIN,
+                target_id="packet",
+                reason="Approved synthetic golden packet for downstream regression coverage.",
+            )
+        await processor._process_job(job_id, invoice)
+    raise RuntimeError("synthetic packet review cycle did not reach a terminal processing state")
 
 
 def load_expected_snapshot(packet_dir: str | Path) -> JsonDict:

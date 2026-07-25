@@ -2901,6 +2901,9 @@ class ExtractionStageEvent(BaseModel):
     duration_ms: int = Field(ge=0)
     candidate_counts: dict[str, int] = Field(default_factory=dict)
     error_class: str | None = None
+    response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    response_byte_count: int | None = Field(default=None, ge=0)
+    validation_error_paths: tuple[str, ...] = Field(default=(), max_length=32)
 
     @field_validator("reason_codes")
     @classmethod
@@ -2926,6 +2929,16 @@ class ExtractionStageEvent(BaseModel):
             raise ValueError("candidate_counts contains unsupported keys: " + ", ".join(sorted(unknown)))
         if any(isinstance(count, bool) or count < 0 for count in value.values()):
             raise ValueError("candidate_counts values must be non-negative integers")
+        return value
+
+    @field_validator("validation_error_paths")
+    @classmethod
+    def _validate_error_paths(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        safe_path = re.compile(r"^[A-Za-z0-9_$.*\[\].-]{1,160}$")
+        if any(not safe_path.fullmatch(path) for path in value):
+            raise ValueError("validation_error_paths must contain technical paths only")
+        if len(value) != len(set(value)):
+            raise ValueError("validation_error_paths must not contain duplicates")
         return value
 
     @model_validator(mode="after")

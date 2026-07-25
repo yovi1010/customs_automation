@@ -707,6 +707,30 @@ def test_ambiguous_reviewed_goods_raise_review_required_error(monkeypatch) -> No
         app_main._inputs_with_reviewed_goods(inputs, fields)
 
 
+def test_reviewed_goods_on_explicit_supporting_invoice_do_not_claim_primary_binding(
+    monkeypatch,
+) -> None:
+    """Supporting invoice rows must not invalidate the packet's real primary."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as app_main
+
+    supporting = DocumentInput(
+        filename="supporting-invoice.pdf",
+        text="SUPPORTING INVOICE",
+        confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+        confirmed_role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        is_primary=False,
+    )
+    fields = {
+        "field_goods_candidates_reviewed": "true",
+        "field_goods_candidate_1": "SYNTHETIC SUPPORTING DETAIL",
+        "field_segment_1_role": DocumentRole.SUPPORTING_GOODS_DETAIL.value,
+    }
+
+    assert app_main._inputs_with_reviewed_goods([supporting], fields) == [supporting]
+
+
 def test_no_customer_documents_are_added_to_ticket_fixture() -> None:
     """Ticket coverage remains synthetic and never vendors protected packet files."""
 

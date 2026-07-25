@@ -624,6 +624,9 @@ class _ExtractionTraceBuilder:
         candidate_counts: dict[str, int] | None = None,
         error_class: str | None = None,
         issue_codes: list[str] | None = None,
+        response_sha256: str | None = None,
+        response_byte_count: int | None = None,
+        validation_error_paths: tuple[str, ...] = (),
     ) -> None:
         """Append one ordered stage event and preserve the first failure."""
 
@@ -640,6 +643,9 @@ class _ExtractionTraceBuilder:
             duration_ms=duration_ms,
             candidate_counts=candidate_counts or {},
             error_class=controlled_error_class,
+            response_sha256=response_sha256,
+            response_byte_count=response_byte_count,
+            validation_error_paths=validation_error_paths,
         )
         self.events.append(event)
         if status != ExtractionRunStatus.COMPLETE and self.first_failing_stage is None:
@@ -3828,6 +3834,7 @@ class DocumentObjectExtractionAgent:
         )
         line_verdicts: dict[int, FieldVerificationVerdict] = {}
         for result in batch.results:
+            self._promote_verified_invoice_party_alias(bundle, batch, result)
             if result.line_index is not None:
                 line_verdicts[result.line_index] = self._worse_verification_verdict(
                     line_verdicts.get(result.line_index),
@@ -3896,6 +3903,111 @@ class DocumentObjectExtractionAgent:
             ):
                 continue
             candidate.verification_status = verdict
+
+    def _promote_verified_invoice_party_alias(
+        self,
+        bundle: DocumentBundle,
+        batch: FieldVerificationBatch,
+        result: FieldVerificationResult,
+    ) -> None:
+        """Promote an explicit invoice consignee/importer when it verifies the buyer."""
+
+        if (
+            result.field_key != "party.buyer"
+            or result.verdict is not FieldVerificationVerdict.DISPUTED
+            or result.verifier_value in (None, "")
+        ):
+            return
+        parties = bundle.declaration_facts.parties
+        alias = next(
+            (
+                candidate
+                for candidate in (parties.importer, parties.consignee)
+                if candidate is not None
+                and (
+                    self._verification_fact_matches_document(candidate, batch, result)
+                    or self._party_alias_matches_unique_verification_file(
+                        bundle,
+                        candidate,
+                        batch,
+                        result,
+                    )
+                )
+                and self._party_alias_matches_verifier(
+                    candidate.value,
+                    result.verifier_value,
+                )
+            ),
+            None,
+        )
+        current = parties.buyer
+        if alias is None or (
+            current is not None
+            and self._party_alias_matches_verifier(current.value, result.verifier_value)
+        ):
+            return
+
+        if current is not None and not any(
+            fact.key == "party.buyer" and fact.value == current.value
+            for fact in bundle.declaration_facts.alternatives
+        ):
+            bundle.declaration_facts.alternatives.append(current.model_copy(deep=True))
+        note = (
+            "Promoted from the explicit invoice importer/consignee after bounded "
+            "field verification corroborated the party identity."
+        )
+        existing_notes = str(alias.notes or "").strip()
+        parties.buyer = alias.model_copy(
+            update={
+                "key": "party.buyer",
+                "label": "Buyer",
+                "material": True,
+                "requires_confirmation": True,
+                "notes": f"{existing_notes} {note}".strip(),
+            },
+            deep=True,
+        )
+
+    @staticmethod
+    def _party_alias_matches_verifier(alias_value: object, verifier_value: object) -> bool:
+        """Return whether a verifier party name matches an explicit party block."""
+
+        def normalized(value: object) -> str:
+            if isinstance(value, dict):
+                value = value.get("name") or value.get("company_name") or ""
+            text = unicodedata.normalize("NFKD", str(value or "")).casefold()
+            return " ".join(re.findall(r"[a-z0-9]+", text))
+
+        alias_text = normalized(alias_value)
+        verifier_text = normalized(verifier_value)
+        if not alias_text or not verifier_text:
+            return False
+        return alias_text == verifier_text or alias_text.startswith(f"{verifier_text} ")
+
+    @staticmethod
+    def _party_alias_matches_unique_verification_file(
+        bundle: DocumentBundle,
+        fact: DeclarationFact,
+        batch: FieldVerificationBatch,
+        result: FieldVerificationResult,
+    ) -> bool:
+        """Allow a filename fallback only inside one unambiguous upload bundle."""
+
+        if batch.document_id or any(
+            provenance.source_document_id for provenance in result.source_provenance
+        ):
+            return False
+        filename = str(batch.filename or "").strip()
+        if not filename or not any(
+            anchor.source_document == filename for anchor in fact.anchors
+        ):
+            return False
+        source_files = {
+            str(document.parent_filename or document.filename or "").strip()
+            for document in bundle.documents
+            if str(document.parent_filename or document.filename or "").strip()
+        }
+        return source_files == {filename}
 
     def _apply_line_field_verdict(
         self,
@@ -4216,15 +4328,23 @@ class DocumentObjectExtractionAgent:
                     issue_codes=["provider_failed"],
                 )
             raise
+        response_bytes = raw.encode("utf-8")
+        response_sha256 = hashlib.sha256(response_bytes).hexdigest()
+        response_byte_count = len(response_bytes)
         if _trace_builder is not None and generation_started is not None:
             _trace_builder.add_event(
                 stage=ExtractionStage.GENERATION,
                 status=ExtractionRunStatus.COMPLETE,
                 reason_codes=["provider_completed"],
                 started=generation_started,
+                response_sha256=response_sha256,
+                response_byte_count=response_byte_count,
             )
         parse_started = _trace_builder.start_event() if _trace_builder is not None else None
-        extraction = self._parse_response(raw, schema=review_schema)
+        extraction, validation_error_paths = self._parse_response_with_diagnostics(
+            raw,
+            schema=review_schema,
+        )
         if extraction is None:
             if _trace_builder is not None and parse_started is not None:
                 _trace_builder.add_event(
@@ -4233,6 +4353,9 @@ class DocumentObjectExtractionAgent:
                     reason_codes=["parse_failed"],
                     started=parse_started,
                     issue_codes=["parse_failed"],
+                    response_sha256=response_sha256,
+                    response_byte_count=response_byte_count,
+                    validation_error_paths=validation_error_paths,
                 )
             return None
         parsed_fields = len(extraction.fields) + len(extraction.totals)
@@ -4247,6 +4370,9 @@ class DocumentObjectExtractionAgent:
                     "parsed_fields": parsed_fields,
                     "parsed_rows": parsed_rows,
                 },
+                response_sha256=response_sha256,
+                response_byte_count=response_byte_count,
+                validation_error_paths=validation_error_paths,
             )
 
         validation_started = _trace_builder.start_event() if _trace_builder is not None else None
@@ -5092,6 +5218,10 @@ class DocumentObjectExtractionAgent:
         responses: list[tuple[CandidateChunkResponse, set[str]]] = []
         issue_codes: list[str] = []
         provider_failures = 0
+        response_hasher = hashlib.sha256()
+        response_byte_count = 0
+        response_count = 0
+        validation_error_paths: list[str] = []
         generation_started = (
             trace_builder.start_event() if trace_builder is not None else None
         )
@@ -5123,6 +5253,11 @@ class DocumentObjectExtractionAgent:
                 provider_failures += 1
                 issue_codes.append("candidate_provider_failed")
                 continue
+            raw_bytes = raw.encode("utf-8")
+            response_hasher.update(len(raw_bytes).to_bytes(8, "big"))
+            response_hasher.update(raw_bytes)
+            response_byte_count += len(raw_bytes)
+            response_count += 1
             validated = parse_and_validate_candidate_chunk(
                 raw,
                 pack=evidence_pack,
@@ -5130,6 +5265,7 @@ class DocumentObjectExtractionAgent:
                 allowed_field_keys=allowed_field_keys,
             )
             issue_codes.extend(validated.issue_codes)
+            validation_error_paths.extend(validated.validation_error_paths)
             if validated.response is not None:
                 primary_region_ids = {
                     region_id
@@ -5161,6 +5297,8 @@ class DocumentObjectExtractionAgent:
                 issue_codes=(
                     ["candidate_provider_failed"] if provider_failures else []
                 ),
+                response_sha256=(response_hasher.hexdigest() if response_count else None),
+                response_byte_count=(response_byte_count if response_count else None),
             )
 
         parse_started = (
@@ -5198,6 +5336,11 @@ class DocumentObjectExtractionAgent:
                     "parsed_rows": len(extraction.line_items),
                 },
                 issue_codes=["coverage_failed"] if issue_codes else [],
+                response_sha256=(response_hasher.hexdigest() if response_count else None),
+                response_byte_count=(response_byte_count if response_count else None),
+                validation_error_paths=tuple(
+                    dict.fromkeys(validation_error_paths)
+                )[:32],
             )
 
         extraction.extractor_profile_version = CANDIDATE_EXTRACTOR_PROFILE
@@ -6250,28 +6393,42 @@ OCR text:
     ) -> SchemaExtractionResult | None:
         """Parse model JSON with legacy payload fallback."""
 
+        extraction, _error_paths = self._parse_response_with_diagnostics(
+            raw,
+            schema=schema,
+        )
+        return extraction
+
+    def _parse_response_with_diagnostics(
+        self,
+        raw: str,
+        *,
+        schema: DocumentReviewSchema,
+    ) -> tuple[SchemaExtractionResult | None, tuple[str, ...]]:
+        """Parse a response and return content-free validation paths."""
+
         try:
             payload = json.loads(raw, parse_float=Decimal)
         except json.JSONDecodeError:
             match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
             if not match:
                 logger.warning("document_object_agent.invalid_json")
-                return None
+                return None, ("response_json",)
             try:
                 payload = json.loads(match.group(0), parse_float=Decimal)
             except json.JSONDecodeError:
                 logger.warning("document_object_agent.invalid_json_fallback")
-                return None
+                return None, ("response_json",)
         if isinstance(payload, dict) and isinstance(payload.get("extraction"), dict):
             payload = payload["extraction"]
         if not isinstance(payload, dict):
-            return None
+            return None, ("response_root",)
         try:
             if "fields" in payload or "totals" in payload or "line_items" in payload:
-                return self._schema_extraction_from_payload(payload)
+                return self._schema_extraction_from_payload(payload), ()
             legacy = StructuredDocumentExtraction.model_validate(payload)
-            return self._legacy_to_schema_extraction(legacy, schema)
-        except ValueError:
+            return self._legacy_to_schema_extraction(legacy, schema), ()
+        except ValueError as exc:
             diagnostic = {
                 "event": "document_object_agent.schema_validation_failed",
                 "document_id": safe_document_log_id(""),
@@ -6300,7 +6457,31 @@ OCR text:
                 "document_object_agent.schema_validation_failed",
                 diagnostic,
             )
-            return None
+            return None, self._validation_error_paths(exc)
+
+    @staticmethod
+    def _validation_error_paths(error: ValueError) -> tuple[str, ...]:
+        """Return bounded Pydantic locations without messages or rejected input."""
+
+        errors_method = getattr(error, "errors", None)
+        if not callable(errors_method):
+            return ("response_schema",)
+        paths: list[str] = []
+        for item in errors_method(include_url=False, include_context=False, include_input=False):
+            location = list(item.get("loc", ()))
+            if item.get("type") == "extra_forbidden" and location:
+                # Unknown model-authored property names are untrusted content too.
+                location[-1] = "$unknown_field"
+            path = ".".join(
+                f"[{part}]" if isinstance(part, int) else str(part)
+                for part in location
+            )
+            sanitized = re.sub(r"[^A-Za-z0-9_$.*\[\].-]", "_", path)[:160]
+            if sanitized and sanitized not in paths:
+                paths.append(sanitized)
+            if len(paths) == 32:
+                break
+        return tuple(paths) or ("response_schema",)
 
     def _schema_extraction_from_payload(
         self,

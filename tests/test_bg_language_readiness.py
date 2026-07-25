@@ -94,6 +94,14 @@ def test_locale_contains_degraded_state_keys() -> None:
         "header.clear_session_confirm",
         "feedback.invalid_data",
         "batch.empty_queue",
+        "batch.packet_stage_reuse",
+        "batch.packet_stage_start_analysis",
+        "batch.packet_stage_triage",
+        "batch.packet_stage_reconciliation",
+        "batch.packet_stage_extraction",
+        "batch.packet_stage_validation",
+        "batch.packet_stage_invoice_build",
+        "batch.packet_review_open_surface",
         "chat.missing_message",
         "classification.parser_fallback_clarification",
         "classification.deterministic_followup_missing_result",
@@ -123,6 +131,7 @@ def test_app_main_uses_localized_chrome_and_error_strings() -> None:
     assert "Are you sure you want to clear your current progress" not in source
     assert '"Invalid feedback data"' not in source
     assert '"No files in queue"' not in source
+    assert "Extracting structured facts from the reviewed packet." not in source
     assert '"Message not found"' not in source
     assert '"Error: No user message found to process."' not in source
 

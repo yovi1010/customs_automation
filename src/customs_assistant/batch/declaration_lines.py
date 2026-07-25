@@ -1201,7 +1201,6 @@ def _goods_line_candidate_issue(goods_line: DeclarationGoodsLine) -> str | None:
             _fact_text(goods_line.value) or "",
             _fact_text(goods_line.unit) or "",
             _fact_text(goods_line.currency) or "",
-            _goods_line_excerpt(goods_line),
         )
         if value
     )

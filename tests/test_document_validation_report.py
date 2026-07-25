@@ -584,6 +584,67 @@ def test_pre_decision_allows_valid_primary_invoice_line() -> None:
     assert not any(issue.issue_id.startswith("pre_decision_") for issue in report.issues)
 
 
+def test_pre_decision_accepts_localized_reviewer_source_for_primary_invoice() -> None:
+    """Localized review labels must still resolve to the selected invoice."""
+
+    reviewed_total = DeclarationFact(
+        key="invoice.total_amount",
+        category=DeclarationFactCategory.INVOICE,
+        value="invoice.total_amount=100.00 EUR",
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document="Фактура (ci.pdf, стр. 1)",
+                source_type="reviewer_correction",
+                field_path="invoice.total_amount",
+            )
+        ],
+    )
+    bundle = _valid_primary_bundle(
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=reviewed_total),
+            currencies=CurrencyDeclarationFacts(
+                transaction_currency=_anchored_fact(
+                    "currency.transaction_currency",
+                    DeclarationFactCategory.CURRENCY,
+                    "EUR",
+                    source_document="ci.pdf#pages=1",
+                    source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    DeclarationGoodsLine(
+                        line_id="invoice-1",
+                        description=_anchored_fact(
+                            "goods[1].description",
+                            DeclarationFactCategory.GOODS,
+                            "Synthetic resin grade A",
+                            source_document="ci.pdf#pages=1",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        value=_anchored_fact(
+                            "goods[1].value",
+                            DeclarationFactCategory.GOODS,
+                            "100.00",
+                            source_document="ci.pdf#pages=1",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                    )
+                ]
+            ),
+        ),
+    )
+
+    report = DocumentValidationEngine().validate_pre_decision(bundle)
+
+    assert report.can_process is True
+    assert not any(
+        issue.issue_id == "pre_decision_invoice_value_currency_missing"
+        for issue in report.issues
+    )
+
+
 def test_document_approval_blocks_valid_legacy_line_until_extraction_is_checked() -> None:
     """Processing success cannot bypass the stricter approval-run gate."""
 

@@ -1898,6 +1898,12 @@ class GoodsExtractorMixin:
         if not candidates:
             return ""
         has_plain_table = any(table.source_format == "plain" for table in tables)
+        if (
+            strategy_name == "grid_table_rows"
+            and any(table.source_format in {"html", "markdown"} for table in tables)
+            and not self._invoice_total_is_unreconciled(normalized_text, candidates)
+        ):
+            return "Complete structured table rows reconcile; overlapping grid recovery is not applicable."
         if strategy_name == "plain_row":
             return "Structured candidates exist; overlapping plain-row fallback is not applicable."
         if (

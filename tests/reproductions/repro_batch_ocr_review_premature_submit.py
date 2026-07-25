@@ -22,7 +22,7 @@ def test_submit_gate_runs_after_marking_current_document() -> None:
     body = match.group("body")
 
     mark_idx = body.index("window.markBatchOcrDocumentConfirmed")
-    gate_idx = body.index("confirmedCount >= state.total")
+    gate_idx = body.index("visitedCount >= state.total")
 
     assert mark_idx < gate_idx
     assert "!nextOption" in body

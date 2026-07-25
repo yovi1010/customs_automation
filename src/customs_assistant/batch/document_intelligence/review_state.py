@@ -6,9 +6,22 @@ import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from customs_assistant.batch.document_intelligence.models import (
+    DeclarationFact,
+    DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DocumentBundle,
+    DocumentType,
+    FieldValueOrigin,
+    FieldVerificationVerdict,
+)
 from customs_assistant.batch.document_intelligence.review_commands import (
     PacketReviewCommandLog,
     ReviewedGoodsRow,
+)
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    ReviewFieldCorrection,
+    project_review_corrections,
 )
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
@@ -23,9 +36,7 @@ from customs_assistant.core.observations import ExactCustomsNumber
 
 if TYPE_CHECKING:
     from customs_assistant.batch.document_intelligence.models import (
-        DeclarationFact,
-        DeclarationGoodsLine,
-        DocumentBundle,
+        GoodsLineCandidate,
     )
     from customs_assistant.batch.document_intelligence.validation import (
         DocumentValidationReport,
@@ -58,7 +69,13 @@ def initialize_packet_review_state(
     rows = (
         reviewed_ocr_rows
         if reviewed_ocr_rows is not None
-        else tuple(_reviewed_row(line) for line in bundle.declaration_facts.goods.lines)
+        else tuple(
+            _reviewed_row(
+                line,
+                observation_ids=_line_observation_ids(bundle, line, index),
+            )
+            for index, line in enumerate(bundle.declaration_facts.goods.lines)
+        )
     )
     if reviewed_ocr_draft is not None:
         base_hashes[f"ocr_review_draft:{reviewed_ocr_draft.document_id}"] = (
@@ -187,16 +204,238 @@ def _base_artifact_hashes(bundle: DocumentBundle) -> dict[str, str]:
     return {"reconciled_bundle": digest}
 
 
-def _reviewed_row(line: DeclarationGoodsLine) -> ReviewedGoodsRow:
+def project_reviewed_packet(
+    bundle: DocumentBundle,
+    snapshot: ReviewedPacketSnapshot,
+) -> DocumentBundle:
+    """Project one immutable reviewed snapshot onto a copy of its source bundle.
+
+    Raw OCR artifacts and machine extraction results remain unchanged. Only the
+    canonical declaration facts consumed by validation and downstream decision
+    adapters are replaced with reviewer-owned values and rows.
+    """
+
+    effective = bundle.model_copy(deep=True)
+    raw_values = {
+        fact.key: _fact_value(fact)
+        for fact in bundle.declaration_facts.all_facts()
+        if fact.value is not None
+    }
+    corrections = [
+        ReviewFieldCorrection(
+            field_key=field_key,
+            corrected_value=value,
+            reviewer_id=snapshot.actor_id,
+            source_document=bundle.primary_goods_document or "",
+            correction_id=f"snapshot:{snapshot.snapshot_id}:{field_key}",
+        )
+        for field_key, value in snapshot.reviewed_values.items()
+        if raw_values.get(field_key) != str(value)
+    ]
+    if corrections:
+        effective = project_review_corrections(effective, corrections)
+
+    original_lines = {
+        line.line_id: line for line in bundle.declaration_facts.goods.lines
+    }
+    effective.declaration_facts.goods.lines = [
+        _project_reviewed_line(row, original_lines.get(row.line_id))
+        for row in snapshot.reviewed_rows
+    ]
+    active_conflict_fields = set(snapshot.reviewed_conflict_field_keys)
+    effective.conflicts = [
+        conflict
+        for conflict in effective.conflicts
+        if conflict.field_key in active_conflict_fields
+    ]
+    effective.entity_graph = effective.entity_graph.model_copy(
+        update={"conflicts": tuple(snapshot.reviewed_conflicts)},
+        deep=True,
+    )
+    return effective
+
+
+def _reviewed_row(
+    line: DeclarationGoodsLine,
+    *,
+    observation_ids: tuple[str, ...] = (),
+) -> ReviewedGoodsRow:
     return ReviewedGoodsRow(
         line_id=line.line_id,
         description=_fact_value(line.description),
         quantity=_exact_number(line.quantity),
         unit=_fact_value(line.unit) or None,
+        unit_price=_exact_number(
+            next(
+                (fact for fact in line.supporting_facts if fact.key == "goods.unit_price"),
+                None,
+            ),
+            currency=_fact_value(line.currency) or None,
+        ),
         line_value=_exact_number(line.value, currency=_fact_value(line.currency) or None),
         currency=(_fact_value(line.currency) or None),
         origin_country=_fact_value(line.origin_country) or None,
+        observation_ids=observation_ids,
     )
+
+
+def _line_observation_ids(
+    bundle: DocumentBundle,
+    line: DeclarationGoodsLine,
+    index: int,
+) -> tuple[str, ...]:
+    """Return immutable observations corresponding to one canonical goods row."""
+
+    candidates: tuple[GoodsLineCandidate, ...] = tuple(
+        bundle.merged_goods_candidates
+        or bundle.invoice_line_extraction.candidates
+        or bundle.goods_candidates
+    )
+    direct = next(
+        (candidate for candidate in candidates if candidate.candidate_id == line.line_id),
+        None,
+    )
+    candidate = direct or (candidates[index] if index < len(candidates) else None)
+    if candidate is None:
+        return ()
+    return tuple(dict.fromkeys(candidate.observation_ids))
+
+
+def _project_reviewed_line(
+    row: ReviewedGoodsRow,
+    original: DeclarationGoodsLine | None,
+) -> DeclarationGoodsLine:
+    """Build a declaration row from reviewer-owned structured values."""
+
+    currency = row.currency
+    supporting = [
+        fact
+        for fact in (original.supporting_facts if original is not None else ())
+        if fact.key != "goods.unit_price"
+    ]
+    if row.unit_price is not None:
+        supporting.append(
+            _reviewed_fact(
+                key="goods.unit_price",
+                value=_exact_value(row.unit_price),
+                original=None,
+                label="Unit price",
+            )
+        )
+    return DeclarationGoodsLine(
+        line_id=row.line_id,
+        description=_reviewed_fact(
+            key="goods.description",
+            value=row.description,
+            original=original.description if original is not None else None,
+            label="Goods description",
+        ),
+        quantity=(
+            _reviewed_fact(
+                key="goods.quantity",
+                value=_exact_value(row.quantity),
+                original=original.quantity if original is not None else None,
+                label="Quantity",
+            )
+            if row.quantity is not None
+            else None
+        ),
+        unit=(
+            _reviewed_fact(
+                key="goods.unit",
+                value=row.unit,
+                original=original.unit if original is not None else None,
+                label="Unit",
+            )
+            if row.unit
+            else None
+        ),
+        value=(
+            _reviewed_fact(
+                key="goods.line_value",
+                value=_exact_value(row.line_value),
+                original=original.value if original is not None else None,
+                label="Line value",
+            )
+            if row.line_value is not None
+            else None
+        ),
+        currency=(
+            _reviewed_fact(
+                key="goods.currency",
+                value=currency,
+                original=original.currency if original is not None else None,
+                label="Currency",
+            )
+            if currency
+            else None
+        ),
+        origin_country=(
+            _reviewed_fact(
+                key="goods.origin_country",
+                value=row.origin_country,
+                original=original.origin_country if original is not None else None,
+                label="Origin country",
+            )
+            if row.origin_country
+            else None
+        ),
+        hs_code=original.hs_code if original is not None else None,
+        package_count=original.package_count if original is not None else None,
+        supporting_facts=supporting,
+        source_document_type=(
+            original.source_document_type
+            if original is not None
+            else DocumentType.COMMERCIAL_INVOICE
+        ),
+        confidence=1.0,
+        missing_source_warnings=[],
+    )
+
+
+def _reviewed_fact(
+    *,
+    key: str,
+    value: str | None,
+    original: DeclarationFact | None,
+    label: str,
+) -> DeclarationFact:
+    """Return a reviewer-confirmed fact while retaining original source anchors."""
+
+    if original is not None:
+        return original.model_copy(
+            update={
+                "value": value,
+                "confidence": 1.0,
+                "requires_confirmation": False,
+                "value_origin": FieldValueOrigin.REVIEWER,
+                "verification_status": FieldVerificationVerdict.CONFIRMED,
+                "contradictions": [],
+                "missing_source_warnings": [],
+                "notes": "Reviewer-confirmed packet snapshot value.",
+            },
+            deep=True,
+        )
+    return DeclarationFact(
+        key=key,
+        category=DeclarationFactCategory.GOODS,
+        value=value,
+        label=label,
+        confidence=1.0,
+        material=True,
+        requires_confirmation=False,
+        value_origin=FieldValueOrigin.REVIEWER,
+        verification_status=FieldVerificationVerdict.CONFIRMED,
+        notes="Reviewer-entered packet snapshot value; provenance is the review command log.",
+    )
+
+
+def _exact_value(number: ExactCustomsNumber | None) -> str | None:
+    """Return the exact decimal token retained by the numeric contract."""
+
+    if number is None:
+        return None
+    return number.canonical or number.raw_token
 
 
 def _fact_value(fact: DeclarationFact | None) -> str:

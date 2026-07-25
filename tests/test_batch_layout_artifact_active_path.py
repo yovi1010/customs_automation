@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 import app.main as batch_app
@@ -149,3 +151,38 @@ def test_batch_file_reference_rehydrates_exact_artifact_after_restart(
 
     assert restored == artifact
     assert restored.artifact_id == reference.artifact_id
+
+
+def test_persisted_artifact_recovers_terminal_ocr_runtime(monkeypatch) -> None:
+    """Restart recovery should rebuild review caches without invoking fresh OCR."""
+
+    file_id = 811
+    artifact = _artifact()
+    row = {"id": file_id, "filename": "invoice.pdf", "content": b"active-path-upload"}
+    calls: list[int] = []
+
+    async def rehydrate(source: object, session_id: str) -> str:
+        assert source is row
+        assert session_id == "restart-owner"
+        calls.append(file_id)
+        batch_app._ocr_cache[file_id] = artifact.normalized_text
+        return artifact.normalized_text
+
+    monkeypatch.setattr(batch_app, "_load_persisted_ocr_artifact", lambda _row: artifact)
+    monkeypatch.setattr(batch_app, "_ocr_and_triage_batch_file", rehydrate)
+    previous_state = batch_app._ocr_execution_state.pop(file_id, None)
+
+    try:
+        recovered = asyncio.run(
+            batch_app._recover_persisted_ocr_runtime(row, "restart-owner")
+        )
+
+        assert recovered is True
+        assert calls == [file_id]
+        assert batch_app._ocr_execution_state[file_id].status == batch_app.OcrExecutionStatus.COMPLETED
+        assert batch_app._ocr_execution_state[file_id].cache_hit is True
+    finally:
+        batch_app._ocr_cache.pop(file_id, None)
+        batch_app._ocr_execution_state.pop(file_id, None)
+        if previous_state is not None:
+            batch_app._ocr_execution_state[file_id] = previous_state

@@ -1003,7 +1003,10 @@ class PartyFactExtractorMixin:
                         "explicit seller label was found."
                     ),
                 )
-        if self._party_fact_needs_counterparty_replacement(bundle.parties.buyer):
+        if (
+            self._party_fact_needs_counterparty_replacement(bundle.parties.buyer)
+            or self._party_fact_is_invoice_footer_identity(bundle.parties.buyer)
+        ):
             source = bundle.parties.importer or bundle.parties.consignee
             if source is not None and not self._party_fact_needs_block_value(source):
                 bundle.parties.buyer = self._copy_party_fact(
@@ -1014,6 +1017,23 @@ class PartyFactExtractorMixin:
                         "explicit buyer label was found."
                     ),
                 )
+
+    @staticmethod
+    def _party_fact_is_invoice_footer_identity(fact: DeclarationFact | None) -> bool:
+        """Return whether an unlabelled footer identity was mistaken for a buyer."""
+
+        if fact is None:
+            return False
+        evidence = " ".join(
+            anchor.excerpt for anchor in fact.anchors if anchor.excerpt
+        ).casefold()
+        return any(
+            marker in evidence
+            for marker in (
+                "hereby certify this invoice",
+                "invoice to be true and correct",
+            )
+        )
 
     def _party_alias_sync_context(
         self,

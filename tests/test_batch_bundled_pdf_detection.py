@@ -395,6 +395,7 @@ async def test_single_bundled_pdf_extracts_only_confirmed_primary_segment() -> N
         active_ocr_text="\n\n".join(pages),
         ocr_cache={77: "\n\n".join(pages)},
         shipment_bundle=bundle,
+        review_state={77: {"field_invoice_number": "REVIEWER-SUMMARY-MUST-NOT-BE-EXTRACTED"}},
         ocr_page_text_cache={77: pages},
         triage_cache={77: triage},
         form=form,
@@ -413,6 +414,8 @@ async def test_single_bundled_pdf_extracts_only_confirmed_primary_segment() -> N
     assert "COMMERCIAL INVOICE" in primary_text
     assert "A.TR MOVEMENT CERTIFICATE" not in primary_text
     assert "PAYMENT ORDER" not in primary_text
+    assert "VERIFIED SUMMARY" not in primary_text
+    assert "REVIEWER-SUMMARY-MUST-NOT-BE-EXTRACTED" not in primary_text
     assert "A.TR MOVEMENT CERTIFICATE" in support_text
 
 

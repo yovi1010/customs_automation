@@ -87,14 +87,57 @@ class _FakeBatchProcessor:
         self.jobs: dict[str, BatchJob] = {}
         self.classifier = _FakeClassifier()
         self.valuator = _FakeValuator()
+        self.saved_jobs: list[str] = []
+        self.saved_items: list[tuple[str, int]] = []
 
     def clear_jobs(self) -> None:
         self.jobs.clear()
         self.classifier.calls.clear()
         self.valuator.calls.clear()
+        self.saved_jobs.clear()
+        self.saved_items.clear()
 
     def get_job(self, job_id: str, **_: object) -> BatchJob | None:
         return self.jobs.get(job_id)
+
+    def save_authorized_job(self, job: BatchJob) -> None:
+        """Record durable whole-job persistence used by bulk approval."""
+
+        self.jobs[job.job_id] = job
+        self.saved_jobs.append(job.job_id)
+
+    def save_authorized_item(self, job: BatchJob, *, item_index: int) -> None:
+        """Record durable item-scoped persistence used by single approval."""
+
+        self.jobs[job.job_id] = job
+        self.saved_items.append((job.job_id, item_index))
+
+
+def _restore_app_modules(
+    previous_main: ModuleType | None,
+    previous_state: ModuleType | None,
+) -> None:
+    """Restore both module registry and cached package attributes."""
+
+    sys.modules.pop("app.main", None)
+    if previous_main is not None:
+        sys.modules["app.main"] = previous_main
+    if previous_state is not None:
+        sys.modules["app.state"] = previous_state
+    else:
+        sys.modules.pop("app.state", None)
+
+    app_package = sys.modules.get("app")
+    if app_package is None:
+        return
+    if previous_main is not None:
+        setattr(app_package, "main", previous_main)
+    elif hasattr(app_package, "main"):
+        delattr(app_package, "main")
+    if previous_state is not None:
+        setattr(app_package, "state", previous_state)
+    elif hasattr(app_package, "state"):
+        delattr(app_package, "state")
 
 
 @contextmanager
@@ -113,13 +156,7 @@ def _app_with_fake_batch_processor() -> Iterator[tuple[object, _FakeBatchProcess
         batch_processor.clear_jobs()
         yield app, batch_processor
     finally:
-        sys.modules.pop("app.main", None)
-        if previous_main is not None:
-            sys.modules["app.main"] = previous_main
-        if previous_state is not None:
-            sys.modules["app.state"] = previous_state
-        else:
-            sys.modules.pop("app.state", None)
+        _restore_app_modules(previous_main, previous_state)
 
 
 def _quota_item() -> ProcessedLineItem:
@@ -225,6 +262,7 @@ def test_regulatory_review_fields_are_conditional():
 
 
 def test_detail_panel_shows_only_required_regulatory_fields():
+    set_lang("en")
     clean_html = to_xml(
         ItemDetailPanel(
             "job-clean",
@@ -274,6 +312,128 @@ def test_review_rows_guard_approval_checkbox_until_required_fields_are_complete(
     assert "disabled" not in row_html
 
 
+def test_bulgarian_approval_guard_localizes_required_field_names() -> None:
+    """The blocker banner must not leak English field labels in Bulgarian UI."""
+
+    set_lang("bg")
+    html = to_xml(ItemDetailPanel("job-bg-labels", 0, _quota_item()))
+
+    assert "Ръчно потвърждение" in html
+    assert "Коментар от прегледа" in html
+    assert "Manual Signoff" not in html
+    assert "Review Comment" not in html
+
+
+def test_classification_confirmation_action_is_persisted() -> None:
+    """The side-sheet confirmation action must durably satisfy its gate."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        item = ProcessedLineItem(
+            line_number=1,
+            description="Synthetic PVC resin",
+            taric_code="3904100080",
+            status=ItemStatus.SUCCESS,
+            classification_confidence="medium",
+            valuation_cascade_review={
+                "selected_method_code": "A",
+                "selected_method": "Transaction value",
+                "blocking_reasons": ["freight_to_eu_border"],
+                "incoterm": {"incoterm": "FCA", "review_required": True},
+                "additions": [
+                    {
+                        "key": "transport_to_border",
+                        "label": "Transport to EU border",
+                        "category": "addition",
+                        "article": "UCC Article 71",
+                        "amount": 0,
+                        "currency": "EUR",
+                        "status": "missing",
+                        "source": "missing",
+                        "source_state": "missing",
+                    }
+                ],
+            },
+        )
+        job = BatchJob(
+            job_id="classification-confirm-action",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        initial_html = to_xml(ItemDetailPanel(job.job_id, 0, item))
+        assert f'/batch/item/{job.job_id}/0/review' in initial_html
+        assert 'data-classification-confirmation-action="true"' in initial_html
+
+        response = TestClient(app).post(
+            f"/batch/item/{job.job_id}/0/review",
+        )
+
+        assert response.status_code == 200
+        assert item.classification_candidate_confirmed is True
+        assert item.status is ItemStatus.REVIEWED
+        assert batch_processor.saved_items == [(job.job_id, 0)]
+        assert 'data-classification-confirmation-action="true"' not in response.text
+        assert 'id="batch-review-row-payloads"' in response.text
+        assert 'name="active_tab" value="valuation"' in response.text
+
+
+def test_freight_override_clears_persisted_valuation_approval_blockers() -> None:
+    """An explicit FCA freight value must unlock the valuation approval gate."""
+
+    from app.main import _apply_valuation_adjustment_overrides
+    from app.pages.batch.fasthtml_routes import _valuation_review_blocker_labels_from_data
+
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Synthetic PVC resin",
+        taric_code="3904100080",
+        origin_country="BE",
+        invoice_value=1000.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+        classification_candidate_confirmed=True,
+        valuation_cascade_review={
+            "selected_method_code": "A",
+            "selected_method": "Transaction value",
+            "blocking_reasons": [
+                "REQUIRES_MORE_INFO: explicit freight_to_eu_border is required.",
+                "freight_to_eu_border",
+            ],
+            "incoterm": {"incoterm": "FCA", "review_required": True},
+            "additions": [
+                {
+                    "key": "transport_to_border",
+                    "label": "Transport to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "amount": 0,
+                    "currency": "EUR",
+                    "status": "missing",
+                    "source": "missing",
+                    "source_state": "missing",
+                }
+            ],
+        },
+    )
+
+    assert _valuation_review_blocker_labels_from_data(item.model_dump())
+
+    changed = _apply_valuation_adjustment_overrides(
+        item,
+        {"valuation_addition_transport_to_border": "125.00"},
+        reviewer_identity="reviewer-test",
+        target_row_index=0,
+    )
+
+    assert changed is True
+    assert _valuation_review_blocker_labels_from_data(item.model_dump()) == []
+    assert item.customs_value == 1125.0
+
+
 def test_approval_endpoint_blocks_until_regulatory_review_complete():
     fake_state = ModuleType("app.state")
     fake_state.assistant = object()
@@ -318,13 +478,7 @@ def test_approval_endpoint_blocks_until_regulatory_review_complete():
         assert approve_response.status_code == 200
         assert job.items[0].approved is True
     finally:
-        sys.modules.pop("app.main", None)
-        if previous_main is not None:
-            sys.modules["app.main"] = previous_main
-        if previous_state is not None:
-            sys.modules["app.state"] = previous_state
-        else:
-            sys.modules.pop("app.state", None)
+        _restore_app_modules(previous_main, previous_state)
 
 
 def test_approval_endpoint_approves_ready_item_from_valuation_tab() -> None:
@@ -367,6 +521,7 @@ def test_approval_endpoint_approves_ready_item_from_valuation_tab() -> None:
         assert "batch-review-row-payloads" in response.text
         assert '"approved": true' in response.text
         assert "review-table-body" in response.text
+        assert batch_processor.saved_items == [(job.job_id, 0)]
 
 
 def test_bulk_approval_endpoint_updates_ag_grid_payloads() -> None:
@@ -417,6 +572,7 @@ def test_bulk_approval_endpoint_updates_ag_grid_payloads() -> None:
         assert "batch-review-row-payloads" in response.text
         assert '"approved": true' in response.text
         assert "review-table-body" not in response.text
+        assert batch_processor.saved_jobs == [job.job_id]
 
 
 def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
@@ -482,13 +638,7 @@ def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
         assert "window.updateBatchReviewRow" in response.text
         assert "2,600.50 CAD" in response.text
     finally:
-        sys.modules.pop("app.main", None)
-        if previous_main is not None:
-            sys.modules["app.main"] = previous_main
-        if previous_state is not None:
-            sys.modules["app.state"] = previous_state
-        else:
-            sys.modules.pop("app.state", None)
+        _restore_app_modules(previous_main, previous_state)
 
 
 def test_origin_only_override_recomputes_origin_and_valuation() -> None:

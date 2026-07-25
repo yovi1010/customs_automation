@@ -1,5 +1,6 @@
 """Typed server-sent event contracts for progressive BATCH review."""
 
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import ClassVar
 
@@ -8,6 +9,7 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from customs_assistant.batch.models import JobStatus
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
+_PYTHON_OBJECT_ADAPTER = TypeAdapter(dict[str, object])
 
 
 def json_safe_model_payload(model: BaseModel) -> dict[str, JsonValue]:
@@ -22,6 +24,23 @@ def json_safe_model_payload(model: BaseModel) -> dict[str, JsonValue]:
     """
 
     return _JSON_OBJECT_ADAPTER.validate_python(model.model_dump(mode="json"))
+
+
+def json_safe_mapping_payload(
+    payload: Mapping[str, object],
+) -> dict[str, JsonValue]:
+    """Return a recursively JSON-safe representation of a mapping.
+
+    Args:
+        payload: Mapping containing display values such as decimals, dates, or
+            enums that must cross the SSE boundary.
+
+    Returns:
+        A validated JSON object suitable for an SSE data field.
+    """
+
+    serialized = _PYTHON_OBJECT_ADAPTER.dump_python(dict(payload), mode="json")
+    return _JSON_OBJECT_ADAPTER.validate_python(serialized)
 
 
 def resolve_batch_sse_cursor(query_cursor: int, last_event_id: str | None) -> int:
@@ -68,6 +87,7 @@ class BatchItemSseEvent(BatchSseEvent):
     cursor: int = Field(ge=1)
     index: int = Field(ge=0)
     item: dict[str, JsonValue]
+    row: dict[str, JsonValue] = Field(default_factory=dict)
     html: str
 
 

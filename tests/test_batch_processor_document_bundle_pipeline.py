@@ -915,7 +915,6 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
     assert job.line_set_integrity is not None
     assert job.line_set_integrity.status.value == "blocked"
     assert {issue.code for issue in job.line_set_integrity.issues} == {
-        "invoice_line_extraction_incomplete",
         "unexplained_result_rows",
         "unmatched_source_rows",
     }

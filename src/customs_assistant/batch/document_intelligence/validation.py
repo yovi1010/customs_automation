@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -43,6 +44,39 @@ if TYPE_CHECKING:
     from customs_assistant.batch.declaration_lines import (
         DeclarationLineNormalizationResult,
     )
+
+
+def _document_reference_aliases(value: str) -> set[str]:
+    """Return stable aliases for canonical and localized document references."""
+
+    normalized = " ".join(str(value or "").casefold().split())
+    if not normalized:
+        return set()
+    aliases = {normalized, normalized.split("#pages=", 1)[0].strip()}
+    aliases.update(
+        match.casefold()
+        for match in re.findall(r"[\w.-]+\.[a-z0-9]{2,8}", normalized)
+    )
+    return {alias for alias in aliases if alias}
+
+
+def _document_references_overlap(
+    source_documents: set[str],
+    allowed_documents: set[str],
+) -> bool:
+    """Return whether source labels resolve to an allowed document reference."""
+
+    source_aliases = {
+        alias
+        for source in source_documents
+        for alias in _document_reference_aliases(source)
+    }
+    allowed_aliases = {
+        alias
+        for source in allowed_documents
+        for alias in _document_reference_aliases(source)
+    }
+    return bool(source_aliases & allowed_aliases)
 
 
 class DocumentValidationStatus(StrEnum):
@@ -1234,7 +1268,10 @@ class DocumentValidationEngine:
         source_documents = {
             anchor.source_document for fact in goods_line.facts() for anchor in fact.anchors if anchor.source_document
         }
-        return not source_documents or bool(source_documents & primary_documents)
+        return not source_documents or _document_references_overlap(
+            source_documents,
+            primary_documents,
+        )
 
     def _fact_has_allowed_source(
         self,
@@ -1246,7 +1283,10 @@ class DocumentValidationEngine:
         if fact is None:
             return False
         source_documents = {anchor.source_document for anchor in fact.anchors if anchor.source_document}
-        return not source_documents or bool(source_documents & primary_documents)
+        return not source_documents or _document_references_overlap(
+            source_documents,
+            primary_documents,
+        )
 
     def _triage_disagreement_issues(self, records: list[DocumentRecord]) -> list[DocumentValidationIssue]:
         """Return review issues for material triage disagreements."""
@@ -1448,6 +1488,11 @@ class DocumentValidationEngine:
                 )
             )
         for index, request in enumerate(bundle.confirmation_requests, 1):
+            source_document, source_pages = self._confirmation_request_source(
+                bundle,
+                field_key=request.field_key,
+                proposed_value=request.proposed_value,
+            )
             issues.append(
                 DocumentValidationIssue(
                     issue_id=(
@@ -1461,12 +1506,44 @@ class DocumentValidationEngine:
                         else DocumentValidationSeverity.REVIEW_REQUIRED
                     ),
                     field_key=request.field_key,
+                    document=source_document,
+                    page_range=source_pages,
                     message=request.question,
                     evidence_snippets=[str(request.proposed_value)] if request.proposed_value not in (None, "") else [],
                     suggested_action="Confirm or reject the proposed value before processing.",
                 )
             )
         return issues
+
+    @staticmethod
+    def _confirmation_request_source(
+        bundle: DocumentBundle,
+        *,
+        field_key: str,
+        proposed_value: object,
+    ) -> tuple[str, list[int]]:
+        """Return the source anchor for a proposed canonical confirmation value."""
+
+        target_key = field_key.strip().casefold()
+        target_leaf = target_key.rsplit(".", 1)[-1]
+        proposed_text = str(proposed_value).strip()
+        for fact in bundle.declaration_facts.all_facts():
+            fact_key = fact.key.strip().casefold()
+            if fact_key != target_key and not fact_key.endswith(f".{target_leaf}"):
+                continue
+            if proposed_text and str(fact.value).strip() != proposed_text:
+                continue
+            anchor = next(
+                (item for item in fact.anchors if item.source_document),
+                None,
+            )
+            if anchor is None:
+                continue
+            return (
+                anchor.source_document,
+                [anchor.page_number] if anchor.page_number is not None else [],
+            )
+        return "", []
 
     def _invoice_fact_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Return issues for missing material invoice facts."""

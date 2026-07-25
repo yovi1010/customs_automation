@@ -7,6 +7,7 @@ from datetime import UTC
 from fasthtml.common import Div, I, Li, Span, Strong, Ul
 
 from app.i18n import t
+from customs_assistant.core.config import DeploymentEnvironment
 from customs_assistant.core.startup_diagnostics import (
     ProductionReadinessMode,
     ProductionReadinessReport,
@@ -27,7 +28,23 @@ _COMPONENT_LABEL_KEYS: dict[StartupComponent, str] = {
 }
 
 
-def RuntimeReadinessBanner(report: ProductionReadinessReport | None) -> object:
+def RuntimeEnvironmentPill(environment: DeploymentEnvironment) -> object | None:
+    """Render the compact global warning for a non-production environment."""
+
+    if environment is not DeploymentEnvironment.DEVELOPMENT:
+        return None
+    return Span(
+        I(cls="bi bi-beaker", aria_hidden="true"),
+        Span(t("runtime_readiness.developer.pill")),
+        id="runtime-environment-pill",
+        cls="runtime-environment-pill",
+        title=t("runtime_readiness.developer.impact"),
+        role="status",
+        data_readiness_mode=ProductionReadinessMode.DEVELOPER.value,
+    )
+
+
+def RuntimeReadinessBanner(report: ProductionReadinessReport | None) -> object | None:
     """Render content-safe runtime capability status for declaration reviewers.
 
     Args:
@@ -62,15 +79,7 @@ def RuntimeReadinessBanner(report: ProductionReadinessReport | None) -> object:
         )
 
     if report.mode is ProductionReadinessMode.DEVELOPER:
-        return _banner(
-            mode=report.mode,
-            title=t("runtime_readiness.developer.title"),
-            impact=t("runtime_readiness.developer.impact"),
-            action=t("runtime_readiness.developer.action"),
-            icon="bi bi-code-slash",
-            role="status",
-            colors=("#EFF6FF", "#BFDBFE", "#1E40AF"),
-        )
+        return None
 
     if report.mode is ProductionReadinessMode.PRODUCTION_READY:
         return _banner(

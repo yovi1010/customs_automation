@@ -591,7 +591,7 @@ def test_packet_consistency_reviewer_allows_atr_with_certificate_of_origin() -> 
     """Independent origin proof prevents A.TR-only limitation from blocking review."""
 
     bundle = _happy_bundle_copy()
-    _append_atr_document(bundle)
+    _append_atr_document(bundle, atr_claimed_origin_country="TR")
     _append_certificate_of_origin_document(bundle, origin_country="DE")
 
     report = PacketConsistencyReviewer().review(bundle)
@@ -603,26 +603,25 @@ def test_packet_consistency_reviewer_allows_atr_with_certificate_of_origin() -> 
     assert "origin_proof_limitation:atr_without_origin_proof" not in [
         issue.issue_id for issue in report.issues
     ]
+    assert "origin_mismatch:atr_origin_context" not in [
+        issue.issue_id for issue in report.issues
+    ]
 
 
-def test_packet_consistency_reviewer_flags_atr_invoice_origin_conflict() -> None:
-    """A.TR context conflicting with invoice origin creates reviewable mismatch."""
+def test_packet_consistency_reviewer_does_not_treat_atr_context_as_product_origin() -> None:
+    """A.TR dispatch/free-circulation context is not conflicting product-origin proof."""
 
     bundle = _happy_bundle_copy()
     _append_atr_document(bundle, atr_claimed_origin_country="TR")
 
     report = PacketConsistencyReviewer().review(bundle)
 
-    assert "origin_mismatch:atr_origin_context" in [
+    assert "origin_mismatch:atr_origin_context" not in [
         issue.issue_id for issue in report.issues
     ]
-    issue = _issue_by_id(report, "origin_mismatch:atr_origin_context")
-    assert issue.issue_type == PacketConsistencyIssueType.ORIGIN_MISMATCH
+    issue = _issue_by_id(report, "origin_proof_limitation:atr_without_origin_proof")
+    assert issue.issue_type == PacketConsistencyIssueType.ORIGIN_PROOF_LIMITATION
     assert issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
-    assert issue.affected_documents == ["synthetic_atr.pdf", "synthetic_invoice.pdf"]
-    assert "A.TR movement/free-circulation context differs" in issue.explanation
-    assert "not standalone product-origin proof" in issue.explanation
-    assert "Confirm the product origin evidence" in issue.suggested_action
     _assert_reviewable_issue(issue)
 
 
@@ -644,6 +643,47 @@ def test_packet_consistency_reviewer_flags_party_mismatch() -> None:
     assert issue.issue_type == PacketConsistencyIssueType.PARTY_MISMATCH
     assert issue.field_keys == ["party.seller", "party.shipper"]
     _assert_reviewable_issue(issue)
+
+
+def test_party_legal_name_variants_do_not_create_false_mismatch() -> None:
+    """Suffixes and fuller legal names for the same party should reconcile."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.parties.seller.value = "HUZUR PLASTIK SANAYI VE TICARET LIMITED SIRKETI"
+    bundle.declaration_facts.parties.shipper = _fact(
+        "party.shipper",
+        DeclarationFactCategory.PARTY,
+        "HUZUR PLASTIK LTD.",
+        "synthetic_bill_of_lading.pdf",
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "party_mismatch:seller_vs_shipper" not in {
+        issue.issue_id for issue in report.issues
+    }
+
+
+def test_contradictory_party_identifiers_remain_reviewable() -> None:
+    """Similar names must not hide contradictory explicit tax identifiers."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.parties.seller.value = {
+        "name": "HUZUR PLASTIK LTD",
+        "vkn": "1234567890",
+    }
+    bundle.declaration_facts.parties.shipper = _fact(
+        "party.shipper",
+        DeclarationFactCategory.PARTY,
+        {"name": "HUZUR PLASTIK", "vkn": "9999999999"},
+        "synthetic_bill_of_lading.pdf",
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "party_mismatch:seller_vs_shipper" in {
+        issue.issue_id for issue in report.issues
+    }
 
 
 def test_packet_consistency_reviewer_missing_evidence_does_not_block() -> None:

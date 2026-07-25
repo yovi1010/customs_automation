@@ -768,7 +768,12 @@ class BatchRetentionService:
                 else (record.file_id for record in component.raw_records)
             )
         )
-        job_ids = tuple(sorted(job.job_id for job in component.jobs))
+        job_ids = tuple(
+            sorted(
+                {job.job_id for job in component.jobs}
+                | component.missing_job_refs
+            )
+        )
         intent_id = uuid.uuid4().hex
         intent = self.raw_repository.prepare_deletion_intent(
             intent_id,
