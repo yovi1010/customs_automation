@@ -19,6 +19,7 @@ from app.errors import (
 # Unit tests for app/errors.py
 # ---------------------------------------------------------------------------
 
+
 class TestGenerateCorrelationId:
     """Tests for generate_correlation_id()."""
 
@@ -60,8 +61,10 @@ class TestFriendlyMessage:
 
     def test_subclass_inheritance(self):
         """A subclass of ValueError should still match ValueError."""
+
         class MyValueError(ValueError):
             pass
+
         assert "process this input" in friendly_message(MyValueError()).lower()
 
     def test_none_returns_generic(self):
@@ -70,8 +73,10 @@ class TestFriendlyMessage:
 
     def test_unknown_exception_type(self):
         """An exception not explicitly mapped falls back to the generic message."""
+
         class WeirdError(BaseException):
             pass
+
         msg = friendly_message(WeirdError("xyz"))
         assert "something went wrong" in msg.lower()
 
@@ -133,6 +138,7 @@ class TestFriendlyError:
     def test_logs_to_provided_logger(self, caplog):
         """When a logger is supplied, output appears on that logger."""
         import logging
+
         mock_logger = logging.getLogger("test_logger")
         with caplog.at_level("ERROR", logger="test_logger"):
             friendly_error(ValueError("x"), logger_instance=mock_logger, extra_context="/chat/process")
@@ -152,6 +158,7 @@ _skip_if_no_fasthtml = pytest.mark.skipif(
 def _can_import_fasthtml() -> bool:
     try:
         import fasthtml  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -160,6 +167,7 @@ def _can_import_fasthtml() -> bool:
 def _can_import_app_main() -> bool:
     try:
         import app.main  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -201,7 +209,12 @@ async def test_chat_process_does_not_leak_traceback():
     assert "openai" not in full_response
     assert "RateLimitError" not in full_response
     assert "Traceback" not in full_response
-    assert "429" not in full_response
+    response_without_correlation_ids = re.sub(
+        r"Error code: [0-9a-f]{6}",
+        "Error code: <cid>",
+        full_response,
+    )
+    assert "429" not in response_without_correlation_ids
 
     # Assert friendly wording IS present
     assert "Something went wrong" in error_panel or "processing error" in full_response.lower()

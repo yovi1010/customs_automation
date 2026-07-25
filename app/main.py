@@ -185,6 +185,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentInput,
     DocumentObjectExtractionAgent,
+    DocumentPageSegment,  # noqa: F401 - compatibility export for tests/adapters
     DocumentReconciler,
     DocumentRole,
     DocumentTriageClassifier,
