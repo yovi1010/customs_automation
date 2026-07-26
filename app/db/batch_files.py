@@ -528,6 +528,58 @@ class BatchFileRepository:
             updated = cursor.rowcount == 1
         return updated
 
+    def update_many_for_owner(
+        self,
+        session_id: str,
+        updates: Mapping[int, Mapping[str, object]],
+        *,
+        tenant_id: str = "default",
+    ) -> bool:
+        """Atomically update several owner-scoped batch file rows.
+
+        No row is changed unless every target exists in the same tenant/owner
+        scope and every requested column is mutable.
+        """
+
+        if not session_id or not tenant_id or not updates:
+            return False
+        normalized = tuple(
+            sorted((int(row_id), dict(values)) for row_id, values in updates.items())
+        )
+        if any(row_id <= 0 or not values for row_id, values in normalized):
+            return False
+        unsupported = {
+            column
+            for _row_id, values in normalized
+            for column in values
+            if column not in self._MUTABLE_COLUMNS
+        }
+        if unsupported:
+            raise ValueError(f"unsupported mutable columns: {sorted(unsupported)}")
+        row_ids = tuple(row_id for row_id, _values in normalized)
+        placeholders = ", ".join("?" for _ in row_ids)
+        with self._write_transaction() as connection:
+            matching_count = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM batch_files "
+                    f"WHERE tenant_id = ? AND session_id = ? AND id IN ({placeholders})",
+                    (tenant_id, session_id, *row_ids),
+                ).fetchone()[0]
+            )
+            if matching_count != len(row_ids):
+                return False
+            accessed_at = _iso_utc(datetime.now(UTC))
+            for row_id, values in normalized:
+                assignments = ", ".join(f"[{column}] = ?" for column in values)
+                cursor = connection.execute(
+                    f"UPDATE batch_files SET {assignments}, last_accessed_at = ? "
+                    "WHERE id = ? AND tenant_id = ? AND session_id = ?",
+                    (*values.values(), accessed_at, row_id, tenant_id, session_id),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError("batch file bulk update lost its owner scope")
+        return True
+
     def set_primary_for_owner(
         self,
         session_id: str,

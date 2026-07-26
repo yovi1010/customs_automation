@@ -121,6 +121,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrLoadingContainer,
     OcrTextPanel,
     OcrVerificationPanel,
+    PacketConfirmationPanel,
     OriginBulkApplyBanner,
     PacketReviewDocumentPanel,
     PacketReviewSummaryPanel,
@@ -2575,15 +2576,47 @@ def _persist_review_state(
         pending_updates[file_id] = values
         changed_ids.add(file_id)
 
-    _ocr_review_draft_store.save_many(tuple(pending_drafts))
-    for file_id, values in pending_updates.items():
-        scoped_update = getattr(batch_files, "update_for_owner", None)
-        if callable(scoped_update):
-            updated = scoped_update(session_id, file_id, values)
-        else:
-            updated = batch_files.update(values, file_id)
-        if updated is False:
-            raise RuntimeError("OCR review state could not be linked to batch file")
+    rollback_updates = {
+        file_id: {
+            key: _batch_row_value(rows_by_id[file_id], key)
+            for key in values
+        }
+        for file_id, values in pending_updates.items()
+    }
+
+    def apply_file_updates(updates: Mapping[int, Mapping[str, object]]) -> None:
+        """Persist all file-row changes as one owner-scoped operation when possible."""
+
+        bulk_update = getattr(batch_files, "update_many_for_owner", None)
+        if callable(bulk_update) and updates:
+            if bulk_update(session_id, updates) is False:
+                raise RuntimeError("OCR review state could not be linked to batch files")
+            return
+        for file_id, values in updates.items():
+            scoped_update = getattr(batch_files, "update_for_owner", None)
+            if callable(scoped_update):
+                updated = scoped_update(session_id, file_id, values)
+            else:
+                updated = batch_files.update(values, file_id)
+            if updated is False:
+                raise RuntimeError("OCR review state could not be linked to batch file")
+
+    def rollback_file_updates() -> None:
+        """Best-effort compensation when the paired OCR-draft write fails."""
+
+        if not rollback_updates:
+            return
+        try:
+            apply_file_updates(rollback_updates)
+        except Exception:
+            logger.error("Could not roll back OCR review-state persistence")
+
+    try:
+        apply_file_updates(pending_updates)
+        _ocr_review_draft_store.save_many(tuple(pending_drafts))
+    except Exception:
+        rollback_file_updates()
+        raise
 
     for file_id in changed_ids:
         _document_bundle_cache.pop(file_id, None)
@@ -3219,6 +3252,321 @@ def _batch_confirmable_supporting_file_ids(
         )
         and _safe_supporting_document_for_batch_confirmation(row)
     }
+
+
+@dataclass(frozen=True)
+class _PacketConfirmationPlan:
+    """Classify the current OCR packet for the one-click confirmation path."""
+
+    request_key: str
+    source_key: str
+    safe_file_ids: tuple[int, ...]
+    manual_review_file_ids: tuple[int, ...]
+    failed_or_unusable_file_ids: tuple[int, ...]
+    primary_file_id: int | None
+    role_counts: tuple[tuple[str, int], ...]
+    goods_row_count: int
+    warning_domains: tuple[str, ...]
+    draft_revisions: tuple[tuple[int, int | None], ...]
+
+    @property
+    def can_confirm_packet(self) -> bool:
+        """Return whether no document needs individual inspection."""
+
+        return (
+            self.primary_file_id is not None
+            and bool(self.safe_file_ids)
+            and not self.manual_review_file_ids
+        )
+
+
+def _packet_confirmation_source_key(files: list[object]) -> str:
+    """Hash the immutable document references required for confirmation."""
+
+    references = []
+    for row in sorted(files, key=lambda item: _batch_row_id(item) or -1):
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        artifact = _ocr_artifact_reference_from_row(row)
+        execution = _ocr_execution_state.get(file_id)
+        decisions = _packet_confirmation_decisions(row)
+        references.append(
+            {
+                "file_id": file_id,
+                "content_sha256": (
+                    str(_batch_row_value(row, "checksum_sha256", "") or "")
+                    or _content_checksum(_batch_file_content(row))
+                ),
+                "evidence_id": str(_batch_row_value(row, "evidence_id", "") or ""),
+                "artifact_id": artifact.artifact_id if artifact is not None else "",
+                "artifact_sha256": artifact.source_sha256 if artifact is not None else "",
+                "ocr_status": execution.status.value if execution is not None else "",
+                "ocr_failure_recorded": file_id in _ocr_failure_text_cache,
+                "triage": [
+                    {
+                        "document_type": getattr(
+                            decision, "document_type", DocumentType.UNKNOWN
+                        ).value,
+                        "role": getattr(decision, "role", DocumentRole.UNKNOWN).value,
+                        "confidence": getattr(decision, "confidence", 0.0),
+                        "needs_human_review": getattr(
+                            decision, "needs_human_review", True
+                        ),
+                        "candidate_margin": getattr(
+                            decision, "candidate_margin", None
+                        ),
+                        "disagreement_scope": sorted(
+                            getattr(decision, "triage_disagreement_scope", ())
+                        ),
+                    }
+                    for decision in decisions
+                ],
+            }
+        )
+    encoded = json.dumps(references, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _packet_confirmation_request_key(files: list[object]) -> str:
+    """Bind a confirmation request to exact documents and draft revisions."""
+
+    revisions = [
+        (_batch_row_id(row), _bound_review_draft_revision_from_row(row))
+        for row in sorted(files, key=lambda item: _batch_row_id(item) or -1)
+        if _batch_row_id(row) is not None
+    ]
+    encoded = json.dumps(
+        {
+            "source_key": _packet_confirmation_source_key(files),
+            "draft_revisions": revisions,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _packet_confirmation_decisions(row: object) -> list[object]:
+    """Return cached triage decisions for one uploaded file."""
+
+    file_id = _batch_row_id(row)
+    triage = _triage_cache.get(file_id) if file_id is not None else None
+    if triage is None:
+        return []
+    return list(triage.groups or triage.page_decisions)
+
+
+def _packet_confirmation_has_material_edit(fields: Mapping[str, object]) -> bool:
+    """Return whether a packet confirmation would conceal an invoice correction."""
+
+    editable_prefixes = (
+        "field_goods_candidate_",
+        "field_currency",
+        "field_invoice_",
+        "field_segment_",
+    )
+    return any(
+        key.startswith(editable_prefixes)
+        and key
+        not in {
+            "field_goods_candidates_reviewed",
+            "field_goods_candidates_removed_all",
+        }
+        and str(value or "").strip()
+        for key, value in fields.items()
+    )
+
+
+def _packet_confirmation_plan(
+    files: list[object],
+    review_state: Mapping[int, Mapping[str, object]],
+) -> _PacketConfirmationPlan:
+    """Partition the packet without changing OCR, triage, or review state.
+
+    The compact surface is deliberately conservative: the selected primary and
+    every non-failed supporting document must already be safe under the
+    existing per-document checks. Failed supporting evidence stays visible but
+    is left unconfirmed for BWF-001 readiness to assess.
+    """
+
+    primary_ids = tuple(
+        file_id
+        for row in files
+        if bool(_batch_row_value(row, "is_primary", False))
+        and (file_id := _batch_row_id(row)) is not None
+    )
+    safe_ids: list[int] = []
+    manual_ids: list[int] = []
+    failed_ids: list[int] = []
+    role_counts: dict[str, int] = {}
+    warning_domains: set[str] = set()
+    goods_row_count = 0
+    confidence_threshold = get_settings().ocr_safe_supporting_confidence_threshold
+
+    for row in sorted(files, key=lambda item: _batch_row_id(item) or -1):
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        state = _ocr_execution_state.get(file_id)
+        decisions = _packet_confirmation_decisions(row)
+        bundle = _document_bundle_cache.get(file_id)
+        fields = review_state.get(file_id, {})
+        if (
+            (
+                state is not None
+                and state.status
+                in {OcrExecutionStatus.FAILED, OcrExecutionStatus.TIMED_OUT}
+            )
+            or file_id in _ocr_failure_text_cache
+            or not _batch_file_is_ocr_supported(row)
+        ):
+            failed_ids.append(file_id)
+            if file_id in primary_ids:
+                manual_ids.append(file_id)
+                warning_domains.add("classification")
+            else:
+                warning_domains.update({"origin", "valuation", "transport"})
+            continue
+        if bundle is not None:
+            if file_id in primary_ids:
+                goods_row_count += len(bundle.goods_candidates)
+            if bundle.conflicts or bundle.confirmation_requests:
+                manual_ids.append(file_id)
+                warning_domains.add("packet")
+                continue
+        for decision in decisions:
+            role = getattr(decision, "role", DocumentRole.UNKNOWN)
+            role_counts[role.value] = role_counts.get(role.value, 0) + 1
+
+        is_primary = file_id in primary_ids
+        if is_primary:
+            primary_unsafe = (
+                len(primary_ids) != 1
+                or not decisions
+                or _packet_confirmation_has_material_edit(fields)
+                or any(
+                    getattr(decision, "needs_human_review", False)
+                    or getattr(decision, "document_type", DocumentType.UNKNOWN)
+                    != DocumentType.COMMERCIAL_INVOICE
+                    or getattr(decision, "role", DocumentRole.UNKNOWN)
+                    != DocumentRole.PRIMARY_GOODS_INVOICE
+                    or getattr(decision, "confidence", 0.0) < confidence_threshold
+                    or bool(getattr(decision, "missing_signals", ()))
+                    or bool(
+                        {"family", "role", "legal_use"}
+                        & set(getattr(decision, "triage_disagreement_scope", ()))
+                    )
+                    or getattr(decision, "candidate_margin", 1.0) in (None, 0.0)
+                    for decision in decisions
+                )
+            )
+            if primary_unsafe:
+                manual_ids.append(file_id)
+                warning_domains.add("classification")
+            else:
+                safe_ids.append(file_id)
+            continue
+
+        if _safe_supporting_document_for_batch_confirmation(row):
+            safe_ids.append(file_id)
+        else:
+            # A completed but unsafe support source needs reviewer inspection;
+            # an OCR failure is handled above and remains only a warning.
+            manual_ids.append(file_id)
+            warning_domains.add("origin")
+
+    if len(primary_ids) != 1:
+        manual_ids.extend(file_id for file_id in primary_ids if file_id not in manual_ids)
+        warning_domains.add("classification")
+    revisions = tuple(
+        (file_id, _bound_review_draft_revision_from_row(row))
+        for row in sorted(files, key=lambda item: _batch_row_id(item) or -1)
+        if (file_id := _batch_row_id(row)) is not None
+    )
+    return _PacketConfirmationPlan(
+        request_key=_packet_confirmation_request_key(files),
+        source_key=_packet_confirmation_source_key(files),
+        safe_file_ids=tuple(sorted(set(safe_ids))),
+        manual_review_file_ids=tuple(sorted(set(manual_ids))),
+        failed_or_unusable_file_ids=tuple(sorted(set(failed_ids))),
+        primary_file_id=primary_ids[0] if len(primary_ids) == 1 else None,
+        role_counts=tuple(sorted(role_counts.items())),
+        goods_row_count=goods_row_count,
+        warning_domains=tuple(sorted(warning_domains)),
+        draft_revisions=revisions,
+    )
+
+
+def _apply_packet_confirmation(
+    review_state: dict[int, dict[str, object]],
+    plan: _PacketConfirmationPlan,
+) -> None:
+    """Apply the existing per-document confirmation fields in stable order."""
+
+    confirmed_at = datetime.datetime.now(datetime.UTC).isoformat()
+    for file_id in plan.failed_or_unusable_file_ids:
+        fields = dict(review_state.get(file_id, {}))
+        for key in (
+            "field_document_review_confirmed",
+            "field_document_review_confirmation_mode",
+            "field_document_review_confirmation_actor",
+            "field_document_review_confirmation_at",
+            "field_packet_confirmation_request_key",
+            "field_packet_confirmation_source_key",
+        ):
+            fields.pop(key, None)
+        if fields:
+            review_state[file_id] = fields
+        else:
+            # Keep an explicit empty entry so the durable draft and row state
+            # are replaced rather than allowing an old confirmation to return
+            # on the next owner-scoped refresh.
+            review_state[file_id] = {}
+    for file_id in plan.safe_file_ids:
+        fields = dict(review_state.get(file_id, {}))
+        if (
+            _review_confirmation_truthy(
+                fields.get("field_document_review_confirmed")
+            )
+            and fields.get("field_packet_confirmation_request_key")
+            == plan.request_key
+            and fields.get("field_packet_confirmation_source_key") == plan.source_key
+        ):
+            review_state[file_id] = fields
+            continue
+        fields.update(
+            {
+                "field_document_review_confirmed": "true",
+                "field_document_review_confirmation_mode": "packet",
+                "field_document_review_confirmation_actor": "reviewer",
+                "field_document_review_confirmation_at": confirmed_at,
+                "field_packet_confirmation_request_key": plan.request_key,
+                "field_packet_confirmation_source_key": plan.source_key,
+            }
+        )
+        review_state[file_id] = fields
+
+
+def _is_current_packet_confirmation_replay(
+    review_state: Mapping[int, Mapping[str, object]],
+    plan: _PacketConfirmationPlan,
+    submitted_request_key: str | None,
+) -> bool:
+    """Return whether a retry targets the already-confirmed unchanged packet."""
+
+    if not submitted_request_key or not plan.safe_file_ids:
+        return False
+    fields_by_file = [review_state.get(file_id, {}) for file_id in plan.safe_file_ids]
+    return all(
+        _review_confirmation_truthy(
+            fields.get("field_document_review_confirmed")
+        )
+        and fields.get("field_packet_confirmation_request_key")
+        == submitted_request_key
+        and fields.get("field_packet_confirmation_source_key") == plan.source_key
+        for fields in fields_by_file
+    )
 
 
 def _segment_review_fields_for_file(
@@ -7385,6 +7733,8 @@ def _ocr_verification_panel_for_file(
     file_id: int,
     files: list[object],
     session_id: str,
+    *,
+    force_workspace: bool = False,
 ) -> object:
     """Return the complete OCR verification panel for one session-owned file."""
 
@@ -7399,6 +7749,36 @@ def _ocr_verification_panel_for_file(
         t("ocr.manual_review_fallback"),
     )
     review_state = _stored_review_state(files)
+    plan = _packet_confirmation_plan(files, review_state)
+    if plan.can_confirm_packet and not force_workspace:
+        primary_file = next(
+            (
+                row
+                for row in files
+                if _batch_row_id(row) == plan.primary_file_id
+            ),
+            active_file,
+        )
+        return PacketConfirmationPanel(
+            request_key=plan.request_key,
+            review_state_json=json.dumps(
+                review_state,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            draft_revisions_json=json.dumps(
+                {str(item_id): revision for item_id, revision in plan.draft_revisions},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            primary_filename=str(_batch_row_value(primary_file, "filename", "") or ""),
+            role_counts=plan.role_counts,
+            goods_row_count=plan.goods_row_count,
+            warning_domains=plan.warning_domains,
+            safe_file_ids=plan.safe_file_ids,
+            failed_file_ids=plan.failed_or_unusable_file_ids,
+            sources_url=f"/batch/ocr/review/{file_id}?sources=true",
+        )
     return OcrVerificationPanel(
         file_id,
         extracted_text=text_data,
@@ -7441,7 +7821,7 @@ async def get(session):
 
 
 @rt("/batch/ocr/review/{file_id}")
-async def get(file_id: int, session):
+async def get(file_id: int, session, sources: str = ""):
     """Open a specific uploaded document from packet-review triage."""
 
     session_id = session.get("session_id") or ""
@@ -7470,7 +7850,12 @@ async def get(file_id: int, session):
         _start_ocr_batch_tasks(files, session_id)
         return _ocr_loading_container_for_files(files), Template(WorkflowHeader("verify"))
     return (
-        _ocr_verification_panel_for_file(file_id, files, session_id),
+        _ocr_verification_panel_for_file(
+            file_id,
+            files,
+            session_id,
+            force_workspace=sources.strip().casefold() in {"1", "true", "yes"},
+        ),
         Template(WorkflowHeader("verify")),
     )
 
@@ -7534,33 +7919,7 @@ async def post(request, session):
     resolved_active_id = _batch_row_id(active_file)
     if resolved_active_id is None:
         return PlainTextResponse("File not found", status_code=404)
-    text_data = _ocr_cache.get(
-        resolved_active_id,
-        _ocr_failure_text_cache.get(
-            resolved_active_id,
-            t("ocr.manual_review_fallback"),
-        ),
-    )
-    return OcrVerificationPanel(
-        resolved_active_id,
-        extracted_text=text_data,
-        session_id=session_id,
-        evidence_bundle=_document_bundle_cache.get(resolved_active_id),
-        triage_result=_triage_cache.get(resolved_active_id),
-        page_results=_ocr_page_result_cache.get(resolved_active_id),
-        confirmed_file_ids=_confirmed_ocr_review_file_ids(
-            files,
-            form,
-            review_state,
-        ),
-        review_state=review_state,
-        draft_revision=_bound_review_draft_revision_from_row(active_file),
-        draft_revisions=_bound_review_draft_revisions(files),
-        batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
-            files,
-            review_state,
-        ),
-    )
+    return _ocr_verification_panel_for_file(resolved_active_id, files, session_id)
 
 
 def _ocr_progress_event(files: list[object]) -> OcrProgressSseEvent:
@@ -7655,8 +8014,63 @@ async def post(request, session):
 
     active_file_id = _active_document_id_from_form(form)
     review_state = _review_state_from_form(form, files)
+    packet_confirmation_requested = _review_confirmation_truthy(
+        _form_text(form, "packet_confirmation_requested")
+    )
+    is_packet_confirmation_replay = False
+    try:
+        expected_draft_revisions = _review_draft_revisions_from_form(
+            form,
+            active_file_id=active_file_id,
+        )
+    except ValueError:
+        return JSONResponse(
+            {"status": "conflict", "code": "invalid_ocr_review_draft_revisions"},
+            status_code=409,
+        )
+    packet_plan = _packet_confirmation_plan(files, review_state)
+    if packet_confirmation_requested:
+        submitted_request_key = _form_text(form, "packet_confirmation_request_key")
+        is_packet_confirmation_replay = _is_current_packet_confirmation_replay(
+            review_state,
+            packet_plan,
+            submitted_request_key,
+        )
+        if (
+            submitted_request_key != packet_plan.request_key
+            and not is_packet_confirmation_replay
+        ):
+            return JSONResponse(
+                {"status": "conflict", "code": "packet_confirmation_snapshot_conflict"},
+                status_code=409,
+            )
+        if not packet_plan.can_confirm_packet:
+            return JSONResponse(
+                {
+                    "status": "conflict",
+                    "code": "packet_confirmation_manual_review_required",
+                    "file_ids": list(packet_plan.manual_review_file_ids),
+                },
+                status_code=409,
+            )
+        if not is_packet_confirmation_replay:
+            current_revisions = dict(packet_plan.draft_revisions)
+            if any(
+                expected_draft_revisions.get(file_id, object()) != revision
+                for file_id, revision in current_revisions.items()
+            ):
+                return JSONResponse(
+                    {"status": "conflict", "code": "ocr_review_draft_revision_conflict"},
+                    status_code=409,
+                )
+            _apply_packet_confirmation(review_state, packet_plan)
     _confirm_goods_for_confirmed_documents(review_state)
     pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
+    if packet_confirmation_requested:
+        failed_file_ids = set(packet_plan.failed_or_unusable_file_ids)
+        pending_review_ids = [
+            file_id for file_id in pending_review_ids if file_id not in failed_file_ids
+        ]
     try:
         reviewed_primary_file_id = _validate_review_role_state(
             files,
@@ -7670,16 +8084,6 @@ async def post(request, session):
                 "code": "review_role_state_conflict",
                 "conflicts": list(exc.conflicts),
             },
-            status_code=409,
-        )
-    try:
-        expected_draft_revisions = _review_draft_revisions_from_form(
-            form,
-            active_file_id=active_file_id,
-        )
-    except ValueError:
-        return JSONResponse(
-            {"status": "conflict", "code": "invalid_ocr_review_draft_revisions"},
             status_code=409,
         )
     required_revision_ids = {
@@ -7699,30 +8103,31 @@ async def post(request, session):
             },
             status_code=409,
         )
-    try:
-        _persist_review_state(
-            session_id,
-            files,
-            review_state,
-            expected_draft_revisions=expected_draft_revisions,
-        )
-    except OcrReviewDraftRevisionConflict as exc:
-        return JSONResponse(
-            {
-                "status": "conflict",
-                "code": "ocr_review_draft_revision_conflict",
-                "current_revision": exc.current_revision,
-            },
-            status_code=409,
-        )
-    except OcrReviewDraftBindingError:
-        return JSONResponse(
-            {
-                "status": "conflict",
-                "code": "ocr_review_draft_binding_unavailable",
-            },
-            status_code=409,
-        )
+    if not is_packet_confirmation_replay:
+        try:
+            _persist_review_state(
+                session_id,
+                files,
+                review_state,
+                expected_draft_revisions=expected_draft_revisions,
+            )
+        except OcrReviewDraftRevisionConflict as exc:
+            return JSONResponse(
+                {
+                    "status": "conflict",
+                    "code": "ocr_review_draft_revision_conflict",
+                    "current_revision": exc.current_revision,
+                },
+                status_code=409,
+            )
+        except OcrReviewDraftBindingError:
+            return JSONResponse(
+                {
+                    "status": "conflict",
+                    "code": "ocr_review_draft_binding_unavailable",
+                },
+                status_code=409,
+            )
     _synchronize_review_primary_upload(
         session_id,
         files,
@@ -7739,6 +8144,11 @@ async def post(request, session):
         _session_file_map[active_file_id] = session_id
     files = list(get_session_batch_files(session_id))
     pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
+    if packet_confirmation_requested:
+        failed_file_ids = set(packet_plan.failed_or_unusable_file_ids)
+        pending_review_ids = [
+            file_id for file_id in pending_review_ids if file_id not in failed_file_ids
+        ]
     confirmed_review_ids = _confirmed_ocr_review_file_ids(files, form, review_state)
     if pending_review_ids:
         target_file_id = (
