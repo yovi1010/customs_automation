@@ -454,6 +454,8 @@ def _domain_confirmation_blockers(item: ProcessedLineItem, *, domain: str) -> li
                     affected_line_ids=[line_id],
                 )
             ]
+        if _only_pending_classification_confirmation(readiness):
+            return []
         return _domain_readiness_blockers(readiness, line_id=line_id)
     if readiness is None:
         return [
@@ -483,6 +485,21 @@ def _domain_readiness_blockers(readiness: object, *, line_id: str) -> list[Actio
             affected_line_ids=[line_id],
         )
     ]
+
+
+def _only_pending_classification_confirmation(readiness: object) -> bool:
+    """Return whether the sole classification gate is the action itself."""
+
+    if str(getattr(readiness, "domain", "")) != "classification":
+        return False
+    reasons = {str(value).strip() for value in getattr(readiness, "blocking_reasons", ())}
+    evidence = {str(value).strip() for value in getattr(readiness, "required_evidence", ())}
+    return (
+        str(getattr(readiness, "finality", "")) == "requires_review"
+        and reasons
+        == {"Classification candidate confirmation is required before declaration filing."}
+        and evidence == {"classification_candidate_confirmation"}
+    )
 
 
 def _declaration_approval_blockers(job: BatchJob) -> list[ActionBlocker]:
