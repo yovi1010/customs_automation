@@ -553,6 +553,17 @@ def load_misv_release_manifest(path: str | Path) -> MisvReleaseManifest:
     return MisvReleaseManifest.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
+def _matches_pinned_artifact_checksum(path: Path, expected_sha256: str) -> bool:
+    """Accept a pinned JSON artifact after a checkout-only CRLF conversion."""
+
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() == expected_sha256:
+        return True
+    if path.suffix.casefold() != ".json":
+        return False
+    return hashlib.sha256(payload.replace(b"\r\n", b"\n")).hexdigest() == expected_sha256
+
+
 def verify_misv_release_manifest(
     manifest: MisvReleaseManifest, *, artifact_root: str | Path
 ) -> ManifestVerificationResult:
@@ -573,8 +584,7 @@ def verify_misv_release_manifest(
                 )
             )
             continue
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        if digest != artifact.sha256:
+        if not _matches_pinned_artifact_checksum(path, artifact.sha256):
             issues.append(
                 ManifestVerificationIssue(
                     artifact_id=artifact.artifact_id,

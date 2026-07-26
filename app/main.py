@@ -9251,16 +9251,28 @@ def get(job_id: str, session=None):
     )
 
 
-@rt("/batch/export/{job_id}/xml")
-def get(request, job_id: str, session=None):
+def _bg415a_xml_export_enabled() -> bool:
+    """Return whether the guarded local BG415A draft flow is enabled."""
+
     from customs_assistant.core.config import get_config
 
-    if not getattr(get_config(), "feature_xml_export", False):
-        return PlainTextResponse(
-            content="XML export is not available in this build. Planned for Q3 2026.",
-            media_type="text/plain",
-            status_code=404,
-        )
+    return bool(getattr(get_config(), "feature_xml_export", False))
+
+
+def _bg415a_xml_export_unavailable() -> PlainTextResponse:
+    """Return the shared feature-flag response for every BG415A route."""
+
+    return PlainTextResponse(
+        content="XML export is not available in this build. Planned for Q3 2026.",
+        media_type="text/plain",
+        status_code=404,
+    )
+
+
+@rt("/batch/export/{job_id}/xml")
+def get(request, job_id: str, session=None):
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     job = _authorized_batch_job(job_id, session)
     if not job:
@@ -9284,6 +9296,11 @@ def get(request, job_id: str, session=None):
             owner_id=job.owner_id,
             tenant_id=job.tenant_id,
         )
+        if _bg415a_snapshot_is_stale(job, declaration_snapshot):
+            return PlainTextResponse(
+                "Declaration snapshot is stale. Create and approve a new snapshot.",
+                status_code=409,
+            )
         result = export_approved_bg415a_snapshot(
             store=snapshot_store, snapshot_id=snapshot_id,
             owner_id=job.owner_id, tenant_id=job.tenant_id,
@@ -9318,81 +9335,130 @@ def get(request, job_id: str, session=None):
 
 
 @rt("/batch/export/{job_id}/xml/setup")
-def get(job_id: str, session=None):
+def get(request, job_id: str, session=None):
     """Render the guided BG415A XML setup and readiness review screen."""
 
-    from customs_assistant.core.config import get_config
-
-    if not getattr(get_config(), "feature_xml_export", False):
-        return PlainTextResponse(
-            content="XML export is not available in this build. Planned for Q3 2026.",
-            media_type="text/plain",
-            status_code=404,
-        )
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 
     readiness_check = _bg415a_export_readiness_for_job(job)
-    return _bg415a_xml_setup_page(job, readiness_check)
+    return _bg415a_xml_setup_page(
+        job,
+        readiness_check,
+        actor_id=_session_id_from_mapping(session),
+        selected_snapshot_id=request.query_params.get("snapshot_id"),
+    )
 
 
 @rt("/batch/export/{job_id}/xml/acknowledgements")
 async def post(request, job_id: str, session=None):
     """Durably acknowledge review warnings for one exact approved snapshot."""
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
     job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
     form = await request.form()
+    return_to_setup = _parse_review_bool(form.get("return_to_setup"))
+    if return_to_setup and not _parse_review_bool(form.get("acknowledge_draft")):
+        return PlainTextResponse("Draft acknowledgement confirmation is required", status_code=422)
     snapshot_id = str(form.get("snapshot_id", "")).strip()
     snapshot_sha256 = str(form.get("snapshot_sha256", "")).strip()
     if not snapshot_id or not snapshot_sha256:
-        return PlainTextResponse("snapshot_id and snapshot_sha256 are required", status_code=422)
+        return PlainTextResponse(
+            "snapshot_id and snapshot_sha256 are required",
+            status_code=422,
+        )
     store = _bg415a_snapshot_export_store()
     try:
         snapshot = store.get_snapshot(snapshot_id, owner_id=job.owner_id, tenant_id=job.tenant_id)
         if snapshot.packet_id != job_id:
             raise PermissionError
-        acknowledgement_id = f"bg415a-ack:{snapshot_id}:{uuid.uuid4().hex}"
+        acknowledgement_id = str(form.get("acknowledgement_id", "")).strip() or (
+            f"bg415a-ack:{snapshot_id}:{uuid.uuid4().hex}"
+        )
         if snapshot.content_sha256 != snapshot_sha256:
             raise ValueError("snapshot hash changed")
-        store.record_acknowledgement(
+        if _bg415a_snapshot_is_stale(job, snapshot):
+            raise ValueError("snapshot is stale")
+        acknowledgement = store.record_acknowledgement(
             snapshot=snapshot, actor_id=_session_id_from_mapping(session),
             acknowledgement_id=acknowledgement_id,
         )
     except (KeyError, PermissionError, ValueError):
         return PlainTextResponse("Approved declaration snapshot not found or changed", status_code=409)
+    if return_to_setup:
+        return RedirectResponse(
+            url=(
+                f"/batch/export/{job_id}/xml/setup?snapshot_id={snapshot_id}"
+                f"&acknowledgement_id={acknowledgement.acknowledgement_id}"
+            ),
+            status_code=303,
+        )
     return Response(
-        content=json.dumps({"acknowledgement_id": acknowledgement_id, "snapshot_id": snapshot_id}),
+        content=json.dumps(
+            {
+                "acknowledgement_id": acknowledgement.acknowledgement_id,
+                "snapshot_id": snapshot_id,
+                "approval_id": acknowledgement.approval_id,
+            }
+        ),
         media_type="application/json", status_code=201,
     )
 
 
 @rt("/batch/export/{job_id}/xml/snapshots")
-async def post(job_id: str, session=None):
+async def post(request, job_id: str, session=None):
     """Create and persist an unapproved declaration draft from authoritative reviewed state."""
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
     job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
+    form = await request.form()
     try:
-        draft = _build_bg415a_declaration_draft(job)
+        requested_snapshot_id = str(form.get("snapshot_id", "")).strip() or None
         store = _bg415a_snapshot_export_store()
-        store.save_snapshot(draft)
+        if requested_snapshot_id:
+            try:
+                draft = store.get_snapshot(
+                    requested_snapshot_id,
+                    owner_id=job.owner_id,
+                    tenant_id=job.tenant_id,
+                )
+                if draft.packet_id != job_id:
+                    raise PermissionError("declaration snapshot belongs to another packet")
+            except KeyError:
+                draft = _build_bg415a_declaration_draft(job, snapshot_id=requested_snapshot_id)
+                store.save_snapshot(draft)
+        else:
+            draft = _build_bg415a_declaration_draft(job)
+            store.save_snapshot(draft)
         persisted = store.get_snapshot(
             draft.snapshot_id, owner_id=draft.owner_id, tenant_id=draft.tenant_id
         )
         if persisted.content_sha256 != draft.content_sha256 or persisted.domain_readiness != draft.domain_readiness:
             raise RuntimeError("declaration snapshot did not round-trip exactly")
         draft = persisted
-    except (RuntimeError, ValueError, TypeError) as exc:
+    except (KeyError, PermissionError, RuntimeError, ValueError, TypeError) as exc:
         return PlainTextResponse(f"Declaration snapshot could not be created: {exc}", status_code=409)
+    if _parse_review_bool(form.get("return_to_setup")):
+        return RedirectResponse(
+            url=f"/batch/export/{job_id}/xml/setup?snapshot_id={draft.snapshot_id}",
+            status_code=303,
+        )
     return Response(content=draft.model_dump_json(), media_type="application/json", status_code=201)
 
 
 @rt("/batch/export/{job_id}/xml/snapshots/{snapshot_id}/approve")
 async def post(request, job_id: str, snapshot_id: str, session=None):
     """Approve one exact declaration draft hash against the current packet ledger."""
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
     job = _authorized_batch_job(job_id, session)
     if not job or job.packet_snapshot_ledger is None:
         return PlainTextResponse("Approved packet snapshot not found", status_code=404)
@@ -9424,10 +9490,19 @@ async def post(request, job_id: str, snapshot_id: str, session=None):
         )
     except (KeyError, PermissionError, ValueError) as exc:
         return PlainTextResponse(f"Declaration approval rejected: {exc}", status_code=409)
+    if _parse_review_bool(form.get("return_to_setup")):
+        return RedirectResponse(
+            url=f"/batch/export/{job_id}/xml/setup?snapshot_id={snapshot_id}",
+            status_code=303,
+        )
     return Response(content=approval.model_dump_json(), media_type="application/json", status_code=201)
 
 
-def _build_bg415a_declaration_draft(job: BatchJob):
+def _build_bg415a_declaration_draft(
+    job: BatchJob,
+    *,
+    snapshot_id: str | None = None,
+):
     """Project one immutable declaration draft from current reviewed job contracts."""
     from customs_assistant.batch.domain_dossiers import build_snapshot_bound_domain_dossiers
     from customs_assistant.batch.domain_readiness import (
@@ -9503,7 +9578,7 @@ def _build_bg415a_declaration_draft(job: BatchJob):
     )
     required = ("bg415a_mapping", "xsd")
     return DraftDeclarationSnapshot.build(
-        snapshot_id=f"declaration:{job.job_id}:{uuid.uuid4().hex}", packet_id=job.job_id,
+        snapshot_id=snapshot_id or f"declaration:{job.job_id}:{uuid.uuid4().hex}", packet_id=job.job_id,
         owner_id=job.owner_id, tenant_id=job.tenant_id,
         packet_snapshot_id=packet.snapshot_id, packet_snapshot_sha256=packet.content_sha256,
         normalized_lines=lines,
@@ -9555,6 +9630,9 @@ def _bg415a_duty_result_binding(job: BatchJob):
 @rt("/batch/export/{job_id}/xml/setup")
 async def post(request, job_id: str, session=None):
     """Save reviewer-entered BG415A setup values for a batch job."""
+
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     from pydantic import ValidationError
 
@@ -9633,14 +9711,8 @@ async def post(request, job_id: str, session=None):
 def get(job_id: str, session=None):
     """Return BG415A draft XML readiness JSON without generating XML bytes."""
 
-    from customs_assistant.core.config import get_config
-
-    if not getattr(get_config(), "feature_xml_export", False):
-        return PlainTextResponse(
-            content="XML export is not available in this build. Planned for Q3 2026.",
-            media_type="text/plain",
-            status_code=404,
-        )
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     job = _authorized_batch_job(job_id, session)
     if not job:
@@ -9763,7 +9835,13 @@ def _bg415a_saved_acknowledgement_for_job(job: BatchJob) -> bool:
     return bool(getattr(state, "acknowledgement_recorded", False))
 
 
-def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
+def _bg415a_xml_setup_page(
+    job: BatchJob,
+    readiness_check,
+    *,
+    actor_id: str,
+    selected_snapshot_id: str | None = None,
+) -> object:
     """Render the BG415A setup work surface."""
 
     from customs_assistant.misv.bg415a.job_adapter import (
@@ -9782,20 +9860,15 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
     )
     canonical_readiness = _canonical_bg415a_readiness_for_job(job, readiness_check)
     status_style = _bg415a_status_style(readiness_view.status.value)
-    can_download = readiness_view.can_download and (
-        canonical_readiness is None
-        or canonical_readiness.download_readiness(
+    can_create_snapshot = readiness_view.can_download and canonical_readiness is not None and (
+        canonical_readiness.download_readiness(
             DeclarationDownloadMode.REVIEW_DRAFT,
-            acknowledged=_bg415a_saved_acknowledgement_for_job(job),
+            acknowledged=True,
         ).can_download
     )
-    # This surface does not yet carry immutable snapshot/approval IDs. Keep the
-    # link unavailable instead of constructing the obsolete mutable-job query.
-    download_href = "#"
-    can_download = False
 
     return Div(
-        WorkflowHeader("review"),
+        WorkflowHeader("declaration", job_id=job.job_id),
         Div(
             Div(
                 Div(
@@ -9814,20 +9887,16 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
                             href=f"/batch/export/{job.job_id}/xml/readiness",
                             cls="btn btn-outline-secondary btn-sm",
                         ),
-                        A(
-                            I(cls="bi bi-download me-2"),
-                            "Download XML draft",
-                            href=download_href if can_download else "#",
-                            cls=(
-                                "btn btn-primary btn-sm"
-                                if can_download
-                                else "btn btn-primary btn-sm disabled"
-                            ),
-                            aria_disabled="false" if can_download else "true",
-                        ),
                         cls="d-flex gap-2",
                     ),
                     cls="d-flex justify-content-between align-items-start gap-3 mb-3",
+                ),
+                _bg415a_declaration_snapshot_panel(
+                    job,
+                    actor_id=actor_id,
+                    selected_snapshot_id=selected_snapshot_id,
+                    can_create_snapshot=can_create_snapshot,
+                    blocking_count=readiness_view.blocking_count,
                 ),
                 Form(
                     Div(
@@ -9886,6 +9955,232 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
         ),
         cls="batch-container animate-in",
     )
+
+
+def _bg415a_declaration_snapshot_panel(
+    job: BatchJob,
+    *,
+    actor_id: str,
+    selected_snapshot_id: str | None,
+    can_create_snapshot: bool,
+    blocking_count: int,
+) -> object:
+    """Render the immutable BG415A snapshot, approval, and download sequence."""
+
+    try:
+        store = _bg415a_snapshot_export_store()
+        snapshots = store.snapshots_for_packet(
+            job.job_id,
+            owner_id=job.owner_id,
+            tenant_id=job.tenant_id,
+        )
+    except (OSError, RuntimeError, ValueError):
+        snapshots = ()
+        store = None
+    selected = next(
+        (snapshot for snapshot in snapshots if snapshot.snapshot_id == selected_snapshot_id),
+        snapshots[0] if snapshots else None,
+    )
+    history = [
+        Li(
+            A(
+                snapshot.snapshot_id,
+                href=(
+                    f"/batch/export/{job.job_id}/xml/setup?snapshot_id="
+                    f"{snapshot.snapshot_id}"
+                ),
+            ),
+            Span(
+                " current" if not _bg415a_snapshot_is_stale(job, snapshot) else " stale",
+                cls="text-muted ms-2",
+            ),
+            cls="small",
+        )
+        for snapshot in snapshots
+    ]
+    new_snapshot_id = f"declaration:{job.job_id}:{uuid.uuid4().hex}"
+    creation_action = (
+        Form(
+            Input(type="hidden", name="snapshot_id", value=new_snapshot_id),
+            Input(type="hidden", name="return_to_setup", value="true"),
+            Button(
+                I(cls="bi bi-plus-circle me-2"),
+                "Create declaration snapshot",
+                type="submit",
+                cls="btn btn-primary btn-sm",
+            ),
+            method="post",
+            action=f"/batch/export/{job.job_id}/xml/snapshots",
+            cls="d-inline",
+        )
+        if can_create_snapshot
+        else Div(
+            Strong(
+                f"Generate XML unavailable — {blocking_count} requirements remain"
+            ),
+            A("Resolve requirements", href="#bg415a-readiness", cls="small ms-2"),
+            cls="alert alert-warning py-2 mb-3",
+            role="status",
+        )
+    )
+    details: list[object] = [
+        H3("Declaration snapshots", cls="h6 mb-2"),
+        P(
+            "Unsigned local draft only. Creating, approving, or downloading a draft does not submit it to MISV.",
+            cls="small text-muted mb-3",
+        ),
+        creation_action,
+    ]
+    if history:
+        details.append(Ul(*history, cls="mb-3 ps-3"))
+    if selected is not None and store is not None:
+        stale = _bg415a_snapshot_is_stale(job, selected)
+        header = selected.metadata_profile_data.get("message_header", {})
+        created_at = header.get("preparation_date_and_time") if isinstance(header, dict) else None
+        details.extend(
+            [
+                Div(
+                    Strong("Selected snapshot"),
+                    P(selected.snapshot_id, cls="font-monospace small mb-1"),
+                    P(selected.content_sha256, cls="font-monospace small mb-1"),
+                    P(
+                        f"Created: {created_at or 'recorded in immutable snapshot'} · "
+                        f"Source packet: {selected.packet_snapshot_id} · "
+                        f"Lines: {len(selected.normalized_lines)}",
+                        cls="small text-muted mb-2",
+                    ),
+                    cls="border rounded p-3 mb-3",
+                )
+            ]
+        )
+        if stale:
+            details.append(
+                Div(
+                    "This snapshot is stale against the current reviewed packet. Create and approve a new snapshot.",
+                    cls="alert alert-warning py-2",
+                    role="status",
+                )
+            )
+        else:
+            approval = store.active_approval(selected)
+            if approval is None:
+                details.append(
+                    Form(
+                        Input(type="hidden", name="snapshot_sha256", value=selected.content_sha256),
+                        Input(type="hidden", name="reason", value="Reviewed declaration draft"),
+                        Input(type="hidden", name="return_to_setup", value="true"),
+                        Button("Approve this exact snapshot", type="submit", cls="btn btn-outline-primary btn-sm"),
+                        method="post",
+                        action=(
+                            f"/batch/export/{job.job_id}/xml/snapshots/"
+                            f"{selected.snapshot_id}/approve"
+                        ),
+                        cls="mb-3",
+                    )
+                )
+            else:
+                details.append(
+                    P(
+                        f"Approved by {approval.actor_id} at {approval.approved_at.isoformat()}",
+                        cls="small text-success",
+                    )
+                )
+                acknowledgement = store.latest_acknowledgement(
+                    snapshot=selected,
+                    actor_id=actor_id,
+                )
+                if acknowledgement is None:
+                    details.append(
+                        Form(
+                            Input(type="hidden", name="snapshot_id", value=selected.snapshot_id),
+                            Input(type="hidden", name="snapshot_sha256", value=selected.content_sha256),
+                            Input(
+                                type="hidden",
+                                name="acknowledgement_id",
+                                value=f"bg415a-ack:{selected.snapshot_id}:{uuid.uuid4().hex}",
+                            ),
+                            Input(type="hidden", name="return_to_setup", value="true"),
+                            Label(
+                                Input(
+                                    type="checkbox",
+                                    name="acknowledge_draft",
+                                    value="true",
+                                    required=True,
+                                    cls="form-check-input me-2",
+                                ),
+                                "I acknowledge this is an unsigned local draft, not a customs submission.",
+                                cls="form-check-label small",
+                            ),
+                            Button("Record draft acknowledgement", type="submit", cls="btn btn-outline-primary btn-sm ms-2"),
+                            method="post",
+                            action=f"/batch/export/{job.job_id}/xml/acknowledgements",
+                            cls="mb-3",
+                        )
+                    )
+                else:
+                    details.extend(
+                        [
+                            P(
+                                f"Acknowledged by {acknowledgement.actor_id} at {acknowledgement.created_at.isoformat()}",
+                                cls="small text-success",
+                            ),
+                            A(
+                                "Download unsigned BG415A draft",
+                                href=(
+                                    f"/batch/export/{job.job_id}/xml?snapshot_id={selected.snapshot_id}"
+                                    f"&acknowledgement_id={acknowledgement.acknowledgement_id}"
+                                ),
+                                cls="btn btn-primary btn-sm",
+                            ),
+                        ]
+                    )
+    return Div(*details, id="bg415a-snapshot-workflow", cls="border rounded p-3 mb-4")
+
+
+def _bg415a_snapshot_is_stale(job: BatchJob, snapshot: object) -> bool:
+    """Return whether a snapshot differs from current packet or declaration setup state."""
+
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    if ledger is None or getattr(ledger, "active_approval", None) is None:
+        return True
+    try:
+        current = ledger.current_snapshot
+    except (AttributeError, ValueError):
+        return True
+    if (
+        getattr(snapshot, "packet_snapshot_id", None) != current.snapshot_id
+        or getattr(snapshot, "packet_snapshot_sha256", None) != current.content_sha256
+    ):
+        return True
+    try:
+        snapshot_metadata = snapshot.metadata_profile_data
+        message_header = snapshot_metadata.get("message_header", {})
+        generated_at = datetime.datetime.fromisoformat(
+            str(message_header["preparation_date_and_time"])
+        )
+        snapshot_mapping = snapshot.mapping_context
+        current_metadata = _bg415a_metadata_profile_payload_for_job(
+            job,
+            generated_at=generated_at,
+        )
+        current_mapping = _bg415a_mapping_context_for_job(job)
+        if current_metadata is None:
+            return True
+        current_inputs = {
+            "metadata": current_metadata,
+            "mapping_context": current_mapping.model_dump(mode="json"),
+        }
+        snapshot_inputs = {
+            "metadata": snapshot_metadata,
+            "mapping_context": snapshot_mapping.model_dump(mode="json"),
+        }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return True
+    return hashlib.sha256(
+        json.dumps(current_inputs, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest() != hashlib.sha256(
+        json.dumps(snapshot_inputs, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
 
 
 def _bg415a_stored_profiles(owner_id: str) -> list[object]:
