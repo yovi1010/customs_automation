@@ -113,6 +113,7 @@ from app.routes.batch_review_surface import (
 from app.pages.batch.fasthtml_routes import (
     BATCH_OCR_REVIEW_RUNTIME_VERSION,
     BatchSubmitButton,
+    DeclarationWorkflowStage,
     DocumentEvidencePanel,
     FileQueueItemsList,
     FileQueueList,
@@ -8595,6 +8596,16 @@ def get(job_id: str, session=None):
     return ProgressiveReviewTable(job_id, job)
 
 
+@rt("/batch/workflow/{job_id}/declaration")
+def get_declaration_workflow_stage(job_id: str, session=None):
+    """Return the owner-scoped business declaration preparation stage."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    return DeclarationWorkflowStage(job_id, job)
+
+
 @rt("/batch/customs-decisions/{job_id}")
 def get(job_id: str, session=None):
     """Return the owner-scoped, snapshot-bound Customs Decisions projection."""
@@ -8637,11 +8648,14 @@ def get(
         )
     except (ValueError, PermissionError) as exc:
         return PlainTextResponse(str(exc), status_code=404)
-    return render_packet_review_surface(
-        surface,
-        row_page=row_page,
-        document_page=document_page,
-        candidate_page=candidate_page,
+    return Div(
+        WorkflowHeader("goods", job_id=job_id),
+        render_packet_review_surface(
+            surface,
+            row_page=row_page,
+            document_page=document_page,
+            candidate_page=candidate_page,
+        ),
     )
 
 

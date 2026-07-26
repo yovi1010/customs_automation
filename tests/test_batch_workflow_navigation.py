@@ -1,0 +1,231 @@
+"""Acceptance coverage for the four-stage BATCH workflow navigation."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+from fasthtml.core import to_xml
+from starlette.testclient import TestClient
+
+from app.pages.batch.fasthtml_routes import (
+    DeclarationWorkflowStage,
+    ProgressiveReviewTable,
+    WorkflowHeader,
+)
+from customs_assistant.batch.action_readiness import ActionBlocker
+from customs_assistant.batch.domain_failures import DecisionDomain, DomainFailureOutcome
+from customs_assistant.batch.models import BatchJob, JobStatus
+from customs_assistant.batch.workflow_navigation import (
+    BatchWorkflowStage,
+    _issues,
+    build_batch_workflow_navigation,
+)
+from tests.batch_session_scope import bind_job_to_client
+from tests.test_customs_decision_table_projection import _ready_job, _resolved_job
+
+os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
+
+
+def _origin_failure_job() -> BatchJob:
+    """Return a packet where origin needs review but classification remains usable."""
+
+    job = _resolved_job()
+    assert job.packet_snapshot_ledger is not None
+    snapshot = job.packet_snapshot_ledger.current_snapshot
+    job.domain_failures = [
+        DomainFailureOutcome(
+            domain=DecisionDomain.ORIGIN,
+            code="origin.provider_unavailable",
+            retryable=True,
+            safe_message="Origin review is unavailable.",
+            stage="test.origin",
+            source_snapshot_id=snapshot.snapshot_id,
+            source_snapshot_sha256=snapshot.content_sha256,
+            affected_line_ids=[job.items[0].line_id],
+        )
+    ]
+    return job
+
+
+def test_workflow_header_has_ordered_business_stages_and_accessible_navigation() -> None:
+    """The visible stepper uses the four business stages, not internal phases."""
+
+    html = to_xml(WorkflowHeader("customs_decisions", job_id="nav-1"))
+
+    labels = ("Documents", "Goods", "Customs decisions", "Declaration")
+    positions = [html.index(label) for label in labels]
+    assert positions == sorted(positions)
+    assert 'role="navigation"' in html
+    assert 'aria-label="Batch workflow"' in html
+    assert 'aria-current="step"' in html
+    assert 'href="/batch/workflow/nav-1/declaration"' in html
+
+
+def test_clean_packet_skips_goods_and_opens_customs_decisions() -> None:
+    """A current approved packet does not force a redundant Goods step."""
+
+    job = _resolved_job()
+    navigation = build_batch_workflow_navigation(job)
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert navigation.stage is BatchWorkflowStage.CUSTOMS_DECISIONS
+    assert 'data-workflow-stage="customs_decisions"' in html
+    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+
+
+def test_ambiguous_or_zero_goods_packets_stay_in_goods_with_a_resolution_cta() -> None:
+    """Pre-decision blockers and empty packets go to the source-backed Goods stage."""
+
+    for job in (
+        BatchJob(job_id="ambiguous-goods", status=JobStatus.BLOCKED_BEFORE_DECISION),
+        BatchJob(job_id="empty-goods", status=JobStatus.COMPLETE),
+    ):
+        navigation = build_batch_workflow_navigation(job)
+
+        assert navigation.stage is BatchWorkflowStage.GOODS
+        assert navigation.primary_action.allowed is True
+        assert navigation.primary_action.label.startswith("Resolve ")
+        assert navigation.primary_action.href == f"/batch/packet-review/{job.job_id}/surface"
+
+
+def test_origin_conflict_banner_keeps_classification_continuable() -> None:
+    """A later origin concern is explicit without blocking independent classification."""
+
+    job = _origin_failure_job()
+    navigation = build_batch_workflow_navigation(job)
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert navigation.stage is BatchWorkflowStage.CUSTOMS_DECISIONS
+    assert any(issue.domain == "origin" for issue in navigation.issues)
+    assert "classification" in navigation.continuable_domains
+    assert "classification may continue" in html
+    assert "affects origin" in html
+
+
+def test_valuation_issue_keeps_classification_and_origin_actions_available() -> None:
+    """Missing valuation facts do not hide independently reviewable domains."""
+
+    job = _resolved_job()
+    valuation = job.declaration_valuation_worksheet.lines[0].valuation_result
+    valuation.customs_value = None
+    valuation.finality = "requires_input"
+    valuation.missing_information = ("valuation.freight_required",)
+
+    navigation = build_batch_workflow_navigation(job)
+
+    assert any(issue.domain == "valuation" for issue in navigation.issues)
+    assert {"classification", "origin"}.issubset(navigation.continuable_domains)
+
+
+def test_missing_aggregate_metadata_keeps_decisions_accessible_with_exact_blockers() -> None:
+    """Declaration metadata gaps do not hide the Customs decisions workspace."""
+
+    job = _ready_job()
+    navigation = build_batch_workflow_navigation(job)
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert navigation.stage is BatchWorkflowStage.CUSTOMS_DECISIONS
+    assert navigation.primary_action.allowed is False
+    assert "Aggregate declaration readiness has not been calculated" in html
+    assert "Fields: declaration.approval" in html
+    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+
+
+def test_declaration_stage_exposes_readiness_and_source_without_raw_ocr_dump() -> None:
+    """The declaration screen is a readiness view, not a raw OCR page."""
+
+    job = _resolved_job()
+    html = to_xml(DeclarationWorkflowStage(job.job_id, job))
+
+    assert "Declaration" in html
+    assert "Create declaration snapshot" in html
+    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert "raw OCR" not in html.casefold()
+
+
+def test_declaration_snapshot_cta_uses_snapshot_specific_readiness() -> None:
+    """Aggregate approval alone cannot enable a BG415A snapshot action."""
+
+    job = _resolved_job()
+    job.declaration_completeness_resolution = SimpleNamespace(
+        can_approve=True,
+        blockers=(),
+    )
+    navigation = build_batch_workflow_navigation(
+        job,
+        stage=BatchWorkflowStage.DECLARATION,
+    )
+    html = to_xml(DeclarationWorkflowStage(job.job_id, job))
+
+    assert navigation.primary_action.allowed is False
+    assert navigation.primary_action.blockers[0].reason_code == "bg415a.domain_readiness_not_checked"
+    assert "Current declaration and BG415A readiness must be calculated" in html
+    assert "disabled" in html
+
+
+def test_issue_projection_keeps_same_reason_on_each_affected_line() -> None:
+    """A shared reason code must not collapse distinct line-level review work."""
+
+    job = BatchJob(job_id="two-line-valuation")
+    issues = _issues(
+        job,
+        [
+            ActionBlocker(
+                reason_code="valuation.freight_required",
+                message="Freight requires review.",
+                affected_line_ids=["line-001"],
+            ),
+            ActionBlocker(
+                reason_code="valuation.freight_required",
+                message="Freight requires review.",
+                affected_line_ids=["line-002"],
+            ),
+        ],
+        [],
+        [],
+        [],
+    )
+
+    valuation_issues = [issue for issue in issues if issue.domain == "valuation"]
+    assert len(valuation_issues) == 2
+    assert [issue.affected_line_ids for issue in valuation_issues] == [["line-001"], ["line-002"]]
+
+
+def test_declaration_route_preserves_job_stage_and_rejects_non_owner() -> None:
+    """Refreshing or revisiting a stage remains owner scoped and URL-addressable."""
+
+    from app.main import app, batch_processor
+
+    job = BatchJob(job_id="workflow-route", status=JobStatus.COMPLETE)
+    batch_processor.clear_jobs()
+    owner_client = TestClient(app)
+    batch_processor.jobs[job.job_id] = bind_job_to_client(owner_client, job)
+
+    try:
+        first = owner_client.get(f"/batch/workflow/{job.job_id}/declaration")
+        refreshed = owner_client.get(f"/batch/workflow/{job.job_id}/declaration")
+        other_client = TestClient(app)
+        denied = other_client.get(f"/batch/workflow/{job.job_id}/declaration")
+
+        assert first.status_code == 200
+        assert refreshed.status_code == 200
+        assert 'data-workflow-stage="declaration"' in refreshed.text
+        assert f'href="/batch/review/{job.job_id}"' in refreshed.text
+        assert denied.status_code == 404
+    finally:
+        batch_processor.clear_jobs()
+
+
+def test_disabled_action_uses_existing_source_resolution_route_and_line_metadata() -> None:
+    """Disabled CTAs identify their safe resolution route and affected metadata."""
+
+    job = _resolved_job()
+    job.declaration_completeness_resolution = None
+    navigation = build_batch_workflow_navigation(job)
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert navigation.primary_action.allowed is False
+    assert "Review 1 required decisions" in html
+    assert "Resolve issues" in html
+    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
