@@ -11,7 +11,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Protocol
 
-from pydantic import BaseModel, Field
+from httpx import NetworkError, TimeoutException
+from pydantic import BaseModel, Field, ValidationError
 
 from customs_assistant.batch.approved_snapshot_handoff import (
     ApprovedExtractionSnapshotHandoff,
@@ -28,6 +29,7 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidate,
     DeclarationClassificationDecisionStatus,
     DeclarationClassificationProvider,
+    DeclarationClassificationReviewAction,
     DeclarationClassificationWorkbench,
     DeclarationDocumentCodeExpansionProvider,
     classify_declaration_line_groups,
@@ -55,6 +57,7 @@ from customs_assistant.batch.declaration_lines import (
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginLineContext,
     DeclarationOriginPreferenceResult,
+    DeclarationOriginPreferenceStatus,
     DeclarationOriginRuleProvider,
     determine_declaration_origin_preference,
 )
@@ -86,6 +89,11 @@ from customs_assistant.batch.domain_dossiers import (
     SnapshotBoundDomainDossiers,
     build_snapshot_bound_domain_dossiers,
 )
+from customs_assistant.batch.domain_failures import (
+    DecisionDomain,
+    DomainFailureOutcome,
+    DomainInputUnavailableError,
+)
 from customs_assistant.batch.duty_treatment import (
     UNRESOLVED_DUTY_RATE,
     DutyTreatmentResolverInput,
@@ -115,8 +123,8 @@ from customs_assistant.batch.taric_enrichment import (
     enrich_approved_declaration_taric_lines,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
-from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.batch.valuation import apply_pending_freight_review_to_item
+from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.config import get_config
 from customs_assistant.core.countries import normalize_country_code
@@ -146,6 +154,22 @@ _RESOLVED_DUTY_REVIEW_FIELDS = {"duty_rate_override", "duty_amount_override"}
 _APPROVED_HANDOFF_LINK_USES = frozenset(
     {"classification", "origin", "valuation", "transport", "movement", "taric_ntm", "duty"}
 )
+_EXPECTED_DOMAIN_FAILURE_TYPES = (
+    ConnectionError,
+    TimeoutError,
+    TimeoutException,
+    NetworkError,
+    json.JSONDecodeError,
+    ValidationError,
+    DomainInputUnavailableError,
+)
+_DOMAIN_FAILURE_MESSAGES = {
+    DecisionDomain.CLASSIFICATION: "Classification could not complete. Review the goods evidence and retry.",
+    DecisionDomain.ORIGIN: "Origin determination could not complete. Review origin evidence and retry.",
+    DecisionDomain.VALUATION: "Valuation could not complete. Review the value evidence and retry.",
+    DecisionDomain.TARIC_ENRICHMENT: "TARIC enrichment could not complete. Review the regulatory evidence and retry.",
+    DecisionDomain.REGULATORY: "Regulatory review could not complete. Review the regulatory evidence and retry.",
+}
 
 
 class AsyncRateLimiter(Protocol):
@@ -208,10 +232,199 @@ class BatchDecisionPipelineResult(BaseModel):
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
+    domain_failures: list[DomainFailureOutcome] = Field(default_factory=list)
     domain_dossiers: SnapshotBoundDomainDossiers | None = None
     approved_snapshot_handoff: ApprovedExtractionSnapshotHandoff | None = None
     derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
     line_set_integrity: LineSetIntegrityReport
+
+
+def _is_expected_domain_failure(error: Exception) -> bool:
+    """Return whether a domain exception is safe to convert into review work."""
+
+    return isinstance(error, _EXPECTED_DOMAIN_FAILURE_TYPES)
+
+
+def _domain_failure_from_exception(
+    job: BatchJob,
+    *,
+    domain: DecisionDomain,
+    error: Exception,
+    affected_line_ids: list[str],
+) -> DomainFailureOutcome:
+    """Build a safe failure record without retaining provider text or payloads."""
+
+    if isinstance(error, (TimeoutError, TimeoutException)):
+        suffix, retryable = "timeout", True
+    elif isinstance(error, (ConnectionError, NetworkError)):
+        suffix, retryable = "provider_unavailable", True
+    elif isinstance(error, DomainInputUnavailableError):
+        suffix, retryable = "missing_input", False
+    else:
+        suffix, retryable = "parse_failed", False
+    ledger = job.packet_snapshot_ledger
+    snapshot = ledger.current_snapshot if ledger is not None and ledger.snapshots else None
+    return DomainFailureOutcome(
+        domain=domain,
+        code=f"{domain.value}.{suffix}",
+        retryable=retryable,
+        safe_message=_DOMAIN_FAILURE_MESSAGES[domain],
+        stage=f"decision_pipeline.{domain.value}",
+        source_snapshot_id=getattr(snapshot, "snapshot_id", None),
+        source_snapshot_sha256=getattr(snapshot, "content_sha256", None),
+        affected_line_ids=sorted(set(affected_line_ids)),
+    )
+
+
+def _record_domain_failure(
+    job: BatchJob,
+    failures: list[DomainFailureOutcome],
+    failure: DomainFailureOutcome,
+) -> None:
+    """Persist one deterministic partial-domain outcome without clearing peers."""
+
+    failures.append(failure)
+    job.domain_failures = sorted(
+        failures,
+        key=lambda item: (item.domain.value, item.code, tuple(item.affected_line_ids)),
+    )
+    history = {
+        _domain_failure_identity(item): item
+        for item in job.domain_failure_history
+    }
+    history[_domain_failure_identity(failure)] = failure
+    job.domain_failure_history = sorted(
+        history.values(),
+        key=lambda item: (
+            item.source_snapshot_id or "",
+            item.domain.value,
+            item.code,
+            tuple(item.affected_line_ids),
+        ),
+    )
+
+
+def _domain_failure_identity(failure: DomainFailureOutcome) -> tuple[object, ...]:
+    """Return the logical retry id for one snapshot-bound failure outcome."""
+
+    return (
+        failure.source_snapshot_id,
+        failure.source_snapshot_sha256,
+        failure.domain.value,
+        failure.code,
+        tuple(failure.affected_line_ids),
+    )
+
+
+def _classification_failure_workbenches(
+    lines: list[NormalizedDeclarationLine],
+    *,
+    classification_groups: list[object],
+    regulatory_context: TaricRegulatoryContext,
+    failure: DomainFailureOutcome,
+) -> list[DeclarationClassificationWorkbench]:
+    """Create review-only workbenches when a recoverable classifier call fails."""
+
+    group_by_line = {
+        line_id: group
+        for group in classification_groups
+        for line_id in getattr(group, "line_ids", ())
+    }
+    return [
+        DeclarationClassificationWorkbench(
+            line_id=line.line_id,
+            source_line_id=line.source_line_id,
+            description=line.description,
+            origin_country=line.origin_country,
+            source_hs_code=classification_eligible_line_hs_code(line),
+            classification_group_id=getattr(group_by_line.get(line.line_id), "group_id", None),
+            classification_group_member_line_ids=list(
+                getattr(group_by_line.get(line.line_id), "line_ids", ())
+            ),
+            classification_representative_line_id=getattr(
+                group_by_line.get(line.line_id), "representative_line_id", None
+            ),
+            classification_group_review_reasons=list(
+                getattr(group_by_line.get(line.line_id), "review_reasons", ())
+            ),
+            confidence=ConfidenceLevel.LOW,
+            confidence_reasoning=failure.safe_message,
+            missing_classification_attributes=[failure.code],
+            regulatory_context=regulatory_context,
+            review_actions=[
+                DeclarationClassificationReviewAction(
+                    action_id=f"classification:retry:{line.line_id}",
+                    label="Retry classification",
+                    reason=failure.safe_message,
+                    blocking=True,
+                )
+            ],
+            can_advance_to_taric_enrichment=False,
+        )
+        for line in lines
+    ]
+
+
+def _origin_failure_preferences(
+    lines: list[NormalizedDeclarationLine],
+    *,
+    job: BatchJob,
+    bundle: DocumentBundle,
+    failure: DomainFailureOutcome,
+) -> list[DeclarationOriginPreferenceResult]:
+    """Create explicit origin-review results after an expected provider failure."""
+
+    results: list[DeclarationOriginPreferenceResult] = []
+    for line in lines:
+        if not _digits(line.hs_code or ""):
+            continue
+        context = _origin_context_from_line(line, job=job, bundle=bundle)
+        results.append(
+            DeclarationOriginPreferenceResult(
+                line_id=context.line_id,
+                taric_code=context.taric_code,
+                source_country=context.source_country,
+                destination_market=context.destination_market,
+                agreement_slug=context.agreement_slug,
+                agreement_name=context.agreement_name,
+                status=DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+                missing_evidence=[failure.code],
+                required_evidence=[failure.code],
+                blocking_reasons=[failure.safe_message],
+                warnings=[failure.safe_message],
+                finality="requires_input",
+                explanation=failure.safe_message,
+                summary=failure.safe_message,
+            )
+        )
+    return results
+
+
+def _mark_items_valuation_not_checked(
+    items: list[ProcessedLineItem],
+    *,
+    failure: DomainFailureOutcome,
+) -> None:
+    """Keep unknown valuation and duty amounts null after a recoverable failure."""
+
+    for item in items:
+        item.customs_value = None
+        item.duty_amount = None
+        item.valuation_confidence = ConfidenceLevel.LOW
+        item.error_message = failure.safe_message
+        _append_missing(item, failure.code)
+
+
+def _mark_items_taric_not_checked(
+    items: list[ProcessedLineItem],
+    *,
+    failure: DomainFailureOutcome,
+) -> None:
+    """Preserve earlier values while marking TARIC-derived duty state unresolved."""
+
+    for item in items:
+        _mark_item_duty_not_checked(item, reason=failure.safe_message)
+        _append_missing(item, failure.code)
 
 
 def _provider_report(
@@ -551,46 +764,99 @@ class BatchDecisionPipeline:
             raise LineSetIntegrityBlockedError(line_set_integrity)
 
         classification_groups = group_declaration_lines_for_classification(lines)
+        domain_failures: list[DomainFailureOutcome] = []
+        job.domain_failures = []
 
         if self.rate_limiter is not None:
             for _group in classification_groups:
                 await self.rate_limiter.acquire()
 
         effective_classifier = classifier or (TARICClassifier() if lines else None)
-        workbenches = (
-            await classify_declaration_line_groups(
-                classification_groups,
-                classifier=effective_classifier,
-                document_code_expansion_provider=document_code_expansion_provider,
-                regulatory_context=regulatory_context,
-                language=language,
+        try:
+            workbenches = (
+                await classify_declaration_line_groups(
+                    classification_groups,
+                    classifier=effective_classifier,
+                    document_code_expansion_provider=document_code_expansion_provider,
+                    regulatory_context=regulatory_context,
+                    language=language,
+                )
+                if lines
+                else []
             )
-            if lines
-            else []
-        )
+        except Exception as exc:
+            if not _is_expected_domain_failure(exc):
+                raise
+            failure = _domain_failure_from_exception(
+                job,
+                domain=DecisionDomain.CLASSIFICATION,
+                error=exc,
+                affected_line_ids=[line.line_id for line in lines],
+            )
+            _record_domain_failure(job, domain_failures, failure)
+            workbenches = _classification_failure_workbenches(
+                lines,
+                classification_groups=classification_groups,
+                regulatory_context=regulatory_context,
+                failure=failure,
+            )
+        job.classification_workbenches = workbenches
+        job.declaration_classification_workbenches = workbenches
         classified_lines = _lines_with_selected_classification(lines, workbenches)
         line_groups = group_declaration_lines_for_review(classified_lines, workbenches)
         job.declaration_line_groups = line_groups
-        origin_preferences = await self._determine_origin_preferences(
-            classified_lines,
-            job=job,
-            bundle=document_bundle,
-            rule_provider=origin_rule_provider,
-        )
+        try:
+            origin_preferences = await self._determine_origin_preferences(
+                classified_lines,
+                job=job,
+                bundle=document_bundle,
+                rule_provider=origin_rule_provider,
+            )
+        except Exception as exc:
+            if not _is_expected_domain_failure(exc):
+                raise
+            failure = _domain_failure_from_exception(
+                job,
+                domain=DecisionDomain.ORIGIN,
+                error=exc,
+                affected_line_ids=[line.line_id for line in classified_lines],
+            )
+            _record_domain_failure(job, domain_failures, failure)
+            origin_preferences = _origin_failure_preferences(
+                classified_lines,
+                job=job,
+                bundle=document_bundle,
+                failure=failure,
+            )
+        job.declaration_origin_preferences = origin_preferences
         processed_items = self._processed_items_from_declaration(
             classified_lines,
             workbenches=workbenches,
             origin_preferences=origin_preferences,
             job=job,
         )
-        valuation_worksheet = await self._value_declaration_lines(
-            classified_lines,
-            items=processed_items,
-            job=job,
-            bundle=document_bundle,
-            valuation_provider=valuation_provider,
-            regulatory_context=regulatory_context,
-        )
+        try:
+            valuation_worksheet = await self._value_declaration_lines(
+                classified_lines,
+                items=processed_items,
+                job=job,
+                bundle=document_bundle,
+                valuation_provider=valuation_provider,
+                regulatory_context=regulatory_context,
+            )
+        except Exception as exc:
+            if not _is_expected_domain_failure(exc):
+                raise
+            failure = _domain_failure_from_exception(
+                job,
+                domain=DecisionDomain.VALUATION,
+                error=exc,
+                affected_line_ids=[item.line_id for item in processed_items if item.line_id],
+            )
+            _record_domain_failure(job, domain_failures, failure)
+            valuation_worksheet = None
+            _mark_items_valuation_not_checked(processed_items, failure=failure)
+        job.declaration_valuation_worksheet = valuation_worksheet
         valuation_by_line = _valuation_line_map(valuation_worksheet)
         for item in processed_items:
             valuation_line = valuation_by_line.get(item.line_id or "")
@@ -612,13 +878,54 @@ class BatchDecisionPipeline:
             processed_items,
             regulatory_context,
         )
-        taric_enrichments = await self._enrich_taric_lines(
-            taric_lines,
-            workbenches=workbenches,
-            job=job,
-            taric_risk_provider=taric_risk_provider,
-            regulatory_context=regulatory_context,
-        )
+        try:
+            taric_enrichments = await self._enrich_taric_lines(
+                taric_lines,
+                workbenches=workbenches,
+                job=job,
+                taric_risk_provider=taric_risk_provider,
+                regulatory_context=regulatory_context,
+            )
+        except Exception as exc:
+            if not _is_expected_domain_failure(exc):
+                raise
+            failure = _domain_failure_from_exception(
+                job,
+                domain=DecisionDomain.TARIC_ENRICHMENT,
+                error=exc,
+                affected_line_ids=[line.line_id for line in taric_lines],
+            )
+            _record_domain_failure(job, domain_failures, failure)
+            taric_enrichments = []
+            _mark_items_taric_not_checked(processed_items, failure=failure)
+        if any(enrichment.status == "lookup_failed" for enrichment in taric_enrichments):
+            _record_domain_failure(
+                job,
+                domain_failures,
+                DomainFailureOutcome(
+                    domain=DecisionDomain.TARIC_ENRICHMENT,
+                    code="taric_enrichment.provider_unavailable",
+                    retryable=True,
+                    safe_message=_DOMAIN_FAILURE_MESSAGES[DecisionDomain.TARIC_ENRICHMENT],
+                    stage="decision_pipeline.taric_enrichment",
+                    source_snapshot_id=(
+                        job.packet_snapshot_ledger.current_snapshot.snapshot_id
+                        if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots
+                        else None
+                    ),
+                    source_snapshot_sha256=(
+                        job.packet_snapshot_ledger.current_snapshot.content_sha256
+                        if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots
+                        else None
+                    ),
+                    affected_line_ids=sorted(
+                        enrichment.line_id
+                        for enrichment in taric_enrichments
+                        if enrichment.status == "lookup_failed"
+                    ),
+                ),
+            )
+        job.declaration_taric_enrichments = taric_enrichments
         self._apply_taric_enrichments_to_items(processed_items, taric_enrichments)
         group_taric_statuses = build_group_taric_enrichment_statuses(
             line_groups,
@@ -704,6 +1011,7 @@ class BatchDecisionPipeline:
             group_taric_statuses=group_taric_statuses,
             processed_items=processed_items,
             synthesis=synthesis,
+            domain_failures=domain_failures,
             domain_dossiers=domain_dossiers,
             approved_snapshot_handoff=approved_handoff,
             derived_snapshot_artifacts=list(job.derived_snapshot_artifacts),
@@ -777,7 +1085,12 @@ class BatchDecisionPipeline:
                     "invoice_date_candidate_count": _invoice_date_candidate_count(bundle),
                 },
             )
-            return None
+            # The pipeline owns the partial-result boundary.  Let it record a
+            # safe, snapshot-bound valuation outcome rather than silently
+            # treating an unusable valuation input as an absent worksheet.
+            raise DomainInputUnavailableError(
+                "Valuation inputs are incomplete or inconsistent."
+            ) from exc
         job.invoice_date = job.invoice_date or shipment.invoice_date
         method_a_evidence = build_method_a_evidence_profile(item=items[0], job=job) if items else None
         if method_a_evidence is not None:

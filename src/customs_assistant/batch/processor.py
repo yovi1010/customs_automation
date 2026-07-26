@@ -71,6 +71,7 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
+from customs_assistant.batch.domain_failures import DomainFailureOutcome
 from customs_assistant.batch.domain_readiness import build_batch_job_readiness
 from customs_assistant.batch.line_set_integrity import LineSetIntegrityBlockedError
 from customs_assistant.batch.models import (
@@ -154,6 +155,44 @@ _APPROVED_DECISION_STAGE_VERSION = "approved_decision_pipeline.v1"
 _APPROVED_DECISION_FAILURE_MESSAGE = (
     "Approved decision processing failed. Review the packet and retry."
 )
+_PARTIAL_DECISION_REVIEW_MESSAGE = (
+    "Some customs decision checks require review. Completed results are preserved."
+)
+
+
+def _merge_domain_failure_history(
+    job: BatchJob,
+    failures: list[DomainFailureOutcome],
+) -> list[DomainFailureOutcome]:
+    """Preserve one failure audit record per domain and immutable packet snapshot."""
+
+    history = {
+        _domain_failure_identity(item): item
+        for item in job.domain_failure_history
+    }
+    for failure in failures:
+        history[_domain_failure_identity(failure)] = failure
+    return sorted(
+        history.values(),
+        key=lambda item: (
+            str(getattr(item, "source_snapshot_id", "") or ""),
+            str(getattr(getattr(item, "domain", ""), "value", getattr(item, "domain", ""))),
+            str(getattr(item, "code", "")),
+            tuple(getattr(item, "affected_line_ids", ()) or ()),
+        ),
+    )
+
+
+def _domain_failure_identity(failure: DomainFailureOutcome) -> tuple[object, ...]:
+    """Return a retry-stable identity for a persisted failure audit record."""
+
+    return (
+        failure.source_snapshot_id,
+        failure.source_snapshot_sha256,
+        failure.domain.value,
+        failure.code,
+        tuple(failure.affected_line_ids),
+    )
 
 
 class ApprovedStageResumeBlockedError(RuntimeError):
@@ -1953,6 +1992,8 @@ class BatchProcessor:
         job.declaration_valuation_worksheet = result.valuation_worksheet
         job.declaration_completeness_resolution = result.completeness_resolution
         job.decision_synthesis = result.synthesis
+        job.domain_failures = result.domain_failures
+        job.domain_failure_history = _merge_domain_failure_history(job, result.domain_failures)
         job.provider_report = result.provider_report
         job.line_set_integrity = result.line_set_integrity
         job.approved_extraction_handoff = result.approved_snapshot_handoff
@@ -1965,6 +2006,11 @@ class BatchProcessor:
             job.error = _NO_NORMALIZED_LINES_MESSAGE
             outcome = "blocked"
             blocker_reason = _NO_NORMALIZED_LINES_MESSAGE
+        elif result.domain_failures:
+            job.status = JobStatus.AWAITING_REVIEW
+            job.error = _PARTIAL_DECISION_REVIEW_MESSAGE
+            outcome = "partial"
+            blocker_reason = _PARTIAL_DECISION_REVIEW_MESSAGE
         else:
             job.status = JobStatus.COMPLETE
             job.error = None
@@ -1978,6 +2024,7 @@ class BatchProcessor:
             validation_report=job.document_validation_report,
             outcome=outcome,
             blocker_reason=blocker_reason,
+            domain_failures=result.domain_failures,
             normalized_lines=result.normalized_lines,
             classification_dossiers=result.classification_workbenches,
             taric_enrichments=result.taric_enrichments,
@@ -2338,6 +2385,8 @@ class BatchProcessor:
                     job.declaration_valuation_worksheet = result.valuation_worksheet
                     job.declaration_completeness_resolution = result.completeness_resolution
                     job.decision_synthesis = result.synthesis
+                    job.domain_failures = result.domain_failures
+                    job.domain_failure_history = _merge_domain_failure_history(job, result.domain_failures)
                     job.provider_report = result.provider_report
                     job.line_set_integrity = result.line_set_integrity
                     job.items = result.processed_items
@@ -2382,14 +2431,25 @@ class BatchProcessor:
                         )
                         _refresh_job_domain_readiness(job)
                         return
-                    job.status = JobStatus.COMPLETE
+                    if result.domain_failures:
+                        job.status = JobStatus.AWAITING_REVIEW
+                        job.error = _PARTIAL_DECISION_REVIEW_MESSAGE
+                        outcome = "partial"
+                        blocker_reason = _PARTIAL_DECISION_REVIEW_MESSAGE
+                    else:
+                        job.status = JobStatus.COMPLETE
+                        job.error = None
+                        outcome = "complete"
+                        blocker_reason = None
                     job.packet_decision_trace = build_packet_decision_trace(
                         job_id=job_id,
-                        status=JobStatus.COMPLETE.value,
+                        status=job.status.value,
                         language=language,
                         document_bundle=invoice.document_bundle,
                         validation_report=job.document_validation_report,
-                        outcome="complete",
+                        outcome=outcome,
+                        blocker_reason=blocker_reason,
+                        domain_failures=result.domain_failures,
                         normalized_lines=result.normalized_lines,
                         classification_dossiers=result.classification_workbenches,
                         taric_enrichments=result.taric_enrichments,
