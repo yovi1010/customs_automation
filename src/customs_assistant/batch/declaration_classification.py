@@ -374,6 +374,9 @@ class DeclarationClassificationWorkbench(BaseModel):
         classification_group_member_line_ids: Lines sharing the group result.
         classification_representative_line_id: Line used as the classifier item.
         classification_group_review_reasons: Reasons the product grouping needs review.
+        classification_failure_code: Stable safe code for a failed group-local call.
+        source_snapshot_id: Reviewed packet snapshot used for this workbench.
+        source_snapshot_sha256: Immutable hash of the reviewed packet snapshot.
         chapter_attribute_prompts: Chapter attributes reviewers should verify.
         clarification_required: Whether the classifier asked for clarification.
         clarification_question: Clarification question from the classifier.
@@ -400,6 +403,9 @@ class DeclarationClassificationWorkbench(BaseModel):
     classification_group_member_line_ids: list[str] = Field(default_factory=list)
     classification_representative_line_id: str | None = None
     classification_group_review_reasons: list[str] = Field(default_factory=list)
+    classification_failure_code: str | None = None
+    source_snapshot_id: str | None = None
+    source_snapshot_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
     candidate_comparison: DeclarationClassificationComparison = Field(
         default_factory=DeclarationClassificationComparison

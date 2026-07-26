@@ -814,6 +814,7 @@ class ProcessedLineItem(BaseModel):
     classification_correlation_id: str | None = None
     classification_semantic_bti_tier: BTIEvidenceTier | None = None
     classification_semantic_bti_confirmed: bool = False
+    classification_failure_code: str | None = None
 
     # Origin
     origin_country: str | None = None

@@ -251,6 +251,7 @@ def _domain_failure_from_exception(
     domain: DecisionDomain,
     error: Exception,
     affected_line_ids: list[str],
+    group_id: str | None = None,
 ) -> DomainFailureOutcome:
     """Build a safe failure record without retaining provider text or payloads."""
 
@@ -272,6 +273,7 @@ def _domain_failure_from_exception(
         stage=f"decision_pipeline.{domain.value}",
         source_snapshot_id=getattr(snapshot, "snapshot_id", None),
         source_snapshot_sha256=getattr(snapshot, "content_sha256", None),
+        group_id=group_id,
         affected_line_ids=sorted(set(affected_line_ids)),
     )
 
@@ -286,7 +288,12 @@ def _record_domain_failure(
     failures.append(failure)
     job.domain_failures = sorted(
         failures,
-        key=lambda item: (item.domain.value, item.code, tuple(item.affected_line_ids)),
+        key=lambda item: (
+            item.domain.value,
+            item.code,
+            item.group_id or "",
+            tuple(item.affected_line_ids),
+        ),
     )
     history = {
         _domain_failure_identity(item): item
@@ -299,6 +306,7 @@ def _record_domain_failure(
             item.source_snapshot_id or "",
             item.domain.value,
             item.code,
+            item.group_id or "",
             tuple(item.affected_line_ids),
         ),
     )
@@ -312,6 +320,7 @@ def _domain_failure_identity(failure: DomainFailureOutcome) -> tuple[object, ...
         failure.source_snapshot_sha256,
         failure.domain.value,
         failure.code,
+        failure.group_id,
         tuple(failure.affected_line_ids),
     )
 
@@ -347,6 +356,7 @@ def _classification_failure_workbenches(
             classification_group_review_reasons=list(
                 getattr(group_by_line.get(line.line_id), "review_reasons", ())
             ),
+            classification_failure_code=failure.code,
             confidence=ConfidenceLevel.LOW,
             confidence_reasoning=failure.safe_message,
             missing_classification_attributes=[failure.code],
@@ -363,6 +373,34 @@ def _classification_failure_workbenches(
         )
         for line in lines
     ]
+
+
+def _snapshot_bound_classification_workbenches(
+    job: BatchJob,
+    workbenches: list[DeclarationClassificationWorkbench],
+) -> list[DeclarationClassificationWorkbench]:
+    """Bind group results to the current reviewed packet snapshot when available."""
+
+    ledger = job.packet_snapshot_ledger
+    snapshot = ledger.current_snapshot if ledger is not None and ledger.snapshots else None
+    return [
+        workbench.model_copy(
+            update={
+                "source_snapshot_id": getattr(snapshot, "snapshot_id", None),
+                "source_snapshot_sha256": getattr(snapshot, "content_sha256", None),
+            },
+            deep=True,
+        )
+        for workbench in workbenches
+    ]
+
+
+def _clear_current_classification_results(job: BatchJob) -> None:
+    """Remove prior-snapshot classification projections before a new run gates work."""
+
+    job.classification_workbenches = []
+    job.declaration_classification_workbenches = []
+    job.declaration_line_groups = []
 
 
 def _origin_failure_preferences(
@@ -752,6 +790,7 @@ class BatchDecisionPipeline:
             lines=lines,
         )
         job.regulatory_context = regulatory_context
+        _clear_current_classification_results(job)
         line_set_integrity = pipeline_line_set_integrity_report(
             bundle=document_bundle,
             normalization=normalization,
@@ -767,39 +806,44 @@ class BatchDecisionPipeline:
         domain_failures: list[DomainFailureOutcome] = []
         job.domain_failures = []
 
-        if self.rate_limiter is not None:
-            for _group in classification_groups:
-                await self.rate_limiter.acquire()
-
         effective_classifier = classifier or (TARICClassifier() if lines else None)
-        try:
-            workbenches = (
-                await classify_declaration_line_groups(
-                    classification_groups,
+        workbenches: list[DeclarationClassificationWorkbench] = []
+        for classification_group in classification_groups:
+            if self.rate_limiter is not None:
+                await self.rate_limiter.acquire()
+            try:
+                group_workbenches = await classify_declaration_line_groups(
+                    [classification_group],
                     classifier=effective_classifier,
                     document_code_expansion_provider=document_code_expansion_provider,
                     regulatory_context=regulatory_context,
                     language=language,
                 )
-                if lines
-                else []
-            )
-        except Exception as exc:
-            if not _is_expected_domain_failure(exc):
-                raise
-            failure = _domain_failure_from_exception(
+            except Exception as exc:
+                if not _is_expected_domain_failure(exc):
+                    raise
+                failure = _domain_failure_from_exception(
+                    job,
+                    domain=DecisionDomain.CLASSIFICATION,
+                    error=exc,
+                    group_id=classification_group.group_id,
+                    affected_line_ids=list(classification_group.line_ids),
+                )
+                _record_domain_failure(job, domain_failures, failure)
+                group_workbenches = _classification_failure_workbenches(
+                    list(classification_group.lines),
+                    classification_groups=[classification_group],
+                    regulatory_context=regulatory_context,
+                    failure=failure,
+                )
+            group_workbenches = _snapshot_bound_classification_workbenches(
                 job,
-                domain=DecisionDomain.CLASSIFICATION,
-                error=exc,
-                affected_line_ids=[line.line_id for line in lines],
+                group_workbenches,
             )
-            _record_domain_failure(job, domain_failures, failure)
-            workbenches = _classification_failure_workbenches(
-                lines,
-                classification_groups=classification_groups,
-                regulatory_context=regulatory_context,
-                failure=failure,
-            )
+            workbenches.extend(group_workbenches)
+            # Retain completed groups if a later provider call fails unexpectedly.
+            job.classification_workbenches = list(workbenches)
+            job.declaration_classification_workbenches = list(workbenches)
         job.classification_workbenches = workbenches
         job.declaration_classification_workbenches = workbenches
         classified_lines = _lines_with_selected_classification(lines, workbenches)
@@ -2313,6 +2357,7 @@ def _processed_item_from_declaration(
     item.classification_reasoning = workbench.gir_reasoning
     item.confidence_reasoning = workbench.confidence_reasoning
     item.missing_classification_attributes = list(workbench.missing_classification_attributes)
+    item.classification_failure_code = workbench.classification_failure_code
     item.classification_confidence = workbench.confidence
     item.legal_notes = list(workbench.legal_notes)
     item.alternatives = [

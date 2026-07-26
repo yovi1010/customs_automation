@@ -178,6 +178,7 @@ def _merge_domain_failure_history(
             str(getattr(item, "source_snapshot_id", "") or ""),
             str(getattr(getattr(item, "domain", ""), "value", getattr(item, "domain", ""))),
             str(getattr(item, "code", "")),
+            str(getattr(item, "group_id", "") or ""),
             tuple(getattr(item, "affected_line_ids", ()) or ()),
         ),
     )
@@ -191,6 +192,7 @@ def _domain_failure_identity(failure: DomainFailureOutcome) -> tuple[object, ...
         failure.source_snapshot_sha256,
         failure.domain.value,
         failure.code,
+        failure.group_id,
         tuple(failure.affected_line_ids),
     )
 
