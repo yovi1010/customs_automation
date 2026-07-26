@@ -38,13 +38,14 @@ from customs_assistant.batch.document_intelligence.validation import (  # noqa: 
     DocumentValidationIssue,
     DocumentValidationReport,
 )
+from customs_assistant.batch.domain_failures import DomainFailureOutcome  # noqa: TC001
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment  # noqa: TC001
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.valuation.declaration_worksheet import (  # noqa: TC001
     DeclarationValuationWorksheet,
 )
 
-PacketDecisionTraceOutcome = Literal["complete", "blocked", "error", "processing"]
+PacketDecisionTraceOutcome = Literal["complete", "partial", "blocked", "error", "processing"]
 _TRACE_VERSION = "packet_decision_trace.v2"
 _NOT_CHECKED = "not_checked"
 
@@ -192,6 +193,7 @@ class PacketDecisionTrace(BaseModel):
     language: str = "en"
     created_at: datetime = Field(default_factory=datetime.now)
     blocker_reason: str | None = None
+    domain_failures: list[DomainFailureOutcome] = Field(default_factory=list)
     document_bundle_id: str = ""
     primary_goods_document: str | None = None
     ocr_sources: list[PacketTraceOcrSource] = Field(default_factory=list)
@@ -235,6 +237,7 @@ def build_packet_decision_trace(
     validation_report: DocumentValidationReport | None,
     outcome: PacketDecisionTraceOutcome,
     blocker_reason: str | None = None,
+    domain_failures: Sequence[DomainFailureOutcome] | None = None,
     normalized_lines: Sequence[NormalizedDeclarationLine] | None = None,
     classification_dossiers: Sequence[DeclarationClassificationWorkbench] | None = None,
     taric_enrichments: Sequence[DeclarationTaricEnrichment] | None = None,
@@ -253,6 +256,7 @@ def build_packet_decision_trace(
         validation_report: Packet validation report, if one ran.
         outcome: Run outcome represented by this trace.
         blocker_reason: Reviewer-facing blocked/error reason, when applicable.
+        domain_failures: Safe per-domain outcomes from a partial decision run.
         normalized_lines: Normalized declaration lines produced by the run.
         classification_dossiers: Classification workbenches and evidence dossiers.
         taric_enrichments: TARIC enrichment outputs.
@@ -286,6 +290,9 @@ def build_packet_decision_trace(
     origin_copies = [
         origin.model_copy(deep=True) for origin in origin_workbench or []
     ]
+    failure_copies = [
+        failure.model_copy(deep=True) for failure in domain_failures or []
+    ]
 
     return PacketDecisionTrace(
         trace_id=f"{job_id}:{_TRACE_VERSION}",
@@ -294,6 +301,7 @@ def build_packet_decision_trace(
         outcome=outcome,
         language=language,
         blocker_reason=blocker_reason,
+        domain_failures=failure_copies,
         document_bundle_id=document_bundle.bundle_id,
         primary_goods_document=document_bundle.primary_goods_document,
         ocr_sources=_ocr_sources(document_bundle.documents),

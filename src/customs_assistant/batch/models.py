@@ -40,6 +40,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedOcrDraftProjection,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
+from customs_assistant.batch.domain_failures import DomainFailureOutcome
 from customs_assistant.batch.domain_readiness import BatchReadinessAggregate
 from customs_assistant.batch.line_set_integrity import (
     LineSetChangeEvent,
@@ -1117,6 +1118,8 @@ class BatchJob(BaseModel):
     declaration_valuation_worksheet: DeclarationValuationWorksheet | None = None
     declaration_completeness_resolution: DeclarationCompletenessResolution | None = None
     decision_synthesis: BatchDecisionSynthesis | None = None
+    domain_failures: list[DomainFailureOutcome] = Field(default_factory=list)
+    domain_failure_history: list[DomainFailureOutcome] = Field(default_factory=list)
     packet_decision_trace: PacketDecisionTrace | None = None
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
