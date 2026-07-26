@@ -186,7 +186,7 @@ async def test_segment_builder_preserves_page_ranges_and_parent_provenance() -> 
 
 
 def test_ca03_file_primary_is_tentative_for_segment_inputs() -> None:
-    """Upload-order primary should not become a confirmed segment primary."""
+    """Upload selection remains an intent until packet reconciliation."""
 
     page = (
         "COMMERCIAL INVOICE\nInvoice No INV-100\nSeller: Exporter\nBuyer: Importer\n"
@@ -219,12 +219,14 @@ def test_ca03_file_primary_is_tentative_for_segment_inputs() -> None:
 
     assert segments[0].is_primary is False
     assert segments[0].tentative_primary is True
+    assert segments[0].primary_selection_intent is True
     assert inputs[0].is_primary is False
     assert inputs[0].tentative_primary is True
+    assert inputs[0].primary_selection_intent is True
 
 
-def test_bundled_file_primary_hint_waits_for_packet_level_primary_selection() -> None:
-    """File-level primary hints must not bypass packet-level invoice checks."""
+def test_bundled_selected_file_resolves_invoice_segment_after_reconciliation() -> None:
+    """A selected bundle remains tentative until its invoice segment is resolved."""
 
     pages = [
         (
@@ -330,7 +332,7 @@ def test_bundled_file_primary_hint_waits_for_packet_level_primary_selection() ->
         ]
     )
 
-    assert competing_bundle.primary_goods_document is None
+    assert competing_bundle.primary_goods_document == "set6_bundle.pdf#pages=1"
 
 
 @pytest.mark.asyncio

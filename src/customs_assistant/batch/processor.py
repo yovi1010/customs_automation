@@ -1044,8 +1044,19 @@ class BatchProcessor:
         stage: PacketFinalizationStage,
         status: PacketFinalizationStatus,
         safe_message: str,
+        document_bundle: DocumentBundle | None = None,
+        validation_report: DocumentValidationReport | None = None,
     ) -> None:
-        """Convert a failed/timed-out finalization stage into a reviewable blocker."""
+        """Convert a finalization blocker into preserved packet review state.
+
+        Args:
+            job_id: Durable batch job identifier.
+            stage: Finalization stage that stopped processing.
+            status: Failed or timed-out finalization status.
+            safe_message: PII-safe reviewer-facing status message.
+            document_bundle: Reconciled packet bundle when validation completed.
+            validation_report: Exact validation report to preserve for review.
+        """
 
         if status not in {
             PacketFinalizationStatus.TIMED_OUT,
@@ -1056,24 +1067,29 @@ class BatchProcessor:
             job = self.jobs.get(job_id)
             if job is None:
                 raise KeyError(job_id)
-            issue_kind = "timeout" if status == PacketFinalizationStatus.TIMED_OUT else "failure"
-            report = DocumentValidationReport(
-                status=DocumentValidationStatus.BLOCKED,
-                issues=[
-                    DocumentValidationIssue(
-                        issue_id=f"packet-finalization-{issue_kind}-{stage.value}",
-                        severity=DocumentValidationSeverity.BLOCKING,
-                        field_key=f"packet.finalization.{stage.value}",
-                        message=safe_message,
-                        suggested_action=(
-                            "Review the uploaded packet and retry packet finalization."
-                        ),
-                    )
-                ],
-                blocking_issue_count=1,
-                can_process=False,
-            )
+            if validation_report is None:
+                issue_kind = "timeout" if status == PacketFinalizationStatus.TIMED_OUT else "failure"
+                report = DocumentValidationReport(
+                    status=DocumentValidationStatus.BLOCKED,
+                    issues=[
+                        DocumentValidationIssue(
+                            issue_id=f"packet-finalization-{issue_kind}-{stage.value}",
+                            severity=DocumentValidationSeverity.BLOCKING,
+                            field_key=f"packet.finalization.{stage.value}",
+                            message=safe_message,
+                            suggested_action=(
+                                "Review the uploaded packet and retry packet finalization."
+                            ),
+                        )
+                    ],
+                    blocking_issue_count=1,
+                    can_process=False,
+                )
+            else:
+                report = validation_report
             now = datetime.now()
+            if document_bundle is not None:
+                job.document_bundle = document_bundle
             job.document_validation_report = report
             job.packet_review_summary = build_packet_review_summary(report)
             job.packet_review_queue = _build_observed_packet_review_queue(

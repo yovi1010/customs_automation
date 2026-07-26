@@ -1216,8 +1216,8 @@ def test_payment_and_service_documents_do_not_emit_goods_candidates() -> None:
         assert bundle.declaration_facts.goods.lines == []
 
 
-def test_set5_file_primary_segment_hint_does_not_override_competing_invoice() -> None:
-    """A file-level primary hint should not become an explicit segment choice."""
+def test_set5_selected_file_resolves_after_triage_against_competing_invoice() -> None:
+    """A valid selected upload is preserved after post-triage eligibility checks."""
 
     triage = DocumentTriageResult(
         filename="commercial_invoice.pdf",
@@ -1258,8 +1258,8 @@ def test_set5_file_primary_segment_hint_does_not_override_competing_invoice() ->
         ]
     )
 
-    assert bundle.primary_goods_document is None
-    assert "commercial_invoice_value" in bundle.missing_information
+    assert bundle.primary_goods_document == "commercial_invoice.pdf#pages=1"
+    assert "commercial_invoice_value" not in bundle.missing_information
 
 
 def test_set5_competing_commercial_invoices_without_explicit_primary_need_review() -> None:

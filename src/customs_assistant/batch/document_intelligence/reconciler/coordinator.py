@@ -3003,6 +3003,11 @@ class DocumentReconciler(
         record.reviewer_confirmed = document.reviewer_confirmed
         record.triage_disagreement_scope = list(document.triage_disagreement_scope)
         record.triage_audits = list(document.triage_audits)
+        record.source_content_sha256 = document.source_content_sha256
+        record.source_revision = document.source_revision
+        record.triage_confidence = document.triage_confidence
+        record.triage_candidate_margin = document.triage_candidate_margin
+        record.triage_needs_human_review = document.triage_needs_human_review
         for warning in document.quality_warnings:
             if warning not in record.warnings:
                 record.warnings.append(warning)
