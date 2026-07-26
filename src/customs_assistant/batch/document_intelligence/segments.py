@@ -172,18 +172,6 @@ def build_document_page_segments(
         selected_primary = _review_flag(fields, index, "primary")
         if ignored:
             role = DocumentRole.IGNORE
-        is_primary = (
-            selected_primary
-            and not ignored
-            and document_type == DocumentType.COMMERCIAL_INVOICE
-            and role == DocumentRole.PRIMARY_GOODS_INVOICE
-        )
-        tentative_primary = (
-            file_is_primary
-            and not is_primary
-            and not selected_primary
-            and not ignored
-        )
         reviewer_confirmed = _segment_reviewer_confirmed(
             fields,
             index,
@@ -193,6 +181,23 @@ def build_document_page_segments(
             page_range=page_range,
             selected_primary=selected_primary,
             ignored=ignored,
+        )
+        material_triage_disagreement = (
+            not reviewer_confirmed
+            and bool({"family", "role", "legal_use"} & set(group.triage_disagreement_scope))
+        )
+        is_primary = (
+            selected_primary
+            and not ignored
+            and not material_triage_disagreement
+            and document_type == DocumentType.COMMERCIAL_INVOICE
+            and role == DocumentRole.PRIMARY_GOODS_INVOICE
+        )
+        tentative_primary = (
+            file_is_primary
+            and not is_primary
+            and not selected_primary
+            and not ignored
         )
         if (
             reviewer_confirmed
@@ -257,6 +262,7 @@ def build_document_page_segments(
                 needs_human_review=needs_review,
                 is_primary=is_primary,
                 tentative_primary=tentative_primary,
+                primary_selection_intent=file_is_primary,
                 reviewer_confirmed=reviewer_confirmed,
                 ignored=ignored,
                 page_source_summary=source_summary,
@@ -304,6 +310,7 @@ def document_inputs_from_page_segments(
                 file_id=segment.source_file_id,
                 is_primary=segment.is_primary,
                 tentative_primary=segment.tentative_primary,
+                primary_selection_intent=segment.primary_selection_intent,
                 source_type="ocr_segment",
                 source_file_id=segment.source_file_id,
                 parent_filename=segment.parent_filename,
@@ -322,6 +329,9 @@ def document_inputs_from_page_segments(
                 layout_artifacts=list(segment.layout_artifacts),
                 segment_authority=segment.evidence_authority,
                 segment_hard_negative_reason=segment.hard_negative_reason,
+                triage_confidence=segment.confidence,
+                triage_candidate_margin=segment.candidate_margin,
+                triage_needs_human_review=segment.needs_human_review,
             )
         )
     return inputs

@@ -687,6 +687,28 @@ class DocumentValidationEngine:
                         suggested_action="Change the segment role or document type before processing.",
                     )
                 )
+        for record in bundle.documents:
+            if record.primary_invoice_selection_decision != "rejected_explicit_primary_ineligible":
+                continue
+            stable_id = record.document_id or record.segment_id or record.filename
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id=f"invalid_primary_selection:{stable_id}",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="document.primary_goods_document",
+                    document=record.filename,
+                    page_range=list(record.page_range),
+                    message=(
+                        "The selected upload is not an eligible seller-to-buyer "
+                        "goods commercial invoice."
+                    ),
+                    evidence_snippets=list(record.primary_invoice_selection_reasons),
+                    suggested_action=(
+                        "Select exactly one eligible commercial invoice segment "
+                        "or clear the upload-level primary selection."
+                    ),
+                )
+            )
         return issues
 
     @staticmethod
@@ -1969,6 +1991,7 @@ class DocumentValidationEngine:
             requires_primary_invoice_confirmation=any(
                 issue.issue_id in {"missing_primary_goods_invoice", "multiple_primary_goods_invoices"}
                 or issue.issue_id.startswith("invalid_primary_type:")
+                or issue.issue_id.startswith("invalid_primary_selection:")
                 for issue in issues
             ),
             document_checklist=document_checklist or PacketDocumentChecklist(),

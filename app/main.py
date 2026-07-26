@@ -3420,6 +3420,14 @@ def _segment_inputs_from_verified_context(
             for segment in segments:
                 segment_text_by_filename[segment.filename] = segment.text
             segment_inputs = document_inputs_from_page_segments(segments)
+            source_content_sha256 = (
+                str(file_record.get("checksum_sha256") or "")
+                or _content_checksum(_batch_file_content(file_record))
+            )
+            source_revision = _bound_review_draft_revision_from_row(file_record)
+            for segment_input in segment_inputs:
+                segment_input.source_content_sha256 = source_content_sha256
+                segment_input.source_revision = source_revision
             inputs.extend(
                 _inputs_with_reviewed_goods(segment_inputs, file_review_fields)
             )
@@ -3430,7 +3438,13 @@ def _segment_inputs_from_verified_context(
             file_id=file_id,
             is_primary=False,
             tentative_primary=bool(file_record.get("is_primary")),
+            primary_selection_intent=bool(file_record.get("is_primary")),
             source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+            source_content_sha256=(
+                str(file_record.get("checksum_sha256") or "")
+                or _content_checksum(_batch_file_content(file_record))
+            ),
+            source_revision=_bound_review_draft_revision_from_row(file_record),
         )
         inputs.extend(
             _inputs_with_reviewed_goods([document_input], file_review_fields)
@@ -3618,12 +3632,21 @@ def _document_inputs_from_verified_context(
             filename=str(file_record["filename"]),
             text=normalized_text,
             file_id=file_id,
-            is_primary=confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE,
+            is_primary=(
+                confirmed_document_type == DocumentType.COMMERCIAL_INVOICE
+                and confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ),
             tentative_primary=bool(file_record.get("is_primary")),
+            primary_selection_intent=bool(file_record.get("is_primary")),
             source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
             confirmed_document_type=confirmed_document_type,
             confirmed_role=confirmed_role,
             reviewer_confirmed=bool(confirmed_document_type or confirmed_role),
+            source_content_sha256=(
+                str(file_record.get("checksum_sha256") or "")
+                or _content_checksum(_batch_file_content(file_record))
+            ),
+            source_revision=_bound_review_draft_revision_from_row(file_record),
         )
         inputs.extend(
             _inputs_with_reviewed_goods([document_input], fields)
@@ -3787,7 +3810,10 @@ def _build_verified_documents_context(
     _validate_review_role_state(
         files,
         review_state,
-        require_exactly_one_primary=True,
+        # The reconciler resolves an eligible primary only after all packet
+        # OCR/triage evidence is available. Review-state conflicts still fail
+        # here, but an absent upload-level selection must not block triage.
+        require_exactly_one_primary=False,
     )
     if ocr_page_text_cache is not None and triage_cache is not None:
         document_inputs, _segment_text_by_filename = _segment_inputs_from_verified_context(
@@ -6602,6 +6628,19 @@ async def _finalize_confirmed_batch_job(
             DocumentValidationEngine().validate, shipment_bundle
         ),
     )
+    if not validation_report.can_process:
+        batch_processor.mark_packet_finalization_blocked(
+            request.job_id,
+            stage=PacketFinalizationStage.VALIDATION,
+            status=PacketFinalizationStatus.FAILED,
+            safe_message=(
+                "Packet validation needs reviewer confirmation before customs "
+                "decisions can start."
+            ),
+            document_bundle=shipment_bundle,
+            validation_report=validation_report,
+        )
+        raise _PacketFinalizationStopped
     invoice = await _run_packet_finalization_stage(
         request,
         stage=PacketFinalizationStage.INVOICE_BUILD,
@@ -7293,6 +7332,16 @@ async def post(request, session):
         if not files:
             return t("batch.empty_queue")
 
+        origin_config = _batch_origin_config_from_form(form)
+        regulatory_context = _batch_regulatory_context_from_form(form)
+        session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
+        session[_BATCH_REGULATORY_CONTEXT_SESSION_KEY] = regulatory_context.model_dump(
+            mode="json"
+        )
+        if _ordered_ocr_batch_files(files):
+            _start_ocr_batch_tasks(files, session_id)
+            return _ocr_loading_container_for_files(files)
+
         primary_file = _explicit_primary_batch_file(files)
         if primary_file is None:
             return ErrorState(
@@ -7301,16 +7350,6 @@ async def post(request, session):
             )
 
         ext = primary_file["filename"].split(".")[-1].lower()
-        needs_ocr = _batch_file_is_ocr_supported(primary_file)
-        origin_config = _batch_origin_config_from_form(form)
-        regulatory_context = _batch_regulatory_context_from_form(form)
-        session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
-        session[_BATCH_REGULATORY_CONTEXT_SESSION_KEY] = regulatory_context.model_dump(
-            mode="json"
-        )
-        if needs_ocr:
-            _start_ocr_batch_tasks(files, session_id)
-            return _ocr_loading_container_for_files(files)
 
         invoice = UploadedInvoice(
             filename=primary_file["filename"],
@@ -7384,11 +7423,6 @@ async def get(session):
     if not files:
         return t("batch.empty_queue")
     primary_file = _explicit_primary_batch_file(files)
-    if primary_file is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     ordered_ocr_files = _ordered_ocr_batch_files(files)
     if not ordered_ocr_files:
         return t("batch.empty_queue")
@@ -7397,10 +7431,13 @@ async def get(session):
     if not _ocr_packet_is_terminal(files):
         return _ocr_loading_container_for_files(files)
 
-    primary_id = _batch_row_id(primary_file)
-    if primary_id is None:
+    # This is a review-panel starting point only; it does not confer primary
+    # invoice authority. The reconciler resolves that after packet triage.
+    review_file = primary_file or ordered_ocr_files[0]
+    review_file_id = _batch_row_id(review_file)
+    if review_file_id is None:
         return PlainTextResponse("File not found", status_code=404)
-    return _ocr_verification_panel_for_file(primary_id, files, session_id)
+    return _ocr_verification_panel_for_file(review_file_id, files, session_id)
 
 
 @rt("/batch/ocr/review/{file_id}")
@@ -7456,11 +7493,6 @@ async def post(session):
 
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     _start_ocr_batch_tasks(files, session_id, retry_failed=True)
     return _ocr_loading_container_for_files(files)
 
@@ -7472,11 +7504,6 @@ async def post(request, session):
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
     primary_file = _explicit_primary_batch_file(files)
-    if primary_file is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     form = await request.form()
     review_state = _review_state_from_form(form, files)
     eligible_ids = _batch_confirmable_supporting_file_ids(files, review_state)
@@ -7502,7 +7529,7 @@ async def post(request, session):
     active_file_id = _active_document_id_from_form(form)
     active_file = next(
         (row for row in files if _batch_row_id(row) == active_file_id),
-        primary_file,
+        primary_file or (files[0] if files else None),
     )
     resolved_active_id = _batch_row_id(active_file)
     if resolved_active_id is None:
@@ -7575,11 +7602,6 @@ async def get(request, session):
 
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
 
     async def event_stream():
         last_sequence = -1
@@ -7615,12 +7637,6 @@ async def post(request, session):
     files = list(get_session_batch_files(session_id))
     if not files:
         return PlainTextResponse(t("batch.empty_queue"), status_code=400)
-    primary_file = _explicit_primary_batch_file(files)
-    if primary_file is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     ocr_text = normalize_ocr_review_text(str(form.get("ocr_text", "")))
     stored_origin_config = session.get(_BATCH_ORIGIN_CONFIG_SESSION_KEY)
     stored_regulatory_context = session.get(_BATCH_REGULATORY_CONTEXT_SESSION_KEY)
@@ -7645,7 +7661,7 @@ async def post(request, session):
         reviewed_primary_file_id = _validate_review_role_state(
             files,
             review_state,
-            require_exactly_one_primary=not pending_review_ids,
+            require_exactly_one_primary=False,
         )
     except _ReviewRoleStateConflict as exc:
         return JSONResponse(
@@ -7825,11 +7841,6 @@ async def post(request, session):
 
     session_id = session.get("session_id") or ""
     session_files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(session_files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     form = await request.form()
     ocr_text = normalize_ocr_review_text(
         _form_text(form, "ocr_text")
@@ -7904,11 +7915,6 @@ async def post(request, session):
 
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     form = await request.form()
     file_id = _active_document_id_from_form(form)
     if file_id is None:
@@ -8005,11 +8011,6 @@ async def get(file_id: int, session):
     """Tab-switch: return only the OCR text panel for the requested file."""
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     active_file = next((f for f in files if f["id"] == file_id), None)
     if not active_file:
         return PlainTextResponse("File not found", status_code=404)

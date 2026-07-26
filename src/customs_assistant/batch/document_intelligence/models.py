@@ -1325,6 +1325,10 @@ class DocumentInput(BaseModel):
             primary goods invoice.
         tentative_primary: Upload-order or file-level primary hint. This is
             not authoritative without corroborating invoice evidence.
+        primary_selection_intent: Whether the reviewer explicitly selected the
+            parent upload before post-triage eligibility was known. Unlike a
+            tentative hint, an ineligible explicit selection must be surfaced
+            for review rather than silently replaced.
         source_type: Source label such as ocr_verified or ocr_cache.
         source_file_id: Parent uploaded file id when this input is a page
             segment from a bundled PDF.
@@ -1349,6 +1353,16 @@ class DocumentInput(BaseModel):
             page segment.
         segment_hard_negative_reason: Deterministic reason the segment is
             barred from declaration-domain fact routing.
+        source_content_sha256: Immutable source-upload content hash retained
+            with primary-invoice resolution audit metadata.
+        source_revision: Immutable OCR review-draft revision retained with
+            primary-invoice resolution audit metadata.
+        triage_confidence: Confidence of the page-triage classification that
+            supplied this input, when page triage was available.
+        triage_candidate_margin: Score difference between the leading and
+            runner-up document-family candidates, when available.
+        triage_needs_human_review: Whether page triage or OCR-quality routing
+            requires a reviewer before the input can be selected automatically.
     """
 
     filename: str
@@ -1356,6 +1370,7 @@ class DocumentInput(BaseModel):
     file_id: int | None = None
     is_primary: bool = False
     tentative_primary: bool = False
+    primary_selection_intent: bool = False
     source_type: str = "ocr"
     source_file_id: int | None = None
     parent_filename: str = ""
@@ -1374,6 +1389,11 @@ class DocumentInput(BaseModel):
     layout_artifacts: list[OcrLayoutArtifact] = Field(default_factory=list)
     segment_authority: SegmentEvidenceAuthority = SegmentEvidenceAuthority.NOT_SEGMENTED
     segment_hard_negative_reason: str = ""
+    source_content_sha256: str = ""
+    source_revision: int | None = Field(default=None, ge=0)
+    triage_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    triage_candidate_margin: float | None = Field(default=None, ge=0.0)
+    triage_needs_human_review: bool = False
 
 
 class DocumentTriageDecision(BaseModel):
@@ -1630,6 +1650,20 @@ class DocumentRecord(BaseModel):
             primary invoice score.
         primary_invoice_selection_decision: Stable audit label explaining why
             this record was selected, rejected, or excluded from candidacy.
+        primary_invoice_selection_source: Source of the selection decision,
+            such as explicit reviewer choice or deterministic evidence.
+        primary_invoice_rejected_candidate_ids: Stable document or segment
+            identifiers that did not win this selection decision.
+        source_content_sha256: Immutable source-upload content hash associated
+            with this selection record.
+        source_revision: Immutable OCR review-draft revision associated with
+            this selection record.
+        triage_confidence: Page-triage confidence used by the automatic
+            primary-invoice eligibility gate.
+        triage_candidate_margin: Triage family-candidate margin used by the
+            automatic primary-invoice eligibility gate.
+        triage_needs_human_review: Whether triage required reviewer
+            confirmation before automatic primary-invoice selection.
     """
 
     document_id: str = ""
@@ -1661,6 +1695,13 @@ class DocumentRecord(BaseModel):
     primary_invoice_selection_score: float | None = Field(default=None, ge=0.0)
     primary_invoice_selection_reasons: list[str] = Field(default_factory=list)
     primary_invoice_selection_decision: str = ""
+    primary_invoice_selection_source: str = ""
+    primary_invoice_rejected_candidate_ids: list[str] = Field(default_factory=list)
+    source_content_sha256: str = ""
+    source_revision: int | None = Field(default=None, ge=0)
+    triage_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    triage_candidate_margin: float | None = Field(default=None, ge=0.0)
+    triage_needs_human_review: bool = False
     source_artifact_ids: list[str] = Field(default_factory=list)
     source_page_ids: list[str] = Field(default_factory=list)
     source_table_ids: list[str] = Field(default_factory=list)
@@ -1687,6 +1728,8 @@ class DocumentPageSegment(BaseModel):
             invoice.
         tentative_primary: Whether the parent upload was marked primary before
             page evidence selection.
+        primary_selection_intent: Whether the reviewer explicitly selected the
+            parent upload before post-triage eligibility was known.
         reviewer_confirmed: Whether reviewer controls explicitly changed this
             segment's type, role, page range, primary status, or inclusion.
         ignored: Whether reviewer excluded the segment from downstream use.
@@ -1722,6 +1765,7 @@ class DocumentPageSegment(BaseModel):
     needs_human_review: bool = True
     is_primary: bool = False
     tentative_primary: bool = False
+    primary_selection_intent: bool = False
     reviewer_confirmed: bool = False
     ignored: bool = False
     page_source_summary: str = ""

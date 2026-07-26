@@ -167,6 +167,7 @@ class ReconcilerMergingMixin:
             for record in records
             if (source_document := source_input(record)) is not None
             and source_document.is_primary
+            and not self._document_input_has_material_triage_disagreement(source_document)
             and record.document_type == DocumentType.COMMERCIAL_INVOICE
             and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
         ]
@@ -181,6 +182,12 @@ class ReconcilerMergingMixin:
                 score,
                 reasons,
                 "selected_explicit_user_choice",
+            )
+            explicit_primary_records[0].primary_invoice_rejected_candidate_ids = (
+                self._primary_invoice_rejected_candidate_ids(
+                    records,
+                    selected=explicit_primary_records[0],
+                )
             )
             self._emit_primary_selection_event(
                 "primary_selected_explicit_user_choice",
@@ -223,6 +230,111 @@ class ReconcilerMergingMixin:
                 commercial_invoice_count=0,
                 selected_role=explicit_record.role.value if explicit_record else "",
                 selected_document_type=explicit_record.document_type.value if explicit_record else "",
+            )
+            return None
+
+        explicit_intent_records = [
+            record
+            for record in records
+            if (source_document := source_input(record)) is not None
+            and source_document.primary_selection_intent
+        ]
+        if explicit_intent_records:
+            eligible_intent_records = [
+                record
+                for record in explicit_intent_records
+                if record.document_type == DocumentType.COMMERCIAL_INVOICE
+                and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+                and not self._primary_invoice_candidate_exclusion_reason(
+                    record,
+                    source_input(record),
+                )
+            ]
+            if len(eligible_intent_records) == 1:
+                selected_record = eligible_intent_records[0]
+                for record in explicit_intent_records:
+                    if record is selected_record:
+                        continue
+                    exclusion_reason = self._primary_invoice_candidate_exclusion_reason(
+                        record,
+                        source_input(record),
+                    )
+                    if exclusion_reason:
+                        self._set_primary_invoice_selection_trace(
+                            record,
+                            None,
+                            ["explicit_primary_selection", exclusion_reason],
+                            f"not_candidate_{exclusion_reason}",
+                        )
+                score, reasons = self._primary_invoice_evidence_score(
+                    selected_record,
+                    source_input(selected_record),
+                    source_bundle(selected_record),
+                )
+                self._set_primary_invoice_selection_trace(
+                    selected_record,
+                    score,
+                    ["explicit_primary_selection", *reasons],
+                    "selected_explicit_user_choice",
+                )
+                selected_record.primary_invoice_rejected_candidate_ids = (
+                    self._primary_invoice_rejected_candidate_ids(
+                        records,
+                        selected=selected_record,
+                    )
+                )
+                self._emit_primary_selection_event(
+                    "primary_selected_explicit_user_choice",
+                    commercial_invoice_count=sum(
+                        1 for record in records if record.document_type == DocumentType.COMMERCIAL_INVOICE
+                    ),
+                    selected_document_type=selected_record.document_type.value,
+                    selected_role=selected_record.role.value,
+                )
+                return selected_record
+            if len(eligible_intent_records) > 1:
+                for record in eligible_intent_records:
+                    score, reasons = self._primary_invoice_evidence_score(
+                        record,
+                        source_input(record),
+                        source_bundle(record),
+                    )
+                    self._set_primary_invoice_selection_trace(
+                        record,
+                        score,
+                        ["explicit_primary_selection", *reasons],
+                        "rejected_multiple_explicit_primary_candidates",
+                    )
+                self._emit_primary_selection_event(
+                    "primary_not_found_multiple_explicit_ci_requires_review",
+                    commercial_invoice_count=len(eligible_intent_records),
+                )
+                return None
+            for record in explicit_intent_records:
+                document_input = source_input(record)
+                exclusion_reason = self._primary_invoice_candidate_exclusion_reason(
+                    record,
+                    document_input,
+                )
+                score, reasons = self._primary_invoice_evidence_score(
+                    record,
+                    document_input,
+                    source_bundle(record),
+                )
+                self._set_primary_invoice_selection_trace(
+                    record,
+                    score,
+                    ["explicit_primary_selection", exclusion_reason or "not_eligible_primary_goods_invoice", *reasons],
+                    "rejected_explicit_primary_ineligible",
+                )
+                record.primary_invoice_rejected_candidate_ids = (
+                    self._primary_invoice_rejected_candidate_ids(records, selected=record)
+                )
+            self._emit_primary_selection_event(
+                "primary_not_found_invalid_explicit_selection_requires_review",
+                commercial_invoice_count=sum(
+                    1 for record in records if record.document_type == DocumentType.COMMERCIAL_INVOICE
+                ),
             )
             return None
 
@@ -319,6 +431,12 @@ class ReconcilerMergingMixin:
                 reasons,
                 "selected_strongest_evidence" if record is top_record else "rejected_weak_evidence",
             )
+        top_record.primary_invoice_rejected_candidate_ids = (
+            self._primary_invoice_rejected_candidate_ids(
+                [record for _score, record, _reasons in scored_candidates],
+                selected=top_record,
+            )
+        )
         self._emit_primary_selection_event(
             "primary_selected_evidence_score",
             commercial_invoice_count=len(scored_candidates),
@@ -443,6 +561,11 @@ class ReconcilerMergingMixin:
             return "ignored"
         if self._document_input_is_image_only(document_input):
             return "image_only"
+        triage_gate_reason = self._primary_invoice_triage_gate_reason(document_input)
+        if triage_gate_reason:
+            return triage_gate_reason
+        if self._document_input_has_material_triage_disagreement(document_input):
+            return "material_triage_disagreement"
         if (
             document_input is not None
             and document_input.reviewer_confirmed
@@ -450,6 +573,45 @@ class ReconcilerMergingMixin:
         ):
             return "reviewer_selected_support_role"
         return ""
+
+    @staticmethod
+    def _primary_invoice_triage_gate_reason(
+        document_input: DocumentInput | None,
+    ) -> str:
+        """Return the unresolved page-triage gate that bars auto-selection."""
+
+        if document_input is None or document_input.reviewer_confirmed:
+            return ""
+        if document_input.triage_needs_human_review:
+            return "triage_requires_human_review"
+        config = get_config()
+        if (
+            document_input.triage_confidence is not None
+            and document_input.triage_confidence < config.triage_confidence_threshold
+        ):
+            return "triage_confidence_below_threshold"
+        if (
+            document_input.triage_candidate_margin is not None
+            and document_input.triage_candidate_margin <= config.triage_ambiguity_margin
+        ):
+            return "triage_candidate_margin_too_small"
+        return ""
+
+    @staticmethod
+    def _document_input_has_material_triage_disagreement(
+        document_input: DocumentInput | None,
+    ) -> bool:
+        """Return whether unresolved triage disagreement bars auto-selection."""
+
+        if document_input is None or document_input.reviewer_confirmed:
+            return False
+        material_scopes = {"family", "role", "legal_use"}
+        if any(scope in material_scopes for scope in document_input.triage_disagreement_scope):
+            return True
+        return any(
+            any(scope in material_scopes for scope in audit.disagreement_scope)
+            for audit in document_input.triage_audits
+        )
 
     def _document_input_is_image_only(self, document_input: DocumentInput | None) -> bool:
         """Return whether OCR text is only an image/empty-page placeholder."""
@@ -476,6 +638,29 @@ class ReconcilerMergingMixin:
         record.primary_invoice_selection_score = round(score, 2) if score is not None else None
         record.primary_invoice_selection_reasons = [str(reason) for reason in reasons if str(reason).strip()]
         record.primary_invoice_selection_decision = decision
+        if "explicit" in decision:
+            record.primary_invoice_selection_source = "explicit_reviewer_selection"
+        elif decision:
+            record.primary_invoice_selection_source = "deterministic_evidence"
+        else:
+            record.primary_invoice_selection_source = ""
+        record.primary_invoice_rejected_candidate_ids = []
+
+    @staticmethod
+    def _primary_invoice_rejected_candidate_ids(
+        records: Sequence[DocumentRecord],
+        *,
+        selected: DocumentRecord,
+    ) -> list[str]:
+        """Return stable non-selected document identities for selection audit."""
+
+        return sorted(
+            {
+                record.document_id or record.segment_id or record.filename
+                for record in records
+                if record is not selected and (record.document_id or record.segment_id or record.filename)
+            }
+        )
 
     def _primary_invoice_evidence_score(
         self,
@@ -610,6 +795,8 @@ class ReconcilerMergingMixin:
         included: list[PrimaryInvoiceScopeSegment] = []
         for record in records:
             if record.role == DocumentRole.IGNORE:
+                continue
+            if record.primary_invoice_selection_decision == "not_candidate_image_only":
                 continue
             if record.document_type not in {
                 DocumentType.COMMERCIAL_INVOICE,
