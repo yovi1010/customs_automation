@@ -96,6 +96,11 @@ from customs_assistant.batch.models import (
     RegulatoryReviewField,
     determine_regulatory_review_fields,
 )
+from customs_assistant.batch.workflow_navigation import (
+    BatchWorkflowNavigation,
+    BatchWorkflowStage,
+    build_batch_workflow_navigation,
+)
 from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.batch.review_queue import (
     BatchReviewQueueRow,
@@ -1610,15 +1615,34 @@ def get_session_batch_files(session_id: str) -> list[dict[str, object]]:
     return batch_files.list_for_owner(session_id)
 
 
-def WorkflowHeader(active_step="upload"):
+def WorkflowHeader(active_step: str = "documents", job_id: str | None = None):
+    """Render the stable four-stage business workflow navigation."""
+
     steps = [
-        ("upload", t("batch.upload_docs")),
-        ("verify", t("batch.ocr_verify")),
-        ("review", t("batch.result_review")),
+        ("documents", "Documents"),
+        ("goods", "Goods"),
+        ("customs_decisions", "Customs decisions"),
+        ("declaration", "Declaration"),
     ]
-    active_idx = next(i for i, (k, _) in enumerate(steps) if k == active_step)
+    aliases = {
+        "upload": "documents",
+        "verify": "goods",
+        "review": "customs_decisions",
+        "export": "declaration",
+    }
+    active_key = aliases.get(active_step, active_step)
+    active_idx = next(
+        (index for index, (key, _label) in enumerate(steps) if key == active_key),
+        0,
+    )
+    destinations = {
+        "documents": "/batch",
+        "goods": f"/batch/packet-review/{job_id}/surface" if job_id else None,
+        "customs_decisions": f"/batch/review/{job_id}" if job_id else None,
+        "declaration": f"/batch/workflow/{job_id}/declaration" if job_id else None,
+    }
     step_elements = []
-    for i, (_key, label) in enumerate(steps):
+    for i, (key, label) in enumerate(steps):
         if i == active_idx:
             dot_cls = "vibe-step-dot-active"
             text_cls = "vibe-step-text-active"
@@ -1632,8 +1656,22 @@ def WorkflowHeader(active_step="upload"):
         step_elements.append(
             Div(
                 Span(str(i + 1), cls=f"vibe-step-num {dot_cls}"),
-                Span(label, cls=f"vibe-step-label {text_cls}"),
+                (
+                    A(
+                        label,
+                        href=destinations[key],
+                        cls=f"vibe-step-label {text_cls}",
+                        aria_current="step" if i == active_idx else None,
+                    )
+                    if destinations.get(key) and i != active_idx
+                    else Span(
+                        label,
+                        cls=f"vibe-step-label {text_cls}",
+                        aria_current="step" if i == active_idx else None,
+                    )
+                ),
                 cls="d-flex align-items-center gap-2",
+                data_workflow_stage=key,
             )
         )
         if i < len(steps) - 1:
@@ -1649,10 +1687,126 @@ def WorkflowHeader(active_step="upload"):
             ),
             cls="workflow-back",
         ),
-        Div(*step_elements, cls="vibe-stepper"),
+        Div(*step_elements, cls="vibe-stepper", role="navigation", aria_label="Batch workflow"),
         id="workflow-header",
         hx_swap_oob="true",
         cls="workflow-header d-flex align-items-center mb-8",
+    )
+
+
+def WorkflowIssueBanner(
+    job: BatchJob,
+    *,
+    navigation: BatchWorkflowNavigation | None = None,
+) -> object | None:
+    """Render compact, source-linked action blockers without raw OCR content."""
+
+    state = navigation or build_batch_workflow_navigation(job)
+    if not state.issues:
+        return None
+    counts: dict[str, int] = {}
+    for issue in state.issues:
+        counts[issue.domain] = counts.get(issue.domain, 0) + 1
+    domain_copy = " · ".join(
+        f"{count} affect{'s' if count == 1 else ''} {domain}"
+        for domain, count in sorted(counts.items())
+    )
+    continuation_copy = " · ".join(
+        f"{domain} may continue" for domain in state.continuable_domains
+    )
+    return Div(
+        Div(
+            Strong(f"{state.issue_count} unresolved issue{'s' if state.issue_count != 1 else ''}"),
+            Span(" · ", aria_hidden="true") if domain_copy else None,
+            Span(domain_copy) if domain_copy else None,
+            Span(" · ", aria_hidden="true") if continuation_copy else None,
+            Span(continuation_copy) if continuation_copy else None,
+            cls="small fw-semibold",
+        ),
+        A(
+            "Resolve issues",
+            href=f"/batch/packet-review/{job.job_id}/surface",
+            cls="btn btn-sm btn-outline-secondary mt-2",
+        ),
+        cls="alert alert-warning d-flex justify-content-between align-items-center gap-3 mb-3",
+        role="status",
+        aria_live="polite",
+        id="workflow-issue-banner",
+    )
+
+
+def WorkflowPrimaryAction(
+    job: BatchJob,
+    navigation: BatchWorkflowNavigation,
+) -> object:
+    """Render the one visible CTA and its exact resolution guidance."""
+
+    action = navigation.primary_action
+    issue_rows = [
+        Li(
+            issue.message,
+            Small(
+                " ".join(
+                    value
+                    for value in (
+                        f"Lines: {', '.join(issue.affected_line_ids)}" if issue.affected_line_ids else "",
+                        f"Fields: {', '.join(issue.field_keys)}" if issue.field_keys else "",
+                    )
+                    if value
+                ),
+                cls="d-block text-muted",
+            )
+            if issue.affected_line_ids or issue.field_keys
+            else None,
+            cls="small",
+        )
+        for issue in action.blockers
+    ]
+    button = (
+        A(action.label, href=action.href, cls="btn btn-primary")
+        if action.allowed
+        else Button(
+            action.label,
+            type="button",
+            cls="btn btn-primary",
+            disabled="disabled",
+            aria_disabled="true",
+        )
+    )
+    return Div(
+        button,
+        Div(
+            Strong(f"{len(action.blockers)} requirements remain", cls="small d-block mt-2"),
+            Ul(*issue_rows, cls="mb-2 ps-3") if issue_rows else None,
+            A("Resolve issues", href=action.href, cls="small"),
+            cls="small",
+        )
+        if action.blockers
+        else None,
+        cls="vibe-workflow-primary-action mb-3",
+        data_workflow_primary_action=navigation.stage.value,
+    )
+
+
+def DeclarationWorkflowStage(job_id: str, job: BatchJob) -> object:
+    """Render the business-facing declaration preparation stage."""
+
+    navigation = build_batch_workflow_navigation(job, stage=BatchWorkflowStage.DECLARATION)
+    return Div(
+        WorkflowHeader(BatchWorkflowStage.DECLARATION.value, job_id=job_id),
+        WorkflowIssueBanner(job, navigation=navigation),
+        Div(
+            H2("Declaration", cls="h4 mb-2"),
+            P(
+                "Review declaration readiness and create a draft snapshot only when all required decisions are complete.",
+                cls="text-muted mb-3",
+            ),
+            WorkflowPrimaryAction(job, navigation),
+            A("View source", href=f"/batch/packet-review/{job_id}/surface", cls="small"),
+            cls="review-table-card p-4",
+            id="declaration-workflow-stage",
+        ),
+        cls="workflow-content",
     )
 
 
@@ -17941,8 +18095,11 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         else None
     )
 
+    navigation = build_batch_workflow_navigation(job)
     return Div(
-        WorkflowHeader("review"),
+        WorkflowHeader(navigation.stage.value, job_id=job_id),
+        WorkflowIssueBanner(job, navigation=navigation),
+        WorkflowPrimaryAction(job, navigation),
         progress_header,
         results_poller,
         PacketReviewSummaryPanel(job),
