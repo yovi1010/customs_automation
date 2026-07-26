@@ -40,6 +40,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedOcrDraftProjection,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
+from customs_assistant.batch.domain_confirmation_models import DomainConfirmationRecord
 from customs_assistant.batch.domain_failures import DomainFailureOutcome
 from customs_assistant.batch.domain_readiness import BatchReadinessAggregate
 from customs_assistant.batch.line_set_integrity import (
@@ -1130,6 +1131,7 @@ class BatchJob(BaseModel):
     packet_review_command_log: PacketReviewCommandLog | None = None
     derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
     approved_extraction_handoff: ApprovedExtractionSnapshotHandoff | None = None
+    domain_confirmations: list[DomainConfirmationRecord] = Field(default_factory=list)
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: TransportInvoiceExtraction | None = None

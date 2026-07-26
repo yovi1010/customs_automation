@@ -83,6 +83,10 @@ from customs_assistant.batch.customs_decision_table import (
     CustomsDecisionTableProjection,
     build_customs_decision_table,
 )
+from customs_assistant.batch.domain_confirmation_models import (
+    DomainConfirmationAction,
+    DomainConfirmationPanelState,
+)
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
     REGULATORY_REVIEW_FIELD_ORDER,
@@ -4131,16 +4135,10 @@ def _detail_approve_action(
     active_tab: str = "classification",
     origin_risk_ack_required: bool = False,
 ) -> object:
-    """Render the persistent item approval action."""
+    """Render the strict aggregate declaration approval action."""
 
-    if active_tab == "valuation":
-        visible_label = t("batch.approve_value_short")
-        full_label = t("batch.approve_value")
-    else:
-        visible_label = (
-            t("batch.approved_item_short") if is_approved else t("batch.approve_item_short")
-        )
-        full_label = t("batch.approved_item") if is_approved else t("batch.approve_item")
+    visible_label = "Approved for declaration" if is_approved else "Approve for declaration"
+    full_label = visible_label
     if origin_risk_ack_required and not is_approved and not approval_blocked:
         modal_id = f"origin-risk-modal-{job_id}-{idx}"
         return Button(
@@ -4175,6 +4173,57 @@ def _detail_approve_action(
         data_loading_label=t("batch.approving_item"),
         title=approval_title or full_label,
         aria_label=full_label,
+    )
+
+
+def _domain_confirmation_panel(
+    job_id: str,
+    idx: int,
+    action: DomainConfirmationAction | None,
+) -> object | None:
+    """Render one snapshot-bound domain confirmation control in its own tab."""
+
+    if action is None:
+        return None
+    if action.confirmed:
+        return Div(
+            Div(action.label.replace("Confirm", "Confirmed"), cls="fw-semibold text-success"),
+            Div("Recorded for the current packet snapshot.", cls="small text-muted"),
+            cls="vibe-detail-domain-card",
+            data_domain_confirmation_domain=action.domain.value,
+            data_domain_confirmation_state="confirmed",
+        )
+    blocker_rows = [
+        Li(blocker.message, cls="small")
+        for blocker in action.blockers
+    ]
+    return Form(
+        Input(type="hidden", name="source_snapshot_id", value=action.source_snapshot_id or ""),
+        Input(
+            type="hidden",
+            name="source_snapshot_sha256",
+            value=action.source_snapshot_sha256 or "",
+        ),
+        Input(type="hidden", name="decision_id", value=action.decision_id or ""),
+        Div(action.label, cls="fw-semibold"),
+        Div(
+            "This confirmation is limited to the current domain decision and does not approve the declaration.",
+            cls="small text-muted mb-2",
+        ),
+        Ul(*blocker_rows, cls="mb-2 ps-3") if blocker_rows else None,
+        Button(
+            action.label,
+            type="submit",
+            cls="vibe-batch-action-btn vibe-batch-action-primary w-100",
+            disabled="disabled" if not action.allowed else None,
+            title="; ".join(blocker.message for blocker in action.blockers) or action.label,
+        ),
+        hx_post=f"/batch/item/{job_id}/{idx}/confirm-domain/{action.domain.value}",
+        hx_target="#detail-panel-container",
+        hx_swap="outerHTML",
+        cls="vibe-detail-domain-card",
+        data_domain_confirmation_domain=action.domain.value,
+        data_domain_confirmation_state="blocked" if action.blockers else "ready",
     )
 
 
@@ -6144,6 +6193,7 @@ def ItemDetailPanel(
     active_tab: str = "classification",
     decision_synthesis: object | None = None,
     packet_review_summary: PacketReviewSummary | None = None,
+    domain_confirmation_state: DomainConfirmationPanelState | None = None,
 ) -> object:
     """Inline side panel for batch item details (replaces Bootstrap offcanvas).
 
@@ -6158,6 +6208,8 @@ def ItemDetailPanel(
             in the detail panel.
         packet_review_summary: Optional packet validation summary used to route
             unresolved source conflicts into editable item fields.
+        domain_confirmation_state: Optional authoritative confirmation controls
+            for the current snapshot-bound Customs Decisions row.
     """
     d = _item_to_dict(item)
     if active_tab not in {"classification", "origin", "valuation"}:
@@ -6168,6 +6220,10 @@ def ItemDetailPanel(
         packet_review_summary,
         resolved_fields=set(_string_list(d.get("packet_conflict_resolved_fields"))),
     )
+    domain_actions = {
+        action.domain.value: action
+        for action in (domain_confirmation_state.actions if domain_confirmation_state else [])
+    }
 
     conf = _classification_confidence_state(d)
 
@@ -6254,6 +6310,13 @@ def ItemDetailPanel(
         or intermediate_taric_blocked
         or bool(valuation_blocker_labels)
     )
+    aggregate_action = (
+        domain_confirmation_state.declaration_approval
+        if domain_confirmation_state is not None
+        else None
+    )
+    if aggregate_action is not None:
+        approval_blocked = approval_blocked or not aggregate_action.allowed
     origin_risk_ack_required = _origin_proof_missing_for_data(d) and not approval_blocked
     queue_row = build_review_queue_rows([d])[0]
     workflow_key, workflow_label = _workflow_state(d, queue_row)
@@ -6294,6 +6357,8 @@ def ItemDetailPanel(
         if valuation_blocker_labels
         else ""
     )
+    if aggregate_action is not None and aggregate_action.blockers:
+        approval_title = "; ".join(blocker.message for blocker in aggregate_action.blockers)
     origin_decision_display = (
         _review_value_text(origin_country)
         if _review_value_text(origin_country) and _review_value_text(origin_country) != "N/A"
@@ -6579,6 +6644,7 @@ def ItemDetailPanel(
 
     classification_tab_content = [
         classification_summary_card,
+        _domain_confirmation_panel(job_id, idx, domain_actions.get("classification")),
         _classification_confirmation_panel(job_id, idx, d),
         add_details_form,
         resolved_card,
@@ -6841,6 +6907,7 @@ def ItemDetailPanel(
                     job_id,
                     idx,
                     "origin",
+                    _domain_confirmation_panel(job_id, idx, domain_actions.get("origin")),
                     origin_assumptions_card,
                     origin_synthesis_card,
                     _build_origin_assessment_accordion(job_id, idx, d),
@@ -6850,6 +6917,7 @@ def ItemDetailPanel(
                     job_id,
                     idx,
                     "valuation",
+                    _domain_confirmation_panel(job_id, idx, domain_actions.get("valuation")),
                     valuation_summary_card,
                     valuation_synthesis_card,
                     valuation_cascade_review,

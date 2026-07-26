@@ -23,11 +23,6 @@ from customs_assistant.batch.declaration_line_grouping import (
     DeclarationLineGroupingCodeSource,
     DeclarationLineReviewGroup,
 )
-from customs_assistant.batch.document_intelligence.review_summary import (  # noqa: TC001
-    PacketReviewIssueCard,
-    PacketReviewIssueSectionSummary,
-    PacketReviewSummary,
-)
 from customs_assistant.batch.document_intelligence.packet_readiness import (
     PacketReadinessState,
     build_packet_readiness_state,
@@ -39,6 +34,14 @@ from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueue,
     ReviewQueueItem,
     ReviewQueueSourceReference,
+)
+from customs_assistant.batch.document_intelligence.review_summary import (  # noqa: TC001
+    PacketReviewIssueCard,
+    PacketReviewIssueSectionSummary,
+    PacketReviewSummary,
+)
+from customs_assistant.batch.domain_confirmation_models import (  # noqa: TC001 - Pydantic resolves this public contract at runtime.
+    DomainConfirmationRecord,
 )
 from customs_assistant.core.models import CustomsMetadataValue
 
@@ -275,6 +278,7 @@ class DeclarationPacketReviewExport(BaseModel):
         open_review_issues: Open blocking/review-required packet issues.
         review_issue_decisions: Resolved/ignored packet issue decisions.
         human_correction_events: Human correction events with old/new values.
+        domain_confirmations: Snapshot-bound reviewer confirmations by domain.
         human_attention_warning: Warning for unresolved review issues.
         export_warnings: Non-blocking warnings for workbook/audit consumers.
         audit_metadata: Audit metadata for export provenance.
@@ -297,6 +301,7 @@ class DeclarationPacketReviewExport(BaseModel):
     open_review_issues: list[DeclarationPacketReviewIssueAuditRecord] = Field(default_factory=list)
     review_issue_decisions: list[DeclarationPacketReviewIssueAuditRecord] = Field(default_factory=list)
     human_correction_events: list[DeclarationPacketReviewCorrectionEventExport] = Field(default_factory=list)
+    domain_confirmations: list[DomainConfirmationRecord] = Field(default_factory=list)
     human_attention_warning: str | None = None
     export_warnings: list[str] = Field(default_factory=list)
     audit_metadata: DeclarationPacketReviewAuditMetadata = Field(
@@ -325,6 +330,7 @@ def build_declaration_packet_review_export(
     review_queue: ReviewQueue | None = None,
     packet_readiness: PacketReadinessState | None = None,
     human_correction_events: Sequence[HumanCorrectionEvent] | None = None,
+    domain_confirmations: Sequence[DomainConfirmationRecord] | None = None,
     export_warnings: Sequence[str] | None = None,
     audit_metadata: DeclarationPacketReviewAuditMetadata | None = None,
 ) -> DeclarationPacketReviewExport:
@@ -343,6 +349,7 @@ def build_declaration_packet_review_export(
         packet_readiness: Optional packet readiness lifecycle state. If omitted
             and a review queue is supplied, readiness is derived from the queue.
         human_correction_events: Human correction events to preserve for audit.
+        domain_confirmations: Snapshot-bound reviewer confirmations to preserve for audit.
         export_warnings: Non-blocking export warnings.
         audit_metadata: Optional audit metadata; a default block is used when omitted.
 
@@ -372,6 +379,18 @@ def build_declaration_packet_review_export(
     )
     packet_summary_copy = packet_summary.model_copy(deep=True)
     correction_event_exports = _correction_event_exports(human_correction_events or [])
+    confirmation_records = [
+        item.model_copy(deep=True)
+        for item in sorted(
+            domain_confirmations or [],
+            key=lambda item: (
+                item.line_id,
+                item.domain.value,
+                item.created_at,
+                item.confirmation_id,
+            ),
+        )
+    ]
     readiness = packet_readiness
     if readiness is None and review_queue is not None:
         readiness = build_packet_readiness_state(review_queue)
@@ -416,6 +435,7 @@ def build_declaration_packet_review_export(
         open_review_issues=open_review_issues,
         review_issue_decisions=review_issue_decisions,
         human_correction_events=correction_event_exports,
+        domain_confirmations=confirmation_records,
         human_attention_warning=human_attention_warning,
         export_warnings=combined_export_warnings,
         audit_metadata=(
@@ -470,6 +490,7 @@ def build_declaration_packet_review_export_from_batch(
         review_queue=batch.packet_review_queue,
         packet_readiness=batch.packet_readiness,
         human_correction_events=batch.human_correction_events,
+        domain_confirmations=batch.domain_confirmations,
         export_warnings=export_warnings,
         audit_metadata=audit_metadata,
     )

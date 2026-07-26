@@ -226,6 +226,15 @@ from customs_assistant.batch.document_intelligence.segments import (
     document_inputs_from_page_segments,
 )
 from customs_assistant.batch.customs_decision_table import build_customs_decision_table
+from customs_assistant.batch.domain_confirmation_models import (
+    DomainConfirmationDomain,
+    DomainConfirmationRequest,
+)
+from customs_assistant.batch.domain_confirmations import (
+    build_domain_confirmation_panel_state,
+    invalidate_domain_confirmations,
+    record_domain_confirmation,
+)
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.domain_readiness import DeclarationDownloadMode
@@ -6521,6 +6530,19 @@ def _save_authorized_batch_item(job: BatchJob, *, item_index: int) -> None:
         _save_authorized_batch_job(job)
 
 
+def _domain_confirmation_state(job: BatchJob, *, item_index: int):
+    """Return current confirmation controls for one authorized batch line."""
+
+    if item_index < 0 or item_index >= len(job.items):
+        return None
+    line_id = str(job.items[item_index].line_id or "")
+    return (
+        build_domain_confirmation_panel_state(job, line_id=line_id)
+        if line_id
+        else None
+    )
+
+
 def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
     """Return whether a failed batch is the known no-declarable-lines state.
 
@@ -11533,6 +11555,7 @@ async def post(request, job_id: str, idx: int, session=None):
     duty_rate = _parse_optional_float(_form_text(form, "duty_rate"))
     duty_amount = _parse_optional_float(_form_text(form, "duty_amount"))
     currency = _clean_optional_text(_form_text(form, "currency"))
+    currency_changed = bool(currency) and currency.upper() != original_currency
     new_origin_country = origin_country or ""
     origin_changed = new_origin_country != original_origin_country
     duty_rate_changed = not _same_optional_float(duty_rate, original_duty_rate)
@@ -11655,6 +11678,23 @@ async def post(request, job_id: str, idx: int, session=None):
 
     if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
         item.status = ItemStatus.SUCCESS
+
+    if (
+        taric_code != original_taric_code
+        or origin_changed
+        or invoice_value_changed
+        or duty_rate_changed
+        or duty_amount_changed
+        or currency_changed
+        or valuation_adjustment_changed
+    ):
+        line_id = str(item.line_id or "")
+        if line_id:
+            invalidate_domain_confirmations(
+                job,
+                affected_line_ids={line_id},
+                reason="material_line_edit",
+            )
 
     _save_authorized_batch_job(job)
 
@@ -12014,6 +12054,7 @@ def get(job_id: str, idx: int, active_tab: str = "", session=None):
             job.items[idx],
             active_tab=detail_tab,
             packet_review_summary=result_review_packet_summary(job),
+            domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
         ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -12021,6 +12062,64 @@ def get(job_id: str, idx: int, active_tab: str = "", session=None):
             hx_swap_oob="outerHTML:#review-table-body",
         ),
     )
+
+
+@rt("/batch/item/{job_id}/{idx}/confirm-domain/{domain}")
+async def post(request, job_id: str, idx: int, domain: str, session=None):
+    """Record one reviewer confirmation against its displayed snapshot lineage."""
+    from fasthtml.common import Div
+
+    job = _authorized_batch_job(job_id, session)
+    if not job or idx < 0 or idx >= len(job.items):
+        return ""
+    try:
+        confirmation_domain = DomainConfirmationDomain(domain)
+    except ValueError:
+        return ""
+
+    form = await request.form()
+    line_id = str(job.items[idx].line_id or "")
+    try:
+        confirmation_request = DomainConfirmationRequest(
+            domain=confirmation_domain,
+            line_id=line_id,
+            source_snapshot_id=_form_text(form, "source_snapshot_id") or "",
+            source_snapshot_sha256=_form_text(form, "source_snapshot_sha256") or "",
+            decision_id=_form_text(form, "decision_id") or "",
+            reviewer_comment=_clean_optional_text(_form_text(form, "reviewer_comment")),
+        )
+    except ValueError:
+        return Div(
+            ItemDetailPanel(
+                job_id,
+                idx,
+                job.items[idx],
+                active_tab=confirmation_domain.value,
+                packet_review_summary=result_review_packet_summary(job),
+                domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
+            )
+        )
+
+    result = record_domain_confirmation(
+        job,
+        request=confirmation_request,
+        actor_id=_reviewer_identity(session),
+    )
+    if result.accepted and not result.idempotent:
+        _save_authorized_batch_job(job)
+
+    panel = ItemDetailPanel(
+        job_id,
+        idx,
+        job.items[idx],
+        active_tab=confirmation_domain.value,
+        packet_review_summary=result_review_packet_summary(job),
+        domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
+    )
+    if result.accepted:
+        return panel
+    messages = " ".join(blocker.message for blocker in result.blockers)
+    return Div(panel, Script(f"alert({json.dumps(messages, ensure_ascii=False)});"))
 
 
 @rt("/batch/item/{job_id}/{idx}/review")
@@ -12254,6 +12353,7 @@ def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
         review_queue=job.packet_review_queue,
         packet_readiness=job.packet_readiness,
         human_correction_events=job.human_correction_events,
+        domain_confirmations=job.domain_confirmations,
         export_warnings=_packet_review_export_warnings(job),
         audit_metadata=DeclarationPacketReviewAuditMetadata(
             source="batch_job_state",
