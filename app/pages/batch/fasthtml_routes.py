@@ -15316,6 +15316,77 @@ def DocumentEvidencePanel(
     )
 
 
+def PacketConfirmationPanel(
+    *,
+    request_key: str,
+    review_state_json: str,
+    draft_revisions_json: str,
+    primary_filename: str,
+    role_counts: tuple[tuple[str, int], ...],
+    goods_row_count: int,
+    warning_domains: tuple[str, ...],
+    safe_file_ids: tuple[int, ...],
+    failed_file_ids: tuple[int, ...],
+    sources_url: str,
+) -> object:
+    """Render the compact, explicit one-click packet confirmation surface."""
+
+    role_summary = ", ".join(
+        f"{role.replace('_', ' ')}: {count}" for role, count in role_counts
+    ) or "No resolved document roles"
+    warning_summary = ", ".join(warning_domains) if warning_domains else "None"
+    failed_summary = (
+        f"{len(failed_file_ids)} failed or unusable supporting document(s) remain visible to readiness checks."
+        if failed_file_ids
+        else None
+    )
+    return Div(
+        Div(
+            H3("Packet ready for confirmation", cls="h5 mb-1"),
+            P(
+                "Confirm the reviewed packet once to create the immutable review snapshot and continue to customs decisions.",
+                cls="text-muted mb-0",
+            ),
+            cls="mb-3",
+        ),
+        Dl(
+            Dt("Primary invoice"),
+            Dd(primary_filename),
+            Dt("Document roles"),
+            Dd(role_summary),
+            Dt("Goods rows"),
+            Dd(str(goods_row_count)),
+            Dt("Warnings by domain"),
+            Dd(warning_summary),
+            Dt("Snapshot input"),
+            Dd("Current document hashes and review revisions are bound to this confirmation."),
+            cls="row small mb-3",
+        ),
+        P(failed_summary, cls="alert alert-warning small") if failed_summary else None,
+        Form(
+            Input(type="hidden", name="packet_confirmation_requested", value="true"),
+            Input(type="hidden", name="packet_confirmation_request_key", value=request_key),
+            Input(type="hidden", name="field_review_state_json", value=review_state_json),
+            Input(type="hidden", name="draft_review_revisions_json", value=draft_revisions_json),
+            Div(
+                Button(
+                    "Confirm packet and continue",
+                    type="submit",
+                    cls="vibe-btn-primary",
+                    data_safe_document_count=str(len(safe_file_ids)),
+                ),
+                A("View sources", href=sources_url, cls="btn btn-outline-secondary"),
+                cls="d-flex gap-2",
+            ),
+            hx_post="/batch/process/confirmed",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+        ),
+        cls="card p-4 m-4 packet-confirmation-panel",
+        id="packet-confirmation-panel",
+    )
+
+
 def OcrVerificationPanel(
     active_file_id: int,
     extracted_text: str = "",
