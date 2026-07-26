@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -202,6 +203,20 @@ def test_bundled_misv_507_manifest_verifies_and_is_not_business_ready():
     assert {"corpus", "specialist", "effective_date", "authority", "retention"} <= set(
         decision.failed_gates
     )
+
+
+def test_bundled_manifest_accepts_checkout_only_json_line_endings(tmp_path: Path) -> None:
+    release_root = Path(__file__).resolve().parents[2] / "src" / "customs_assistant" / "misv" / "schemas" / "misv_5_07"
+    checkout_root = tmp_path / "misv_5_07"
+    shutil.copytree(release_root, checkout_root)
+    for filename in ("source_inventory.json", "workbook_catalog.json"):
+        artifact_path = checkout_root / filename
+        normalized = artifact_path.read_bytes().replace(b"\r\n", b"\n")
+        artifact_path.write_bytes(normalized.replace(b"\n", b"\r\n"))
+
+    manifest = load_misv_release_manifest(checkout_root / "release_manifest.json")
+
+    assert verify_misv_release_manifest(manifest, artifact_root=checkout_root).valid
 
 
 def test_promotion_and_verification_require_local_release_bound_coverage_catalog(

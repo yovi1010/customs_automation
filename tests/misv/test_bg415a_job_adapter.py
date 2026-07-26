@@ -126,7 +126,8 @@ def test_bg415a_xml_setup_page_renders_human_readable_guidance(
     assert response.status_code == 200
     assert "Profile and parties" in response.text
     assert "Declaration setup" in response.text
-    assert "Download XML draft" in response.text
+    assert "Declaration snapshots" in response.text
+    assert "Generate XML unavailable" in response.text
 
 
 def test_bg415a_xml_route_does_not_export_from_job_state(
@@ -205,29 +206,30 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     job = bind_job_to_client(client, _complete_job())
     job.status = JobStatus.AWAITING_REVIEW
     batch_processor.jobs[job.job_id] = job
+    setup_values = {
+        "sender": "TRA.APP",
+        "sender_code": "BG000000008312",
+        "recipient": "MISV.BG",
+        "recipient_code": "BG005800",
+        "test_indicator": "1",
+        "lrn": "260000000008312H900002",
+        "message_id": "26000000000002",
+        "invoice_currency": "EUR",
+        "lodging_office_code": "BG005800",
+        "lodging_office_country": "BG",
+        "declarant_tin": "BGDECLTIN001",
+        "importer_tin": "BGIMPTIN001",
+        "exporter_tin": "TREXPTIN001",
+        "declaration_code": "H1",
+        "declaration_type": "IM",
+        "additional_declaration_type": "A",
+        "requested_procedure": "40",
+        "previous_procedure": "00",
+        "additional_procedures": "000",
+    }
     setup = client.post(
         f"/batch/export/{job.job_id}/xml/setup",
-        data={
-            "sender": "TRA.APP",
-            "sender_code": "BG000000008312",
-            "recipient": "MISV.BG",
-            "recipient_code": "BG005800",
-            "test_indicator": "1",
-            "lrn": "260000000008312H900002",
-            "message_id": "26000000000002",
-            "invoice_currency": "EUR",
-            "lodging_office_code": "BG005800",
-            "lodging_office_country": "BG",
-            "declarant_tin": "BGDECLTIN001",
-            "importer_tin": "BGIMPTIN001",
-            "exporter_tin": "TREXPTIN001",
-            "declaration_code": "H1",
-            "declaration_type": "IM",
-            "additional_declaration_type": "A",
-            "requested_procedure": "40",
-            "previous_procedure": "00",
-            "additional_procedures": "000",
-        },
+        data=setup_values,
         follow_redirects=False,
     )
     assert setup.status_code == 303
@@ -360,12 +362,26 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     assert route_readiness["xsd"] == "not_checked"
     assert route_readiness["taric_ntm"] == "not_checked"
 
+    snapshot_request = {
+        "snapshot_id": "declaration:bg415a-job-001:browser-replay",
+        "snapshot_generated_at": "2000-01-01T00:00:00+00:00",
+    }
     metadata_calls_before_snapshot = len(metadata_timestamps)
-    created = client.post(f"/batch/export/{job.job_id}/xml/snapshots")
+    created = client.post(f"/batch/export/{job.job_id}/xml/snapshots", data=snapshot_request)
     assert created.status_code == 201, created.text
+    repeated_creation = client.post(
+        f"/batch/export/{job.job_id}/xml/snapshots",
+        data=snapshot_request,
+    )
+    assert repeated_creation.status_code == 201, repeated_creation.text
     assert len(metadata_timestamps) == metadata_calls_before_snapshot + 1
     assert metadata_timestamps[-1] is not None
     draft = created.json()
+    assert (
+        draft["metadata_profile_data"]["message_header"]["preparation_date_and_time"]
+        != snapshot_request["snapshot_generated_at"]
+    )
+    assert repeated_creation.json() == draft
     assert draft["product_mode"] == "review_draft"
     readiness_by_dimension = {
         state["dimension"]: state for state in draft["domain_readiness"]
@@ -394,17 +410,42 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     assert readiness_by_dimension["bg415a_mapping"]["status"] == "needs_review"
     assert readiness_by_dimension["taric_ntm"]["status"] == "not_checked"
     assert readiness_by_dimension["external_business_rules"]["status"] == "not_checked"
+    wrong_hash = client.post(
+        f"/batch/export/{job.job_id}/xml/snapshots/{draft['snapshot_id']}/approve",
+        data={"snapshot_sha256": "0" * 64, "reason": "wrong hash"},
+    )
+    assert wrong_hash.status_code == 409
     approved = client.post(
         f"/batch/export/{job.job_id}/xml/snapshots/{draft['snapshot_id']}/approve",
         data={"snapshot_sha256": draft["content_sha256"], "reason": "reviewed declaration"},
     )
     assert approved.status_code == 201, approved.text
+    repeated_approval = client.post(
+        f"/batch/export/{job.job_id}/xml/snapshots/{draft['snapshot_id']}/approve",
+        data={"snapshot_sha256": draft["content_sha256"], "reason": "reviewed declaration"},
+    )
+    assert repeated_approval.status_code == 201, repeated_approval.text
+    assert repeated_approval.json()["approval_id"] == approved.json()["approval_id"]
     acknowledged = client.post(
         f"/batch/export/{job.job_id}/xml/acknowledgements",
-        data={"snapshot_id": draft["snapshot_id"], "snapshot_sha256": draft["content_sha256"]},
+        data={
+            "snapshot_id": draft["snapshot_id"],
+            "snapshot_sha256": draft["content_sha256"],
+            "acknowledgement_id": "route-acknowledgement-1",
+        },
     )
     assert acknowledged.status_code == 201, acknowledged.text
     ack_id = acknowledged.json()["acknowledgement_id"]
+    repeated_acknowledgement = client.post(
+        f"/batch/export/{job.job_id}/xml/acknowledgements",
+        data={
+            "snapshot_id": draft["snapshot_id"],
+            "snapshot_sha256": draft["content_sha256"],
+            "acknowledgement_id": ack_id,
+        },
+    )
+    assert repeated_acknowledgement.status_code == 201, repeated_acknowledgement.text
+    assert repeated_acknowledgement.json()["acknowledgement_id"] == ack_id
     downloaded = client.get(
         f"/batch/export/{job.job_id}/xml?snapshot_id={draft['snapshot_id']}&acknowledgement_id={ack_id}"
     )
@@ -413,6 +454,79 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     assert downloaded.headers["X-Customs-Product-Mode"] == "review_draft"
     assert "taric_ntm" in downloaded.headers["X-Customs-Incomplete-Domains"]
     assert "external_business_rules" in downloaded.headers["X-Customs-Incomplete-Domains"]
+
+    import base64
+    import json
+
+    from itsdangerous import TimestampSigner
+
+    owner_cookie = client.cookies.get("session_")
+    assert owner_cookie
+    other_actor_cookie = TimestampSigner("customs-assistant-dev-secret").sign(
+        base64.b64encode(json.dumps({"session_id": "other-browser-actor"}).encode())
+    ).decode()
+    client.cookies.clear()
+    client.cookies.set("session_", other_actor_cookie)
+    denied = client.get(
+        f"/batch/export/{job.job_id}/xml?snapshot_id={draft['snapshot_id']}&acknowledgement_id={ack_id}"
+    )
+    client.cookies.clear()
+    client.cookies.set("session_", owner_cookie)
+    assert denied.status_code == 404
+
+    changed_setup = client.post(
+        f"/batch/export/{job.job_id}/xml/setup",
+        data={**setup_values, "message_id": "26000000000003"},
+        follow_redirects=False,
+    )
+    assert changed_setup.status_code == 303
+    stale_page = client.get(
+        f"/batch/export/{job.job_id}/xml/setup?snapshot_id={draft['snapshot_id']}"
+    )
+    assert "This snapshot is stale" in stale_page.text
+    assert "Download unsigned BG415A draft" not in stale_page.text
+    stale_download = client.get(
+        f"/batch/export/{job.job_id}/xml?snapshot_id={draft['snapshot_id']}&acknowledgement_id={ack_id}"
+    )
+    assert stale_download.status_code == 409
+    assert "stale" in stale_download.text
+
+    replacement = client.post(f"/batch/export/{job.job_id}/xml/snapshots")
+    assert replacement.status_code == 201, replacement.text
+    replacement_draft = replacement.json()
+    replacement_approval = client.post(
+        f"/batch/export/{job.job_id}/xml/snapshots/{replacement_draft['snapshot_id']}/approve",
+        data={
+            "snapshot_sha256": replacement_draft["content_sha256"],
+            "reason": "reviewed declaration replacement",
+        },
+    )
+    assert replacement_approval.status_code == 201, replacement_approval.text
+    replacement_acknowledgement = client.post(
+        f"/batch/export/{job.job_id}/xml/acknowledgements",
+        data={
+            "snapshot_id": replacement_draft["snapshot_id"],
+            "snapshot_sha256": replacement_draft["content_sha256"],
+            "acknowledgement_id": "route-acknowledgement-2",
+        },
+    )
+    assert replacement_acknowledgement.status_code == 201, replacement_acknowledgement.text
+    replacement_download = client.get(
+        f"/batch/export/{job.job_id}/xml?snapshot_id={replacement_draft['snapshot_id']}"
+        f"&acknowledgement_id={replacement_acknowledgement.json()['acknowledgement_id']}"
+    )
+    assert replacement_download.status_code == 200, replacement_download.text
+
+    import customs_assistant.misv.bg415a.snapshot_export as snapshot_export
+
+    monkeypatch.setattr(snapshot_export, "validate_bg415a_xml", lambda *_args, **_kwargs: SimpleNamespace(valid=False))
+    xsd_blocked = client.get(
+        f"/batch/export/{job.job_id}/xml?snapshot_id={replacement_draft['snapshot_id']}"
+        f"&acknowledgement_id={replacement_acknowledgement.json()['acknowledgement_id']}"
+    )
+    assert xsd_blocked.status_code == 409
+    assert xsd_blocked.headers["content-type"].startswith("application/json")
+    assert not xsd_blocked.content.startswith(b"<?xml")
 
 
 @pytest.fixture()
