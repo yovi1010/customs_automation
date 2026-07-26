@@ -372,6 +372,8 @@ def _is_low_confidence(view: _QueueItemView) -> bool:
 
 
 def _has_blocked_regulatory_risk(view: _QueueItemView) -> bool:
+    if view.text("classification_failure_code"):
+        return True
     if view.item is not None and view.item.missing_regulatory_review_fields():
         return True
     if view.bool_value("approval_blocked"):

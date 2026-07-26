@@ -160,6 +160,9 @@ class BatchDecisionSynthesis(BaseModel):
         shipment_id: Shipment, batch, or declaration identifier.
         created_at: Synthesis creation timestamp.
         line_summaries: Per-line decision syntheses.
+        classification_total_line_count: Normalized lines represented in classification coverage.
+        classification_classified_line_count: Lines with a non-failed classifier result.
+        classification_blocked_line_count: Lines blocked by a group-local classifier failure.
         shipment_summary: Compact shipment-level conclusion.
         remaining_blockers: Blocking issues across all lines.
         warnings: Non-blocking caveats to carry into review/export.
@@ -169,6 +172,9 @@ class BatchDecisionSynthesis(BaseModel):
     shipment_id: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     line_summaries: list[BatchLineDecisionSynthesis] = Field(default_factory=list)
+    classification_total_line_count: int = Field(default=0, ge=0)
+    classification_classified_line_count: int = Field(default=0, ge=0)
+    classification_blocked_line_count: int = Field(default=0, ge=0)
     shipment_summary: str = ""
     remaining_blockers: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -264,10 +270,24 @@ def build_batch_decision_synthesis(
     shipment_evidence = _dedupe_entries(
         entry for line in line_summaries for entry in line.evidence_table
     )
+    classification_total_line_count = len(normalized_lines)
+    classification_blocked_line_count = sum(
+        bool(workbench and workbench.classification_failure_code)
+        for line in normalized_lines
+        if (workbench := workbench_by_line.get(line.line_id)) is not None
+    )
+    classification_classified_line_count = sum(
+        bool(workbench and workbench.candidates and not workbench.classification_failure_code)
+        for line in normalized_lines
+        if (workbench := workbench_by_line.get(line.line_id)) is not None
+    )
     return BatchDecisionSynthesis(
         shipment_id=shipment_id,
         created_at=created_at or datetime.now(UTC),
         line_summaries=line_summaries,
+        classification_total_line_count=classification_total_line_count,
+        classification_classified_line_count=classification_classified_line_count,
+        classification_blocked_line_count=classification_blocked_line_count,
         shipment_summary=_shipment_summary(line_summaries, remaining_blockers),
         remaining_blockers=remaining_blockers,
         warnings=warnings,
