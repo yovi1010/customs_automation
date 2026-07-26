@@ -225,6 +225,7 @@ from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
 )
+from customs_assistant.batch.customs_decision_table import build_customs_decision_table
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.domain_readiness import DeclarationDownloadMode
@@ -8570,6 +8571,16 @@ def get(job_id: str, session=None):
         _emit_first_draft_analytics(job, _session_id_from_mapping(session))
     # Use progressive loading which works for both processing and complete states
     return ProgressiveReviewTable(job_id, job)
+
+
+@rt("/batch/customs-decisions/{job_id}")
+def get(job_id: str, session=None):
+    """Return the owner-scoped, snapshot-bound Customs Decisions projection."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    return JSONResponse(build_customs_decision_table(job).model_dump(mode="json"))
 
 
 @rt("/batch/packet-review/{job_id}")

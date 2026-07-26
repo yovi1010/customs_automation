@@ -78,6 +78,11 @@ from customs_assistant.batch.document_intelligence.review_summary import (
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
 )
+from customs_assistant.batch.customs_decision_table import (
+    CustomsDecisionCellState,
+    CustomsDecisionTableProjection,
+    build_customs_decision_table,
+)
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
     REGULATORY_REVIEW_FIELD_ORDER,
@@ -4753,6 +4758,187 @@ def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
         )
         or "—",
     }
+
+
+def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
+    """Render the snapshot-bound four-output Customs Decisions table.
+
+    The component deliberately consumes the pure table projection instead of
+    rebuilding classification, origin, duty, or valuation logic in the UI.
+    """
+
+    projection = build_customs_decision_table(job)
+    if projection.status != "ready":
+        return None
+    indices = {
+        item.line_id: index
+        for index, item in enumerate(job.items)
+        if item.line_id
+    }
+    return Div(
+        Div(
+            Div(
+                H3("Customs Decisions", cls="h5 mb-1"),
+                P(
+                    "Available decisions remain visible while other domains need review.",
+                    cls="text-muted small mb-0",
+                ),
+            ),
+            A(
+                "View source",
+                href=f"/batch/packet-review/{job_id}/surface",
+                cls="btn btn-sm btn-outline-secondary",
+            ),
+            cls="d-flex justify-content-between align-items-start gap-3 mb-3",
+        ),
+        Div(
+            Table(
+                Thead(
+                    Tr(
+                        Th("Goods", scope="col"),
+                        Th("TARIC code", scope="col"),
+                        Th("Origin", scope="col"),
+                        Th("Customs duty", scope="col"),
+                        Th("Customs value", scope="col"),
+                        Th("Declaration status", scope="col"),
+                    )
+                ),
+                Tbody(
+                    *(
+                        _customs_decision_table_row(
+                            job_id,
+                            row,
+                            item_index=indices.get(row.line_id),
+                        )
+                        for row in projection.rows
+                    )
+                ),
+                cls="table table-sm align-middle mb-0",
+            ),
+            cls="table-responsive",
+        ),
+        _customs_decision_summary(projection),
+        cls="review-table-card mt-3 p-3",
+        id="customs-decisions-table",
+        data_snapshot_id=projection.source_snapshot_id,
+        data_snapshot_sha256=projection.source_snapshot_sha256,
+    )
+
+
+def _customs_decision_table_row(
+    job_id: str,
+    row: object,
+    *,
+    item_index: int | None,
+) -> object:
+    """Render one accessible, source-linked Customs Decisions row."""
+
+    return Tr(
+        Td(
+            Div(getattr(row, "description", ""), cls="fw-semibold"),
+            Small(
+                f"Line {getattr(row, 'line_id', '')}",
+                cls="text-muted d-block",
+            ),
+        ),
+        Td(_customs_decision_cell_content(row.taric, item_index, job_id, "classification")),
+        Td(_customs_decision_cell_content(row.origin, item_index, job_id, "origin")),
+        Td(_customs_decision_cell_content(row.duty, item_index, job_id, "valuation")),
+        Td(_customs_decision_cell_content(row.customs_value, item_index, job_id, "valuation")),
+        Td(
+            Span(
+                str(getattr(row, "declaration_status", "not_checked")).replace("_", " "),
+                cls="badge text-bg-light text-dark text-capitalize",
+            ),
+            _customs_decision_reason(getattr(row, "blocker_reason_codes", ())),
+        ),
+    )
+
+
+def _customs_decision_cell_content(
+    cell: object,
+    item_index: int | None,
+    job_id: str,
+    active_tab: str,
+) -> object:
+    """Render a cell value, typed state, first reason, and domain link."""
+
+    value = _customs_decision_cell_value(cell)
+    state = getattr(cell, "state", CustomsDecisionCellState.NOT_CHECKED)
+    state_text = getattr(state, "value", state).replace("_", " ")
+    action = (
+        Button(
+            "Review",
+            type="button",
+            cls="btn btn-link btn-sm p-0 mt-1",
+            hx_get=f"/batch/item/{job_id}/{item_index}/detail?active_tab={active_tab}",
+            hx_target="#detail-panel-container",
+            hx_swap="innerHTML",
+        )
+        if item_index is not None
+        else None
+    )
+    return Div(
+        Span(value, cls="d-block fw-semibold" if value else "d-block"),
+        Span(
+            state_text,
+            cls="badge text-bg-light text-dark text-capitalize",
+            aria_label=f"Status: {state_text}",
+        ),
+        _customs_decision_reason(getattr(cell, "reason_codes", ())),
+        action,
+    )
+
+
+def _customs_decision_cell_value(cell: object) -> str:
+    """Format one projected cell without converting absent values to zero."""
+
+    code = getattr(cell, "code", None) or getattr(cell, "cn_code", None)
+    if code:
+        return str(code)
+    country_code = getattr(cell, "country_code", None)
+    if country_code:
+        label = getattr(cell, "country_label", None)
+        return f"{country_code} — {label}" if label else str(country_code)
+    amount = getattr(cell, "amount", None)
+    rate = getattr(cell, "rate_percent", None)
+    currency = getattr(cell, "currency", None)
+    if rate is not None and amount is not None:
+        amount_text = f"{amount:,.2f}" + (f" {currency}" if currency else "")
+        return f"{rate:g}% · {amount_text}"
+    if rate is not None:
+        return f"{rate:g}%"
+    if amount is not None:
+        return f"{amount:,.2f}" + (f" {currency}" if currency else "")
+    return "Value unavailable"
+
+
+def _customs_decision_reason(reason_codes: object) -> object | None:
+    """Show the first stable unresolved reason without exposing raw evidence."""
+
+    reasons = [str(value) for value in reason_codes if str(value).strip()]
+    return Small(reasons[0], cls="text-muted d-block mt-1") if reasons else None
+
+
+def _customs_decision_summary(projection: CustomsDecisionTableProjection) -> object | None:
+    """Render allocation context without copying shipment totals into rows."""
+
+    summary = projection.summary
+    if summary.shipment_customs_value is None:
+        return None
+    total = f"{summary.shipment_customs_value:,.2f}"
+    if summary.currency:
+        total = f"{total} {summary.currency}"
+    detail = (
+        "Line allocations reconcile to the shipment total."
+        if summary.line_allocations_reconciled
+        else (summary.reason_codes[0] if summary.reason_codes else "Line allocations need review.")
+    )
+    return Div(
+        Strong(f"Shipment customs value: {total}"),
+        Span(detail, cls="text-muted small ms-2"),
+        cls="small mt-2",
+    )
 
 
 def review_grid_row_payload(
@@ -17692,6 +17878,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         progress_header,
         results_poller,
         PacketReviewSummaryPanel(job),
+        CustomsDecisionTable(job_id, job),
         Div(id="batch-inline-action-bar", cls="vibe-batch-inline-action-bar-shell"),
         Div(id="batch-review-row-payloads", hidden=True),
         Div(
