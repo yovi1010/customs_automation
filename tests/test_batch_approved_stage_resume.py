@@ -11,6 +11,10 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from customs_assistant.batch.action_readiness import (
+    BatchWorkflowAction,
+    build_action_readiness,
+)
 from customs_assistant.batch.approved_snapshot_handoff import (
     build_approved_extraction_snapshot_handoff,
 )
@@ -884,3 +888,16 @@ async def test_resume_fails_closed_for_missing_stale_or_wrong_owner_approval(tmp
 
     assert unapproved.value.issue_id == "approved_resume.snapshot_not_approved"
     missing_processor.decision_pipeline.run.assert_not_awaited()
+
+
+def test_approved_resume_contract_projects_decision_action_readiness() -> None:
+    """The action projection must reuse the existing approved-stage contracts."""
+
+    job, result = _approved_job("action-readiness-approved-job")
+    job.approved_extraction_handoff = result.approved_snapshot_handoff
+    job.line_set_integrity = result.line_set_integrity
+
+    readiness = build_action_readiness(job, BatchWorkflowAction.RUN_CUSTOMS_DECISIONS)
+
+    assert readiness.allowed is True
+    assert readiness.blockers == []
