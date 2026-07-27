@@ -8520,50 +8520,23 @@ def PacketBlockerResolutionCards(
     job_id: str,
     validation_report: DocumentValidationReport | None,
 ) -> object:
-    """Render action-first blocker cards without source or backend detail."""
+    """Route every blocker to the canonical packet-review decision surface."""
 
-    issues = (
-        [
-            issue
-            for issue in validation_report.issues
-            if not _validation_issue_is_ocr_noise(issue)
-        ]
-        if validation_report is not None
-        else []
-    )
-    if not issues:
-        issues = [
-            DocumentValidationIssue(
-                issue_id="generic_packet_review_required",
-                severity=DocumentValidationSeverity.BLOCKING,
-                message="",
-            )
-        ]
+    del validation_report
 
     return Div(
-        *(
-            Div(
-                H4(_packet_blocker_card_title(issue), cls="h6 mb-2"),
-                P(
-                    " | ".join(_validation_meta_parts(issue)),
-                    cls="text-muted small mb-2",
-                ),
-                P(
-                    _validation_message_text(issue),
-                    cls="mb-2",
-                ),
-                P(
-                    _validation_action_text(issue),
-                    cls="text-muted small mb-3",
-                ),
-                A(
-                    t("batch.blocked_packet_resolve_issue"),
-                    href=f"/batch/packet-review/{job_id}/surface",
-                    cls="btn btn-primary btn-sm",
-                ),
-                cls="vibe-packet-blocker-resolution-card",
-            )
-            for issue in issues
+        Div(
+            H4(t("batch.blocked_packet_open_review_title"), cls="h6 mb-2"),
+            P(
+                t("batch.blocked_packet_open_review_body"),
+                cls="text-muted small mb-3",
+            ),
+            A(
+                t("batch.blocked_packet_open_review_action"),
+                href=f"/batch/packet-review/{job_id}/surface",
+                cls="btn btn-primary btn-sm",
+            ),
+            cls="vibe-packet-blocker-resolution-card",
         ),
         cls="vibe-packet-blocker-resolution-list",
         id="packet-blocker-resolution-cards",
