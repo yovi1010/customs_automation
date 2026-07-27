@@ -46,6 +46,7 @@ class HumanCorrectionEvent(BaseModel):
         packet_id: Packet or batch-level identifier when available.
         document_id: Source document identifier when available.
         filename: Source filename when available.
+        source_page_number: One-based source page selected by the reviewer, when known.
         field_key: Stable field or issue key acted on by the reviewer.
         old_value: Previous JSON-compatible value, if one existed.
         new_value: Reviewer-confirmed or replacement JSON-compatible value.
@@ -60,6 +61,7 @@ class HumanCorrectionEvent(BaseModel):
     packet_id: str = ""
     document_id: str = ""
     filename: str = ""
+    source_page_number: int | None = Field(default=None, ge=1)
     field_key: str
     old_value: CustomsMetadataValue = None
     new_value: CustomsMetadataValue = None

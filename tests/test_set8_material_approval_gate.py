@@ -194,17 +194,19 @@ def test_corrected_queue_conflict_does_not_block_decision_resume() -> None:
     assert "bundle_conflict:1" not in {item.issue_id for item in gate.blockers}
 
 
-def test_approval_control_names_count_and_first_source_focus() -> None:
-    """The disabled control should expose actionable blocker evidence."""
+def test_approval_control_names_canonical_decision_count_and_first_source_focus() -> None:
+    """The disabled control should expose actionable grouped blocker evidence."""
 
     surface = build_packet_review_surface(_zero_row_set8_job())
     html = to_xml(render_packet_review_surface(surface))
 
     assert surface.can_approve is False
     assert surface.approval_blockers
-    assert f'data-approval-blocker-count="{len(surface.approval_blockers)}"' in html
-    assert 'data-approval-blocker="invoice_line_extraction_not_checked"' in html
-    assert '#source-set8-primary-invoice-page-1' in html
+    assert surface.decisions
+    assert f'data-approval-blocker-count="{len(surface.decisions)}"' in html
+    assert 'data-approval-blocker="' not in html
+    assert f'data-packet-decision="{surface.decisions[0].decision_id}"' in html
+    assert f'href="{surface.decisions[0].focus_href}"' in html
     assert 'aria-disabled="true"' in html
 
 

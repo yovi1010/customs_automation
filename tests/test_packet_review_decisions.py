@@ -26,6 +26,9 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.approval_gate import (
     MaterialApprovalBlocker,
 )
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    HumanCorrectionEvent,
+)
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueue,
     ReviewQueueItem,
@@ -34,6 +37,9 @@ from customs_assistant.batch.document_intelligence.review_queue import (
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
+)
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationReport,
 )
 from customs_assistant.batch.models import BatchJob
 
@@ -109,6 +115,42 @@ def test_packet_decisions_group_same_field_and_keep_each_source() -> None:
         ("commercial_invoice.pdf", "20,250.00 EUR", 1),
         ("freight_invoice.pdf", "20,450.00 EUR", 1),
     ]
+
+
+def test_decision_choices_require_structured_source_bound_values() -> None:
+    """Reviewer-facing prose must never become a selectable correction value."""
+
+    set_lang("en")
+    job = BatchJob(
+        job_id="decision-prose-is-not-evidence",
+        packet_review_queue=ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id="missing_information:invoice_number",
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.INVOICE_FACTS,
+                    title="Invoice number needs review",
+                    message="Missing or ambiguous information: invoice number.",
+                    affected_documents=["commercial_invoice.pdf"],
+                    field_keys=["invoice.invoice_number"],
+                    source_references=[
+                        ReviewQueueSourceReference(
+                            document="commercial_invoice.pdf",
+                            page_range=[1],
+                            field_key="invoice.invoice_number",
+                        )
+                    ],
+                )
+            ],
+            review_required_count=1,
+        ),
+    )
+
+    decision = build_packet_review_decisions(job)[0]
+
+    assert decision.kind == "correct_value"
+    assert decision.evidence == ()
 
 
 def test_workspace_renders_inline_decision_choices_and_source_navigation() -> None:
@@ -199,6 +241,61 @@ def test_resolved_decisions_move_to_collapsed_history() -> None:
     assert t("batch.packet_decision_history").format(count=1) in html
     assert 'data-packet-decision-history="true"' in html
     assert "20,250.00 EUR" not in html
+
+
+def test_decision_history_survives_revalidation_that_removes_queue_items() -> None:
+    """Append-only correction events remain visible after the issue is fixed."""
+
+    set_lang("en")
+    resolved_at = datetime(2026, 7, 27, 10, 30, tzinfo=UTC)
+    job = BatchJob(
+        job_id="decision-history-after-revalidation",
+        packet_review_queue=ReviewQueue(),
+        document_validation_report=DocumentValidationReport(
+            status=DocumentValidationStatus.PASS,
+        ),
+        human_correction_events=[
+            HumanCorrectionEvent(
+                correction_id=(
+                    "packet-decision:decision-3a94c4f76bc91e20:select:"
+                    "option-123:0:1"
+                ),
+                packet_id="decision-history-after-revalidation",
+                document_id="document-invoice",
+                filename="commercial_invoice.pdf",
+                source_page_number=1,
+                field_key="invoice.goods_value",
+                new_value="20,250.00 EUR",
+                correction_type="edit",
+                issue_id="bundle_conflict:invoice-value-a",
+                created_at=resolved_at,
+            ),
+            HumanCorrectionEvent(
+                correction_id=(
+                    "packet-decision:decision-3a94c4f76bc91e20:select:"
+                    "option-123:0:2"
+                ),
+                packet_id="decision-history-after-revalidation",
+                document_id="document-invoice",
+                filename="commercial_invoice.pdf",
+                source_page_number=1,
+                field_key="invoice.goods_value",
+                new_value="20,250.00 EUR",
+                correction_type="edit",
+                issue_id="bundle_conflict:invoice-value-b",
+                created_at=resolved_at,
+            ),
+        ],
+    )
+
+    history = build_packet_review_decision_history(job)
+
+    assert len(history) == 1
+    assert history[0].field_label == "Goods value"
+    assert history[0].source_label == (
+        f"commercial_invoice.pdf · {t('batch.review_issue_pages_label')} 1"
+    )
+    assert history[0].resolved_at == "2026-07-27T10:30:00+00:00"
 
 
 def test_document_role_decision_routes_to_a_real_correction_control() -> None:
@@ -424,4 +521,11 @@ def test_decision_action_uses_server_derived_option_and_is_idempotent(monkeypatc
     assert {str(item.new_value) for item in job.human_correction_events} == {chosen.value}
     assert "malicious client value" not in response.text
     assert 'data-packet-decision-history="true"' in response.text
+    assert "approve_domain" in response.text
+    assert "/batch/packet-review/decision-action/commands" in response.text
     assert saved_revisions == [0]
+    assert job.packet_snapshot_ledger.active_approval is None
+    assert all(
+        command.command_type.value != "approve_domain"
+        for command in job.packet_review_command_log.commands
+    )

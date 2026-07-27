@@ -92,6 +92,9 @@ from customs_assistant.core.observations import ExactCustomsNumber
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from customs_assistant.batch.document_intelligence.review_corrections import (
+        HumanCorrectionEvent,
+    )
     from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
     from customs_assistant.batch.models import BatchJob
     from customs_assistant.batch.ocr_quality import OcrBoundingBox, OcrLayoutArtifact
@@ -178,68 +181,124 @@ def build_packet_review_decisions(job: BatchJob) -> tuple[PacketReviewDecision, 
 def build_packet_review_decision_history(
     job: BatchJob,
 ) -> tuple[PacketReviewDecisionHistory, ...]:
-    """Return compact history for decisions no longer open in the queue."""
+    """Return compact history from append-only corrections and retained queue state."""
 
+    history = _packet_review_decision_history_from_events(job)
+    resolved_issue_ids = {
+        event.issue_id
+        for event in job.human_correction_events
+        if event.issue_id
+    }
     queue = _effective_review_queue(job)
     if queue is None:
-        return ()
+        return history
     grouped: dict[tuple[str, str, str], list[ReviewQueueItem]] = {}
     for item in queue.items:
         if item.status not in _RESOLVED_DECISION_STATUSES:
             continue
+        if item.issue_id in resolved_issue_ids:
+            continue
         grouped.setdefault(_packet_review_decision_key(item), []).append(item)
-    event_by_issue = {
-        event.issue_id: event
-        for event in job.human_correction_events
-        if event.issue_id
-    }
-    history: list[PacketReviewDecisionHistory] = []
+    queue_history: list[PacketReviewDecisionHistory] = []
     for _, items in sorted(grouped.items(), key=lambda entry: entry[0]):
         decision = _packet_review_decision_from_items(
             items,
             job=job,
             document_ids=_packet_review_document_ids(job),
         )
-        event = next(
-            (event_by_issue.get(issue_id) for issue_id in decision.issue_ids if issue_id in event_by_issue),
-            None,
-        )
-        selected_evidence = next(
-            (
-                evidence
-                for evidence in decision.evidence
-                if event is not None and str(event.new_value).strip() == evidence.value
-            ),
-            None,
-        )
         source_label = (
-            f"{selected_evidence.document_label} · "
-            f"{t('batch.review_issue_pages_label')} {selected_evidence.source.page_number or 1}"
-            if selected_evidence is not None
-            else t("batch.packet_queue_manual_source")
-            if event is not None and event.correction_type == "edit"
+            f"{decision.evidence[0].document_label} · "
+            f"{t('batch.review_issue_pages_label')} {decision.evidence[0].source.page_number or 1}"
+            if decision.evidence
             else ""
         )
-        if not source_label and decision.evidence:
-            first_evidence = decision.evidence[0]
-            source_label = (
-                f"{first_evidence.document_label} · "
-                f"{t('batch.review_issue_pages_label')} {first_evidence.source.page_number or 1}"
-            )
-        history.append(
+        queue_history.append(
             PacketReviewDecisionHistory(
                 decision_id=decision.decision_id,
                 field_label=decision.field_label,
                 action_label=_packet_review_decision_status_label(items[0].status),
                 source_label=source_label,
-                resolved_at=(
-                    event.created_at.isoformat(timespec="seconds")
-                    if event is not None
-                    else ""
-                ),
+            )
+        )
+    return tuple(
+        sorted(
+            (*history, *queue_history),
+            key=lambda item: (item.resolved_at, item.decision_id),
+            reverse=True,
+        )
+    )
+
+
+def _packet_review_decision_history_from_events(
+    job: BatchJob,
+) -> tuple[PacketReviewDecisionHistory, ...]:
+    """Project persisted correction events even when revalidation removed an issue."""
+
+    grouped: dict[str, list[HumanCorrectionEvent]] = {}
+    for event in job.human_correction_events:
+        if not event.issue_id:
+            continue
+        grouped.setdefault(_packet_review_correction_event_group_key(event.correction_id), []).append(event)
+    history: list[PacketReviewDecisionHistory] = []
+    for group_key, events in sorted(grouped.items()):
+        first = min(events, key=lambda item: item.created_at)
+        latest = max(events, key=lambda item: item.created_at)
+        source_label = _packet_review_correction_source_label(first)
+        history.append(
+            PacketReviewDecisionHistory(
+                decision_id=_packet_review_correction_history_id(group_key, first.correction_id),
+                field_label=_packet_review_decision_field_label_from_key(first.field_key),
+                action_label=_packet_review_correction_action_label(first.correction_type),
+                source_label=source_label,
+                resolved_at=latest.created_at.isoformat(timespec="seconds"),
             )
         )
     return tuple(history)
+
+
+def _packet_review_correction_event_group_key(correction_id: str) -> str:
+    """Return one history group for all issue events from a decision action."""
+
+    if correction_id.startswith("packet-decision:"):
+        prefix, separator, event_index = correction_id.rpartition(":")
+        if separator and event_index.isdecimal():
+            return prefix
+    return f"event:{correction_id}"
+
+
+def _packet_review_correction_history_id(group_key: str, correction_id: str) -> str:
+    """Reuse the server-derived decision ID when an event came from this flow."""
+
+    parts = group_key.split(":")
+    if len(parts) >= 2 and parts[0] == "packet-decision" and parts[1].startswith("decision-"):
+        return parts[1]
+    return f"history-{hashlib.sha256(correction_id.encode()).hexdigest()[:16]}"
+
+
+def _packet_review_correction_action_label(correction_type: str) -> str:
+    """Return the localized audit action for a stored correction event."""
+
+    return _packet_review_decision_status_label(
+        {
+            "accept": "accepted",
+            "edit": "corrected",
+            "reject": "rejected",
+            "ignore_issue": "ignored",
+            "resolve_issue": "resolved",
+        }.get(correction_type, correction_type)
+    )
+
+
+def _packet_review_correction_source_label(event: HumanCorrectionEvent) -> str:
+    """Return non-sensitive selected-source provenance from an audit event."""
+
+    filename = event.filename.strip()
+    page_number = event.source_page_number
+    if not filename:
+        return t("batch.packet_queue_manual_source")
+    if page_number:
+        return f"{filename} · {t('batch.review_issue_pages_label')} {page_number}"
+    return filename
 
 
 def _effective_review_queue(job: BatchJob) -> ReviewQueue | None:
@@ -446,36 +505,26 @@ def _packet_review_source_value_pairs(
     *,
     field_key: str,
 ) -> list[tuple[str, str, int]]:
-    """Extract safe document/value pairs from a queue item's bounded evidence."""
+    """Return only one-to-one, source-bound values eligible for selection."""
 
-    references = list(item.source_references)
-    reference_by_document = {
-        reference.document: reference
-        for reference in references
-        if reference.document
-    }
-    pairs: list[tuple[str, str, int]] = []
-    marker = f"{field_key}:" if field_key else ""
-    message = item.message
-    if marker and marker in message:
-        message = message.split(marker, 1)[1]
-    for candidate in message.split(";"):
-        if ":" not in candidate:
-            continue
-        document, value = candidate.split(":", 1)
-        document = document.strip()
-        value = value.strip().rstrip(".")
-        reference = reference_by_document.get(document)
-        if document and value:
-            pairs.append((document, value, (reference.page_range[0] if reference and reference.page_range else 1)))
-    if pairs:
-        return pairs
-    for index, value in enumerate(item.evidence_snippets):
-        reference = references[min(index, len(references) - 1)] if references else None
-        document = reference.document if reference is not None else next(iter(item.affected_documents), "")
-        page_number = reference.page_range[0] if reference is not None and reference.page_range else 1
-        pairs.append((document, value.strip(), page_number))
-    return pairs
+    if not field_key:
+        return []
+    references = [
+        reference
+        for reference in item.source_references
+        if reference.document and reference.field_key.strip() == field_key
+    ]
+    values = [value.strip() for value in item.evidence_snippets if value.strip()]
+    if not references or len(references) != len(values):
+        return []
+    return [
+        (
+            reference.document,
+            value,
+            reference.page_range[0] if reference.page_range else 1,
+        )
+        for reference, value in zip(references, values, strict=True)
+    ]
 
 
 def _packet_review_decision_field_label(item: ReviewQueueItem, *, field_key: str) -> str:
