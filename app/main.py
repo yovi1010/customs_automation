@@ -219,6 +219,9 @@ from customs_assistant.batch.document_intelligence.review_queue import (
     rebuild_review_queue_after_validation,
 )
 from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
 )
@@ -6470,6 +6473,36 @@ def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | Non
     return batch_processor.get_job(job_id, owner_id=owner_id, tenant_id="default")
 
 
+def _initialize_completed_pre_snapshot_packet_review(job: BatchJob) -> bool:
+    """Create an immutable snapshot for a fully reviewed pre-snapshot job.
+
+    Initial validation can stop a packet before its review snapshot is created.
+    Queue actions retain the human-correction audit. This recovery occurs only
+    after the reviewer explicitly requests final approval and no visible review
+    actions remain.
+    """
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is not None and ledger.snapshots:
+        return True
+    if job.document_bundle is None or packet_review_has_unresolved_actions(job):
+        return False
+    ledger, command_log = initialize_packet_review_state(
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        bundle=job.document_bundle,
+        validation_report=job.document_validation_report,
+        actor_id="pre-snapshot-review-recovery",
+    )
+    job.packet_snapshot_ledger = ledger
+    job.packet_review_command_log = command_log
+    if build_material_approval_gate(job).can_approve:
+        return True
+    job.packet_snapshot_ledger = None
+    job.packet_review_command_log = None
+    return False
+
+
 def _packet_review_fallback_document_file_id(job: BatchJob) -> int | None:
     """Return the primary linked OCR source when no packet snapshot exists."""
 
@@ -8698,6 +8731,14 @@ async def post(request, job_id: str, session=None):
     reason = _form_text(form, "reason") or ""
     if not target_id or not reason:
         return PlainTextResponse("Review target and reason are required.", status_code=400)
+    is_packet_approval = (
+        command_type == ReviewCommandType.APPROVE_DOMAIN and target_id == "packet"
+    )
+    if is_packet_approval and not _initialize_completed_pre_snapshot_packet_review(job):
+        return PlainTextResponse(
+            "Resolve the remaining packet review actions before approval.",
+            status_code=409,
+        )
     field_key = _form_text(form, "field_key")
     after_value = _form_text(form, "after_value")
     if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD:
@@ -8752,9 +8793,6 @@ async def post(request, job_id: str, session=None):
         goods_rows = (ReviewedGoodsRow(line_id=joined_row_id, description=description),)
     current_surface = build_packet_review_surface(
         job, artifact_loader=_ocr_layout_artifact_store.load
-    )
-    is_packet_approval = (
-        command_type == ReviewCommandType.APPROVE_DOMAIN and target_id == "packet"
     )
     if is_packet_approval and current_surface.is_approved:
         if job.status in {

@@ -14,12 +14,14 @@ from app.components.batch_review_surface import (
     render_packet_review_surface,
 )
 from app.i18n import get_lang, set_lang, t
+from app.pages.batch.fasthtml_routes import PacketReviewSummaryPanel
 from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
 )
 from customs_assistant.batch.decision_pipeline import _source_identity_sha256
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.document_intelligence import DocumentReconciler
 from customs_assistant.batch.document_intelligence.entity_graph import (
     AllocationDecision,
     ChargeAllocation,
@@ -32,9 +34,15 @@ from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
     ReviewRevisionConflict,
 )
+from customs_assistant.batch.document_intelligence.review_queue import (
+    build_review_queue,
+)
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
     project_reviewed_packet,
+)
+from customs_assistant.batch.document_intelligence.review_summary import (
+    build_packet_review_summary,
 )
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
@@ -72,9 +80,44 @@ def _job(*, blocked: bool = False) -> BatchJob:
     return BatchJob(
         job_id="packet-1",
         owner_id="owner-1",
-        packet_snapshot_ledger=PacketSnapshotLedger.empty(packet_id="packet-1", owner_id="owner-1").add_snapshot(
-            snapshot
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id="packet-1", owner_id="owner-1"
+        ).add_snapshot(snapshot),
+    )
+
+
+def _completed_pre_snapshot_review_job() -> BatchJob:
+    """Return a resolved review queue without a packet snapshot."""
+
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="legacy-review-required",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="goods.description",
+                message="Description requires reviewer confirmation.",
+            )
+        ],
+    )
+    queue = build_review_queue(report)
+    resolved_queue = queue.model_copy(
+        update={"items": [queue.items[0].model_copy(update={"status": "resolved"})]}
+    )
+    return BatchJob(
+        job_id="legacy-packet-1",
+        owner_id="owner-1",
+        document_bundle=DocumentReconciler().reconcile_text(
+            "Commercial Invoice\n"
+            "Product Laptop computer HS code 847130 quantity 10 pcs goods value 18000 EUR\n",
+            filename="commercial_invoice.pdf",
+            source_type="ocr_verified",
         ),
+        document_validation_report=report,
+        packet_review_summary=build_packet_review_summary(report),
+        packet_review_queue=resolved_queue,
     )
 
 
@@ -126,11 +169,29 @@ def test_empty_triage_replaces_issue_panel_with_safe_next_step_handoff() -> None
 
         assert "Извлечени данни (0)" in html
         assert t("batch.packet_workspace_complete") in html
-        assert "Продължи към класификация и стойност" in html
-        assert 'href="/batch/review/packet-complete"' in html
+        assert "Потвърди и продължи към декларация" in html
+        assert 'hx-post="/batch/packet-review/packet-complete/commands"' in html
+        assert 'href="/batch/review/packet-complete"' not in html
         assert 'data-approval-blocker-count="0"' in html
     finally:
         set_lang(previous_lang)
+
+
+def test_approved_triage_handoff_links_to_customs_decisions() -> None:
+    """Only an approved packet can use the direct Step 3 navigation handoff."""
+
+    surface = PacketReviewSurface(
+        packet_id="packet-approved",
+        revision=3,
+        snapshot_id="snapshot-approved",
+        snapshot_sha256="a" * 64,
+        readiness="ready",
+        is_approved=True,
+    )
+
+    html = to_xml(render_packet_review_surface(surface))
+
+    assert 'href="/batch/review/packet-approved"' in html
 
 
 def test_deleted_base_goods_row_is_removed_from_surface_projection() -> None:
@@ -696,6 +757,59 @@ def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch)
     assert response.status_code == 200
     assert scheduled == [("packet-1", "owner-1", "default")]
     assert response.headers["HX-Redirect"] == "/batch/status/packet-1"
+
+
+def test_pre_snapshot_review_approval_initializes_snapshot_and_schedules_resume(monkeypatch) -> None:
+    """Resolved pre-snapshot queues create a review snapshot before classification resumes."""
+
+    import app.main as main
+
+    job = _completed_pre_snapshot_review_job()
+    scheduled: list[tuple[str, str, str]] = []
+    surface = PacketReviewSurface(
+        packet_id=job.job_id,
+        revision=0,
+        snapshot_id=f"{job.job_id}:revision:0",
+        snapshot_sha256="a" * 64,
+        readiness="ready",
+    )
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: None,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        main.batch_processor,
+        "schedule_approved_job_resume",
+        lambda job_id, *, owner_id, tenant_id="default": scheduled.append(
+            (job_id, owner_id, tenant_id)
+        ),
+        raising=False,
+    )
+
+    html = to_xml(PacketReviewSummaryPanel(job))
+    assert 'name="command_type" value="approve_domain"' in html
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            f"/batch/packet-review/{job.job_id}/commands",
+            data={
+                "expected_revision": "0",
+                "command_type": "approve_domain",
+                "target_id": "packet",
+                "reason": "Reviewer approved the completed legacy review.",
+            },
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["HX-Redirect"] == f"/batch/status/{job.job_id}"
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.active_approval is not None
+    assert scheduled == [(job.job_id, job.owner_id, job.tenant_id)]
 
 
 @pytest.mark.parametrize(

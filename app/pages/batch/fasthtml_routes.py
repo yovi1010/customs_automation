@@ -70,6 +70,9 @@ from customs_assistant.batch.document_intelligence.review_queue import (
 from customs_assistant.batch.document_intelligence.review_queue import (
     rebuild_review_queue_after_validation,
 )
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
 from customs_assistant.batch.document_intelligence.review_summary import (
     packet_review_issue_identity,
     review_issue_error_class,
@@ -15570,19 +15573,36 @@ def _packet_review_approval_action(job: BatchJob) -> object | None:
     """Render the explicit approval handoff when the reviewed revision is ready."""
 
     ledger = job.packet_snapshot_ledger
-    if ledger is None or not ledger.snapshots or ledger.active_approval is not None:
-        return None
     if packet_review_has_unresolved_actions(job):
         return None
-    gate = build_material_approval_gate(job)
-    if not gate.can_approve:
-        return None
-    snapshot = ledger.current_snapshot
-    expected_revision = (
-        job.packet_review_command_log.revision
-        if job.packet_review_command_log is not None
-        else snapshot.command_log_position
-    )
+    if ledger is None or not ledger.snapshots:
+        if job.document_bundle is None:
+            return None
+        preview = job.model_copy(deep=True)
+        preview_ledger, preview_command_log = initialize_packet_review_state(
+            packet_id=preview.job_id,
+            owner_id=preview.owner_id,
+            bundle=preview.document_bundle,
+            validation_report=preview.document_validation_report,
+            actor_id="pre-snapshot-review-preview",
+        )
+        preview.packet_snapshot_ledger = preview_ledger
+        preview.packet_review_command_log = preview_command_log
+        if not build_material_approval_gate(preview).can_approve:
+            return None
+        expected_revision = 0
+    else:
+        if ledger.active_approval is not None:
+            return None
+        gate = build_material_approval_gate(job)
+        if not gate.can_approve:
+            return None
+        snapshot = ledger.current_snapshot
+        expected_revision = (
+            job.packet_review_command_log.revision
+            if job.packet_review_command_log is not None
+            else snapshot.command_log_position
+        )
     return Div(
         Div(t("batch.packet_approval_ready_title"), cls="fw-semibold"),
         Div(t("batch.packet_approval_ready_copy"), cls="small text-muted"),
