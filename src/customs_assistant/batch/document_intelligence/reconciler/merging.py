@@ -796,7 +796,11 @@ class ReconcilerMergingMixin:
         for record in records:
             if record.role == DocumentRole.IGNORE:
                 continue
-            if record.primary_invoice_selection_decision == "not_candidate_image_only":
+            if (
+                record.primary_invoice_selection_decision == "not_candidate_image_only"
+                or record.primary_invoice_selection_decision == "not_candidate_material_triage_disagreement"
+                or record.primary_invoice_selection_decision.startswith("not_candidate_triage_")
+            ):
                 continue
             if record.document_type not in {
                 DocumentType.COMMERCIAL_INVOICE,
