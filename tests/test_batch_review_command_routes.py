@@ -179,7 +179,7 @@ def test_empty_triage_replaces_issue_panel_with_safe_next_step_handoff() -> None
 
 
 def test_ambiguous_fact_exposes_audited_confirm_action() -> None:
-    """A reviewer can explicitly confirm an extracted value without changing it."""
+    """A reviewer can confirm one value or all visible values without editing."""
 
     previous_lang = get_lang()
     set_lang("bg")
@@ -197,18 +197,94 @@ def test_ambiguous_fact_exposes_audited_confirm_action() -> None:
                     value="Bulgaria",
                     state="ambiguous",
                 ),
+                ReviewFact(
+                    field_key="invoice.currency",
+                    label="Currency",
+                    value="EUR",
+                    state="ambiguous",
+                ),
             ),
         )
 
         html = to_xml(render_packet_review_surface(surface))
 
-        assert t("batch.packet_workspace_confirm_value") in html
+        assert f'title="{t("batch.packet_workspace_confirm_value")}"' in html
+        assert 'aria-hidden="true">✓</span>' in html
         assert 'value="correct_fact" name="command_type"' in html
         assert 'value="country.destination_country" name="target_id"' in html
         assert 'value="Bulgaria" name="after_value"' in html
         assert 'value="Reviewer confirmed the extracted value." name="reason"' in html
+        assert t("batch.packet_workspace_confirm_all") in html
+        assert 'hx-post="/batch/packet-review/packet-confirm-fact/confirm-facts"' in html
+        assert 'value="2" name="fact_count"' in html
     finally:
         set_lang(previous_lang)
+
+
+def test_bulk_fact_confirmation_is_one_atomic_persistence_step(monkeypatch) -> None:
+    """The server rederives eligible facts and persists their audit commands once."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    job = _job()
+    surface = PacketReviewSurface(
+        packet_id=job.job_id,
+        revision=0,
+        snapshot_id="snapshot-0",
+        snapshot_sha256="a" * 64,
+        readiness="needs_review",
+        header_facts=(
+            ReviewFact(
+                field_key="country.destination_country",
+                label="Destination country",
+                value="Bulgaria",
+                state="ambiguous",
+            ),
+            ReviewFact(
+                field_key="invoice.currency",
+                label="Currency",
+                value="EUR",
+                state="ambiguous",
+            ),
+            ReviewFact(
+                field_key="invoice.number",
+                label="Invoice number",
+                value="INV-42",
+                state="confirmed",
+            ),
+        ),
+    )
+    saved: list[tuple[BatchJob, int]] = []
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda value, *, expected_revision: saved.append(
+            (value.model_copy(deep=True), expected_revision)
+        ),
+        raising=False,
+    )
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/batch/packet-review/packet-1/confirm-facts",
+            data={"expected_revision": "0"},
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    assert len(saved) == 1
+    persisted, expected_revision = saved[0]
+    assert expected_revision == 0
+    assert persisted.packet_review_command_log is not None
+    commands = persisted.packet_review_command_log.commands
+    assert [command.target_id for command in commands] == [
+        "country.destination_country",
+        "invoice.currency",
+    ]
+    assert all(command.command_type is ReviewCommandType.CORRECT_FACT for command in commands)
 
 
 def test_approved_triage_handoff_links_to_customs_decisions() -> None:

@@ -12371,17 +12371,35 @@ body.packet-review-open {
 
 .vibe-packet-inline-confirm {
     background: #FFFFFF !important;
-    border: 1px solid #2563EB !important;
+    border: 1px solid transparent !important;
     border-radius: 6px !important;
-    color: #2563EB !important;
-    font-size: 12px !important;
+    color: #64748B !important;
+    font-size: 16px !important;
     font-weight: 600 !important;
     min-height: 32px !important;
-    padding: 6px 10px !important;
+    min-width: 32px !important;
+    padding: 4px !important;
 }
 
 .vibe-packet-inline-confirm:hover {
-    background: #EFF6FF !important;
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.vibe-packet-confirm-all {
+    background: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 6px !important;
+    color: #334155 !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    min-height: 32px !important;
+    padding: 6px 12px !important;
+}
+
+.vibe-packet-confirm-all:hover {
+    background: #F8FAFC !important;
+    border-color: #94A3B8 !important;
 }
 
 .vibe-packet-subsection {

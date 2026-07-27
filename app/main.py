@@ -8923,6 +8923,113 @@ async def post(request, job_id: str, session=None):
     )
 
 
+@rt("/batch/packet-review/{job_id}/confirm-facts")
+async def post(request, job_id: str, session=None):
+    """Confirm every currently visible reviewable fact in one persistence step."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    form = await request.form()
+    try:
+        expected_revision = int(_form_text(form, "expected_revision") or "")
+    except ValueError:
+        return PlainTextResponse(
+            t("batch.packet_decision_revision_required"),
+            status_code=400,
+        )
+    current_revision = (
+        job.packet_review_command_log.revision
+        if job.packet_review_command_log is not None
+        else job.packet_snapshot_ledger.current_snapshot.command_log_position
+        if job.packet_snapshot_ledger is not None
+        and job.packet_snapshot_ledger.snapshots
+        else -1
+    )
+    if expected_revision != current_revision:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        job,
+                        artifact_loader=_ocr_layout_artifact_store.load,
+                    ),
+                    stale_expected_revision=expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    surface = build_packet_review_surface(
+        job,
+        artifact_loader=_ocr_layout_artifact_store.load,
+    )
+    confirmable = tuple(
+        fact
+        for fact in surface.header_facts
+        if fact.state != "confirmed" and bool(fact.value)
+    )
+    if not confirmable:
+        return render_packet_review_surface(surface)
+
+    reviewed_job = job.model_copy(deep=True)
+    reviewer_id = _reviewer_identity(session)
+    revision = expected_revision
+    try:
+        for fact in confirmable:
+            append_packet_review_command(
+                reviewed_job,
+                actor_id=reviewer_id,
+                expected_revision=revision,
+                command_type=ReviewCommandType.CORRECT_FACT,
+                target_id=fact.field_key,
+                field_key=fact.field_key,
+                reason="Reviewer confirmed the extracted value.",
+                after_value=fact.value,
+                idempotency_key=(
+                    f"confirm-visible-fact:{surface.snapshot_id}:{fact.field_key}"
+                ),
+            )
+            revision += 1
+        if reviewed_job.status in {
+            JobStatus.COMPLETE,
+            JobStatus.PROCESSING,
+            JobStatus.BLOCKED_BEFORE_DECISION,
+        }:
+            reviewed_job.status = JobStatus.AWAITING_REVIEW
+        batch_processor.save_reviewed_job(
+            reviewed_job,
+            expected_revision=expected_revision,
+        )
+    except ReviewRevisionConflict as exc:
+        latest = _authorized_batch_job(job_id, session) or job
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        latest,
+                        artifact_loader=_ocr_layout_artifact_store.load,
+                    ),
+                    stale_expected_revision=exc.expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    except (RuntimeError, ValueError, PermissionError) as exc:
+        return Response(
+            content=to_xml(render_packet_review_surface(surface, error=str(exc))),
+            media_type="text/html",
+            status_code=409,
+        )
+    return render_packet_review_surface(
+        build_packet_review_surface(
+            reviewed_job,
+            artifact_loader=_ocr_layout_artifact_store.load,
+        )
+    )
+
+
 @rt("/batch/packet-review/{job_id}/decision-action")
 async def post(request, job_id: str, session=None):
     """Resolve one server-derived source-grounded packet review decision."""

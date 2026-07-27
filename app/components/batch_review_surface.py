@@ -736,10 +736,33 @@ def _approval_triage_card(item: ReviewApprovalBlocker) -> object:
 def _promoted_facts_panel(surface: PacketReviewSurface, *, hidden: bool) -> object:
     """Render all promoted header facts in one compact semantic table."""
 
+    confirmable_facts = tuple(
+        fact
+        for fact in surface.header_facts
+        if fact.state != "confirmed" and bool(fact.value)
+    )
     return Section(
         Div(
-            H3(t("batch.packet_workspace_facts_title"), cls="vibe-packet-section-title"),
-            Span(str(len(surface.header_facts)), cls="vibe-packet-section-count"),
+            Div(
+                H3(t("batch.packet_workspace_facts_title"), cls="vibe-packet-section-title"),
+                Span(str(len(surface.header_facts)), cls="vibe-packet-section-count"),
+                cls="d-flex align-items-center gap-2",
+            ),
+            Form(
+                Hidden(name="expected_revision", value=str(surface.revision)),
+                Hidden(name="fact_count", value=str(len(confirmable_facts))),
+                Button(
+                    f"✓ {t('batch.packet_workspace_confirm_all')}",
+                    type="submit",
+                    cls="vibe-packet-confirm-all",
+                ),
+                hx_post=f"/batch/packet-review/{surface.packet_id}/confirm-facts",
+                hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+                hx_swap="outerHTML",
+                cls="vibe-packet-confirm-all-form",
+            )
+            if confirmable_facts
+            else None,
             cls="vibe-packet-section-heading",
         ),
         Div(
@@ -823,9 +846,15 @@ def _header_fact_row(surface: PacketReviewSurface, fact: ReviewFact) -> object:
                 Hidden(name="after_value", value=fact.value),
                 Hidden(name="reason", value="Reviewer confirmed the extracted value."),
                 Button(
-                    t("batch.packet_workspace_confirm_value"),
+                    Span("✓", aria_hidden="true"),
+                    Span(
+                        t("batch.packet_workspace_confirm_value"),
+                        cls="visually-hidden",
+                    ),
                     type="submit",
                     cls="vibe-packet-inline-confirm",
+                    title=t("batch.packet_workspace_confirm_value"),
+                    aria_label=t("batch.packet_workspace_confirm_value"),
                 ),
                 hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
                 hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
