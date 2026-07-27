@@ -1248,6 +1248,9 @@
         "blocked_packet_normalized_count": "Reviewed/normalized rows: {count}",
         "blocked_packet_sources_conflict_title": "Approved sources conflict",
         "blocked_packet_review_title": "Review required before continuing",
-        "blocked_packet_resolve_issue": "Resolve issue"
+        "blocked_packet_resolve_issue": "Resolve issue",
+        "workflow_view_details": "View details",
+        "workflow_requirements_remaining": "{count} requirements remain",
+        "workflow_resolve_issues": "Resolve issues"
     }
 }

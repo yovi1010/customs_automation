@@ -8,10 +8,12 @@ from types import SimpleNamespace
 from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
+from app.i18n import t
 from app.pages.batch.fasthtml_routes import (
     DeclarationWorkflowStage,
     ProgressiveReviewTable,
     WorkflowHeader,
+    WorkflowPrimaryAction,
 )
 from customs_assistant.batch.action_readiness import ActionBlocker
 from customs_assistant.batch.document_intelligence.validation import (
@@ -23,11 +25,16 @@ from customs_assistant.batch.document_intelligence.validation import (
 from customs_assistant.batch.domain_failures import DecisionDomain, DomainFailureOutcome
 from customs_assistant.batch.models import BatchJob, JobStatus
 from customs_assistant.batch.workflow_navigation import (
+    BatchWorkflowNavigation,
     BatchWorkflowStage,
+    WorkflowIssue,
     WorkflowStepState,
     _issues,
     build_batch_workflow_navigation,
     build_batch_workflow_stepper,
+)
+from customs_assistant.batch.workflow_navigation import (
+    WorkflowPrimaryAction as WorkflowPrimaryActionModel,
 )
 from tests.batch_session_scope import bind_job_to_client
 from tests.test_customs_decision_table_projection import _ready_job, _resolved_job
@@ -192,7 +199,8 @@ def test_missing_aggregate_metadata_keeps_decisions_accessible_with_exact_blocke
     assert navigation.stage is BatchWorkflowStage.CUSTOMS_DECISIONS
     assert navigation.primary_action.allowed is False
     assert "Aggregate declaration readiness has not been calculated" in html
-    assert "Fields: declaration.approval" in html
+    assert "Fields: declaration.approval" not in html
+    assert t("batch.workflow_view_details") in html
     assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
 
 
@@ -294,3 +302,43 @@ def test_disabled_action_uses_existing_source_resolution_route_and_line_metadata
     assert "Review 1 required decisions" in html
     assert "Resolve issues" in html
     assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert "Fields:" not in html
+    assert t("batch.workflow_view_details") in html
+
+
+def test_requirement_details_strip_backend_field_and_line_metadata() -> None:
+    """The collapsed requirements list keeps only reviewer-facing copy."""
+
+    job = BatchJob(job_id="sanitized-requirements")
+    navigation = BatchWorkflowNavigation(
+        stage=BatchWorkflowStage.CUSTOMS_DECISIONS,
+        issue_count=1,
+        issues=[],
+        primary_action=WorkflowPrimaryActionModel(
+            label="Review required decision",
+            allowed=False,
+            href=f"/batch/packet-review/{job.job_id}/surface",
+            blockers=[
+                WorkflowIssue(
+                    reason_code="origin.review_required",
+                    message=(
+                        "Choose the applicable origin treatment. "
+                        "Lines: decl-line-001 Fields: origin.action.agreement_selection"
+                    ),
+                    domain="origin",
+                    affected_line_ids=["decl-line-001"],
+                    field_keys=["origin.action.agreement_selection"],
+                )
+            ],
+        ),
+    )
+
+    html = to_xml(WorkflowPrimaryAction(job, navigation))
+
+    assert "Choose the applicable origin treatment." in html
+    assert "Lines:" not in html
+    assert "Fields:" not in html
+    assert "origin.action.agreement_selection" not in html
+    assert "decl-line-001" not in html
+    assert "<details" in html
+    assert t("batch.workflow_view_details") in html

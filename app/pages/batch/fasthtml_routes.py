@@ -1771,23 +1771,7 @@ def WorkflowPrimaryAction(
 
     action = navigation.primary_action
     issue_rows = [
-        Li(
-            issue.message,
-            Small(
-                " ".join(
-                    value
-                    for value in (
-                        f"Lines: {', '.join(issue.affected_line_ids)}" if issue.affected_line_ids else "",
-                        f"Fields: {', '.join(issue.field_keys)}" if issue.field_keys else "",
-                    )
-                    if value
-                ),
-                cls="d-block text-muted",
-            )
-            if issue.affected_line_ids or issue.field_keys
-            else None,
-            cls="small",
-        )
+        Li(_workflow_requirement_text(issue.message), cls="small")
         for issue in action.blockers
     ]
     button = (
@@ -1803,17 +1787,41 @@ def WorkflowPrimaryAction(
     )
     return Div(
         button,
-        Div(
-            Strong(f"{len(action.blockers)} requirements remain", cls="small d-block mt-2"),
-            Ul(*issue_rows, cls="mb-2 ps-3") if issue_rows else None,
-            A("Resolve issues", href=action.href, cls="small"),
-            cls="small",
+        Details(
+            Summary(t("batch.workflow_view_details"), cls="small fw-semibold"),
+            Div(
+                Strong(
+                    t("batch.workflow_requirements_remaining").format(
+                        count=len(action.blockers)
+                    ),
+                    cls="small d-block mt-2",
+                ),
+                Ul(*issue_rows, cls="mb-2 ps-3") if issue_rows else None,
+                cls="small",
+            ),
+            cls="mt-2",
+        )
+        if action.blockers
+        else None,
+        A(
+            t("batch.workflow_resolve_issues"),
+            href=action.href,
+            cls="small mt-2 d-inline-block",
         )
         if action.blockers
         else None,
         cls="vibe-workflow-primary-action mb-3",
         data_workflow_primary_action=navigation.stage.value,
     )
+
+
+_WORKFLOW_REQUIREMENT_METADATA = re.compile(r"\s*(?:Lines|Fields):.*$", re.IGNORECASE)
+
+
+def _workflow_requirement_text(message: str) -> str:
+    """Return reviewer-facing requirement copy without schema metadata."""
+
+    return _WORKFLOW_REQUIREMENT_METADATA.sub("", message).strip()
 
 
 def DeclarationWorkflowStage(job_id: str, job: BatchJob) -> object:

@@ -1248,6 +1248,9 @@
         "blocked_packet_normalized_count": "Прегледани/нормализирани редове: {count}",
         "blocked_packet_sources_conflict_title": "Одобрените източници си противоречат",
         "blocked_packet_review_title": "Нужен е преглед преди продължаване",
-        "blocked_packet_resolve_issue": "Разреши проблема"
+        "blocked_packet_resolve_issue": "Разреши проблема",
+        "workflow_view_details": "Виж детайли",
+        "workflow_requirements_remaining": "Остават {count} изисквания",
+        "workflow_resolve_issues": "Разреши проблемите"
     }
 }
