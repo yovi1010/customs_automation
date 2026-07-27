@@ -16,8 +16,11 @@ from app.pages.batch.fasthtml_routes import PacketReviewSummaryPanel
 from app.routes.batch_review_surface import (
     build_packet_review_decision_history,
     build_packet_review_decisions,
+    _packet_review_document_correction_href_for_document,
 )
 from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentRecord,
     DocumentValidationStatus,
     PacketReviewIssueSection,
     PacketReviewStatus,
@@ -151,6 +154,27 @@ def test_decision_choices_require_structured_source_bound_values() -> None:
 
     assert decision.kind == "correct_value"
     assert decision.evidence == ()
+
+
+def test_document_correction_link_opens_only_the_affected_document() -> None:
+    """A packet issue must not force a second pass over already approved files."""
+
+    job = BatchJob(
+        job_id="scoped-document-review",
+        document_bundle=DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    document_id="cmr-document",
+                    filename="cmr.pdf",
+                    source_file_id=42,
+                )
+            ]
+        ),
+    )
+
+    href = _packet_review_document_correction_href_for_document("cmr.pdf", job=job)
+
+    assert href == "/batch/ocr/review/42?sources=true&scope=document"
 
 
 def test_workspace_renders_inline_decision_choices_and_source_navigation() -> None:

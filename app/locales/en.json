@@ -916,6 +916,8 @@
         "packet_decision_correction_required": "Enter a corrected value for this field.",
         "packet_decision_action_unsupported": "Unsupported packet review decision action.",
         "packet_decision_document_control_required": "Correct this decision in the cited document review control.",
+        "packet_workspace_source_text_unavailable": "Readable OCR text is unavailable for this page. Open the original document to verify it visually.",
+        "packet_workspace_open_source_document": "Open this document",
         "packet_decision_audit_reason": "Reviewer resolved a source-grounded packet decision.",
         "packet_decision_auto_approval_reason": "Reviewer completed all source-grounded packet decisions.",
         "customs_decision_review": "Review",

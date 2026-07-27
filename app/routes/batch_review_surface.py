@@ -627,7 +627,11 @@ def _packet_review_document_correction_href_for_document(
         ),
         None,
     )
-    return f"/batch/ocr/review/{source_file_id}" if source_file_id is not None else "/batch"
+    return (
+        f"/batch/ocr/review/{source_file_id}?sources=true&scope=document"
+        if source_file_id is not None
+        else "/batch"
+    )
 
 
 def _packet_review_document_ids(job: BatchJob) -> dict[str, str]:
@@ -698,6 +702,10 @@ def build_packet_review_surface(
             pages=tuple(sorted(set(document.page_range)))
             or tuple(page for page, _ in _page_text(artifacts.get(document.segment_id or document.filename))),
             page_text=_page_text(artifacts.get(document.segment_id or document.filename)),
+            source_href=_packet_review_document_correction_href_for_document(
+                document.filename,
+                job=job,
+            ),
         )
         for document in sorted(bundle.documents if bundle else [], key=lambda item: item.segment_id or item.filename)
     )

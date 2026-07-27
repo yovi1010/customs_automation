@@ -15982,6 +15982,7 @@ def OcrVerificationPanel(
     batch_confirmable_file_ids: set[int] | None = None,
     draft_revision: int | None = None,
     draft_revisions: dict[int, int | None] | None = None,
+    review_scope: Literal["packet", "document"] = "packet",
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -15998,7 +15999,8 @@ def OcrVerificationPanel(
     active_file = next((f for f in files if f["id"] == active_file_id), None)
     if active_file is None:
         return Div("File not found", cls="alert alert-danger")
-    active_index = files.index(active_file)
+    display_files = [active_file] if review_scope == "document" else files
+    display_active_index = display_files.index(active_file)
     confirmed_ids = set(confirmed_file_ids or set())
     confirmed_ids.update(
         file_id
@@ -16024,7 +16026,7 @@ def OcrVerificationPanel(
     # are hidden via display:none and their PDF.js viewer is lazily initialised on
     # first show, avoiding any network round-trips when the user switches tabs.
     pdf_panes = []
-    for f in files:
+    for f in display_files:
         is_active_pane = f["id"] == active_file_id
         fid = f["id"]
         ext = f["filename"].split(".")[-1].lower()
@@ -16464,8 +16466,8 @@ if (!window.__pdfDragHandlers[{fid}]) {{
     ocr_text = extracted_text or ""
     confirm_label = t("ocr.confirm_next")
     active_document_label = t("ocr.document_select_option").format(
-        current=active_index + 1,
-        total=len(files),
+        current=display_active_index + 1,
+        total=len(display_files),
         filename=active_file["filename"],
     )
     incoming_review_state = {
@@ -16576,7 +16578,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                         Span(
                                             t("ocr.document_select_option").format(
                                                 current=idx + 1,
-                                                total=len(files),
+                                                total=len(display_files),
                                                 filename=f["filename"],
                                             ),
                                             cls="vibe-verify-document-option-text",
@@ -16590,14 +16592,14 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                         data_batch_ocr_doc_option="true",
                                         data_file_id=str(f["id"]),
                                         data_index=str(idx + 1),
-                                        data_total=str(len(files)),
+                                        data_total=str(len(display_files)),
                                         data_filename=f["filename"],
                                         data_upload_primary=(
                                             "true" if bool(f.get("is_primary")) else None
                                         ),
                                         data_label=t("ocr.document_select_option").format(
                                             current=idx + 1,
-                                            total=len(files),
+                                            total=len(display_files),
                                             filename=f["filename"],
                                         ),
                                         data_review_status=(
@@ -16605,7 +16607,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                         ),
                                         onclick="window.switchVerifyDocumentOption && window.switchVerifyDocumentOption(this)",
                                     )
-                                    for idx, f in enumerate(files)
+                                    for idx, f in enumerate(display_files)
                                 ],
                                 id="vibe-verify-document-menu",
                                 cls="dropdown-menu vibe-verify-document-menu",
@@ -16726,7 +16728,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         ),
         Script(
             "requestAnimationFrame(function(){"
-            f"if(window.switchVerifyTab) window.switchVerifyTab({active_file['id']}, {active_index + 1}, {len(files)});"
+            f"if(window.switchVerifyTab) window.switchVerifyTab({active_file['id']}, {display_active_index + 1}, {len(display_files)});"
             "});"
         ),
         cls="batch-verify-fragment",

@@ -244,6 +244,35 @@ def test_layout_artifact_enriches_source_span_polygon_and_page_text() -> None:
     assert surface.documents[0].page_text[0][1] == "INV-2026-001"
 
 
+def test_missing_layout_artifact_links_to_scoped_source_review() -> None:
+    """Unavailable retained OCR text must offer the exact source document."""
+
+    bundle = _bundle()
+    bundle.documents[0].source_file_id = 77
+    bundle.documents[0].page_range = [1]
+    ledger, log = initialize_packet_review_state(
+        packet_id="packet-layout-fallback",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    job = BatchJob(
+        job_id="packet-layout-fallback",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=log,
+    )
+
+    surface = build_packet_review_surface(job)
+    html = to_xml(render_packet_review_surface(surface))
+
+    assert surface.documents[0].source_href == (
+        "/batch/ocr/review/77?sources=true&scope=document"
+    )
+    assert "Layout text unavailable." not in html
+    assert 'href="/batch/ocr/review/77?sources=true&amp;scope=document"' in html
+
+
 def test_corrected_header_value_is_projected_with_original_source() -> None:
     bundle = _bundle()
     ledger, log = initialize_packet_review_state(packet_id="packet-1", owner_id="owner-1", bundle=bundle)

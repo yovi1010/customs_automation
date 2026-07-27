@@ -789,6 +789,35 @@ def test_reopened_ocr_review_traverses_every_document_even_when_confirmed(
     assert "findNextUnconfirmedBatchOcrDocument" not in main_source
 
 
+def test_scoped_ocr_review_renders_only_the_affected_document(monkeypatch) -> None:
+    """Issue-driven document review must preserve all other packet approvals."""
+
+    files = [
+        {"id": idx, "filename": f"document_{idx}.pdf", "is_primary": idx == 2}
+        for idx in range(1, 4)
+    ]
+    review_state = {
+        idx: {"field_document_review_confirmed": "true"}
+        for idx in range(1, 4)
+    }
+    monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _sid: files)
+
+    html = to_xml(
+        OcrVerificationPanel(
+            active_file_id=2,
+            extracted_text="COMMERCIAL INVOICE",
+            session_id="scoped-review",
+            review_state=review_state,
+            review_scope="document",
+        )
+    )
+
+    assert html.count('data-batch-ocr-doc-option="true"') == 1
+    assert 'data-file-id="2"' in html
+    assert 'data-file-id="1"' not in html
+    assert 'data-file-id="3"' not in html
+
+
 def test_ocr_review_final_submit_gate_resets_after_htmx_failure() -> None:
     """A failed final HTMX submit should not leave the finish button inert."""
 
