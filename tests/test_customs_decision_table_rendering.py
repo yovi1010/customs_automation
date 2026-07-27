@@ -62,6 +62,7 @@ def test_missing_freight_renders_provisional_base_and_direct_input_action() -> N
 
     set_lang("en")
     job = _resolved_job()
+    job.items[0] = job.items[0].model_copy(update={"approved": True})
     result = job.declaration_valuation_worksheet.lines[0].valuation_result
     result.transaction_value = Decimal("20250.00")
     result.customs_value = Decimal("0")
@@ -94,16 +95,23 @@ def test_unavailable_or_unapproved_rows_do_not_render_customs_decision_table() -
     assert "Open goods review" not in html
 
 
-def test_final_customs_decision_table_remains_visible_while_working_row_awaits_approval() -> None:
-    """Available decisions stay visible while the reviewer finishes the row."""
+def test_final_customs_decision_table_stays_hidden_while_working_row_needs_review() -> None:
+    """Future-state decisions stay hidden while the reviewer finishes the row."""
 
     job = _resolved_job()
+    job.items[0] = job.items[0].model_copy(
+        update={
+            "clarification_needed": "Confirm the product description.",
+            "resolution_status": "pending",
+        }
+    )
 
-    html = to_xml(CustomsDecisionTable(job.job_id, job))
+    component = CustomsDecisionTable(job.job_id, job)
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
 
-    assert 'id="customs-decisions-table"' in html
-    assert "3901209000" in html
-    assert "Open goods review" not in html
+    assert component is None
+    assert 'id="customs-decisions-table"' not in html
+    assert 'id="review-ag-grid"' in html
 
 
 def test_customs_decision_projection_route_rejects_cross_owner_access(
