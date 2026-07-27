@@ -1023,7 +1023,11 @@ def test_packet_review_queue_card_targets_single_batch_row(
 
     assert response.status_code == 200
     assert "114 EUR" in response.text
-    assert 'window.openBatchPacketQueueItem("packet-card-target", 0, "valuation", "invoice.tax_amount", 72, false)' in response.text
+    assert (
+        'window.openBatchPacketQueueItem("packet-card-target", 0, '
+        '"valuation", "invoice.tax_amount", 72, 1, false)'
+        in response.text
+    )
     assert (
         "'/batch/packet-review/document/' + encodeURIComponent(fileId)"
         in response.text
@@ -1065,11 +1069,11 @@ def test_packet_review_fallback_prefers_linked_primary_ocr_source(
     assert app_main._packet_review_fallback_document_file_id(job) == 22
 
 
-def test_orphan_packet_action_opens_the_linked_ocr_source(
+def test_orphan_packet_action_opens_linked_document_in_place(
     packet_review_client: tuple[TestClient, object],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A pre-snapshot queue card should open its linked primary OCR source."""
+    """A pre-snapshot queue card should open its linked source without navigation."""
 
     import app.main as app_main
 
@@ -1112,18 +1116,10 @@ def test_orphan_packet_action_opens_the_linked_ocr_source(
     assert response.status_code == 200
     assert t("batch.review_issue_line_extraction_consequence") in response.text
     assert t("batch.packet_queue_open_document") in response.text
-    assert (
-        'href="/batch/ocr/review/72?sources=true&amp;scope=document"'
-        in response.text
-    )
-    assert 'hx-get="/batch/packet-review/document/72"' not in response.text
-    assert 'hx-target="#detail-panel-container"' not in response.text
-    assert 'hx-swap="outerHTML"' not in response.text
-    assert (
-        'window.openBatchPacketQueueItem("packet-orphan-action", -1, '
-        '"classification", "", 72, false)'
-        not in response.text
-    )
+    assert 'href="/batch/ocr/review/72' not in response.text
+    assert 'hx-get="/batch/packet-review/document/72?page=1"' in response.text
+    assert 'hx-target="#detail-panel-container"' in response.text
+    assert 'hx-swap="outerHTML"' in response.text
     assert 'hx-get="/batch/packet-review/packet-orphan-action/surface"' not in response.text
     assert "documentFileId !== null" in response.text
     assert "Отвори работната повърхност за преглед" in response.text
@@ -1186,14 +1182,14 @@ def test_packet_document_action_returns_session_owned_pdf_side_panel(
         ),
     )
 
-    response = client.get("/batch/packet-review/document/72")
+    response = client.get("/batch/packet-review/document/72?page=3")
 
     assert response.status_code == 200
     assert 'id="detail-panel-container"' in response.text
     assert 'data-packet-document-file-id="72"' in response.text
-    assert 'src="/batch/file/72/stream"' in response.text
+    assert 'src="/batch/file/72/stream#page=3"' in response.text
     assert 'title="cmr.pdf"' in response.text
-    assert 'href="/batch/ocr/review/72"' in response.text
+    assert 'href="/batch/ocr/review/72"' not in response.text
 
     missing_response = client.get("/batch/packet-review/document/73")
     assert missing_response.status_code == 404
