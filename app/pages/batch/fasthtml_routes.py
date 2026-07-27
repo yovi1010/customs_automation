@@ -4991,7 +4991,7 @@ def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
     }
 
 
-def CustomsDecisionTable(job_id: str, job: BatchJob) -> object:
+def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
     """Render the snapshot-bound four-output Customs Decisions table.
 
     The component deliberately consumes the pure table projection instead of
@@ -4999,8 +4999,8 @@ def CustomsDecisionTable(job_id: str, job: BatchJob) -> object:
     """
 
     projection = build_customs_decision_table(job)
-    if projection.status != "ready":
-        return _customs_decision_table_unavailable(job_id, projection)
+    if projection.status != "ready" or _has_unapproved_working_rows(job):
+        return None
     indices = {
         item.line_id: index
         for index, item in enumerate(job.items)
@@ -5056,62 +5056,11 @@ def CustomsDecisionTable(job_id: str, job: BatchJob) -> object:
     )
 
 
-def _customs_decision_table_unavailable(
-    job_id: str,
-    projection: CustomsDecisionTableProjection,
-) -> object:
-    """Render a safe empty state when declaration lines cannot be projected."""
+def _has_unapproved_working_rows(job: BatchJob) -> bool:
+    """Return whether the extracted-goods workbench still needs approval."""
 
-    reason_codes = projection.blocker_reason_codes
-    return Div(
-        Div(
-            Div(
-                H3("Customs Decisions", cls="h5 mb-1"),
-                P(
-                    "Classification rows will appear after approved declaration lines are available.",
-                    cls="text-muted small mb-0",
-                ),
-            ),
-            A(
-                "Open goods review",
-                href=f"/batch/packet-review/{job_id}/surface",
-                cls="btn btn-sm btn-outline-secondary",
-            ),
-            cls="d-flex justify-content-between align-items-start gap-3 mb-3",
-        ),
-        Div(
-            Table(
-                Thead(
-                    Tr(
-                        Th("Goods", scope="col"),
-                        Th("TARIC code", scope="col"),
-                        Th("Origin", scope="col"),
-                        Th("Customs duty", scope="col"),
-                        Th("Customs value", scope="col"),
-                        Th("Declaration status", scope="col"),
-                    )
-                ),
-                Tbody(
-                    Tr(
-                        Td(
-                            Div(
-                                Strong("No classification rows are available yet."),
-                                _customs_decision_reason(reason_codes),
-                            ),
-                            colspan="6",
-                        )
-                    )
-                ),
-                cls="table table-sm align-middle mb-0",
-            ),
-            cls="table-responsive",
-        ),
-        cls="review-table-card mt-3 p-3",
-        id="customs-decisions-table",
-        data_status=projection.status,
-        data_snapshot_id=projection.source_snapshot_id,
-        data_snapshot_sha256=projection.source_snapshot_sha256,
-    )
+    items = tuple(job.items)
+    return bool(items) and any(not item.approved for item in items)
 
 
 def _customs_decision_table_row(
