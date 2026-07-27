@@ -255,7 +255,8 @@ def test_origin_failure_preserves_available_taric_value_and_duty() -> None:
 def test_missing_freight_keeps_taric_and_origin_visible_without_false_zero_value() -> None:
     job = _resolved_job()
     valuation = job.declaration_valuation_worksheet.lines[0].valuation_result
-    valuation.customs_value = None
+    valuation.transaction_value = Decimal("125.50")
+    valuation.customs_value = Decimal("0")
     valuation.finality = "requires_input"
     valuation.missing_information = ("valuation.freight_required",)
 
@@ -263,10 +264,57 @@ def test_missing_freight_keeps_taric_and_origin_visible_without_false_zero_value
 
     assert row.taric.code == "3901209000"
     assert row.origin.country_code == "DE"
-    assert row.customs_value.amount is None
+    assert row.customs_value.amount == Decimal("125.50")
+    assert row.customs_value.provisional is True
     assert row.customs_value.state is CustomsDecisionCellState.REQUIRES_INPUT
     assert "valuation.freight_required" in row.customs_value.reason_codes
+    assert row.duty.amount == Decimal("0")
+
+
+def test_official_atr_rate_remains_visible_while_applicability_needs_review() -> None:
+    """A selected official customs-union measure must not become 'unavailable'."""
+
+    job = _resolved_job()
+    line_id = job.normalized_declaration_lines[0].line_id
+    treatment = job.declaration_origin_preferences[0].duty_treatment_result
+    treatment.status = "requires_review"
+    treatment.duty_rate = None
+    treatment.duty_amount = None
+    treatment.duty_due_final = None
+    treatment.review_required = True
+    treatment.required_actions = ["customs_procedure"]
+    job.declaration_valuation_worksheet.lines[0].duty.duty_rate = None
+    job.declaration_valuation_worksheet.lines[0].duty.duty_amount = None
+    job.declaration_taric_enrichments = [
+        SimpleNamespace(
+            line_id=line_id,
+            status="not_checked",
+            discovery_status="checked",
+            applicability_status="needs_review",
+            effective_duty_rate=0.0,
+            selected_measure_type_id=106,
+            selected_measure_description="Customs Union Duty",
+            selected_measure_regulation_id="R123",
+            measure_source="eu_taric_soap",
+            failure_reason="Confirm the customs procedure.",
+        )
+    ]
+    _mark_current_artifacts(
+        job,
+        DerivedArtifactKind.CLASSIFICATION,
+        DerivedArtifactKind.ORIGIN,
+        DerivedArtifactKind.TARIC_NTM,
+        DerivedArtifactKind.VALUATION,
+        DerivedArtifactKind.DUTY,
+        DerivedArtifactKind.READINESS,
+    )
+
+    row = build_customs_decision_table(job).rows[0]
+
+    assert row.duty.rate_percent == Decimal("0")
     assert row.duty.amount is None
+    assert row.duty.state is CustomsDecisionCellState.NEEDS_REVIEW
+    assert "customs_procedure" in row.duty.reason_codes
 
 
 def test_taric_outage_keeps_classification_origin_and_value_visible() -> None:

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
 import app.main as app_main
+from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import CustomsDecisionTable, ProgressiveReviewTable
 from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
 from customs_assistant.batch.models import BatchJob, JobStatus
@@ -52,6 +55,26 @@ def test_rendered_cells_expose_text_status_reason_domain_links_and_source_view()
     assert f"/batch/packet-review/{job.job_id}/surface" in html
     assert "View source" in html
     assert "raw OCR" not in html.casefold()
+
+
+def test_missing_freight_renders_provisional_base_and_direct_input_action() -> None:
+    """The result table must never present a blocked valuation as EUR 0.00."""
+
+    set_lang("en")
+    job = _resolved_job()
+    result = job.declaration_valuation_worksheet.lines[0].valuation_result
+    result.transaction_value = Decimal("20250.00")
+    result.customs_value = Decimal("0")
+    result.finality = "requires_input"
+    result.review_required = True
+    result.missing_information = ("freight_to_eu_border",)
+
+    html = to_xml(CustomsDecisionTable(job.job_id, job))
+
+    assert "20,250.00 EUR" in html
+    assert "Provisional transaction-value base" in html
+    assert "Enter required data" in html
+    assert "Shipment customs value: 0.00" not in html
 
 
 def test_unavailable_or_unapproved_rows_do_not_render_customs_decision_table() -> None:

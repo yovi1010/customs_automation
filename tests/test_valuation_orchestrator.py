@@ -712,6 +712,32 @@ async def test_standard_order_returns_d_sentinel(orchestrator, mock_calculator, 
 
 
 @pytest.mark.asyncio
+async def test_fca_missing_freight_preserves_transaction_value_as_provisional_base(
+    orchestrator,
+) -> None:
+    """Missing Article 71 additions must not be rendered as a zero customs value."""
+
+    input_data = ValuationInput(
+        base_price=Decimal("20250.00"),
+        currency="EUR",
+        invoice_date=date(2024, 3, 11),
+        incoterm="FCA",
+        incoterm_named_place="ISTANBUL",
+        valuation_execution_mode="batch_filing",
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "3904100080"
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.finality == "requires_input"
+    assert result.customs_value == Decimal("0")
+    assert result.provisional_customs_value == Decimal("20250.00")
+    assert result.transaction_value == Decimal("20250.00")
+    assert "freight_to_eu_border" in result.missing_information
+
+
+@pytest.mark.asyncio
 async def test_reverse_d_e_log_note(orchestrator, mock_calculator, mock_historical_repo):
     """Reversal request is logged in result notes."""
     input_data = ValuationInput(

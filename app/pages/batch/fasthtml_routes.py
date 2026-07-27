@@ -5110,7 +5110,11 @@ def _customs_decision_cell_content(
     state_text = getattr(state, "value", state).replace("_", " ")
     action = (
         Button(
-            "Review",
+            (
+                t("batch.customs_decision_enter_required_data")
+                if state is CustomsDecisionCellState.REQUIRES_INPUT
+                else t("batch.customs_decision_review")
+            ),
             type="button",
             cls="btn btn-link btn-sm p-0 mt-1",
             hx_get=f"/batch/item/{job_id}/{item_index}/detail?active_tab={active_tab}",
@@ -5128,6 +5132,12 @@ def _customs_decision_cell_content(
             aria_label=f"Status: {state_text}",
         ),
         _customs_decision_reason(getattr(cell, "reason_codes", ())),
+        Small(
+            t("batch.customs_decision_provisional_value"),
+            cls="text-warning-emphasis d-block mt-1",
+        )
+        if getattr(cell, "provisional", False)
+        else None,
         action,
     )
 
@@ -5171,13 +5181,18 @@ def _customs_decision_summary(projection: CustomsDecisionTableProjection) -> obj
     total = f"{summary.shipment_customs_value:,.2f}"
     if summary.currency:
         total = f"{total} {summary.currency}"
-    detail = (
-        "Line allocations reconcile to the shipment total."
-        if summary.line_allocations_reconciled
-        else (summary.reason_codes[0] if summary.reason_codes else "Line allocations need review.")
-    )
+    if summary.provisional:
+        detail = t("batch.customs_decision_provisional_summary")
+    elif summary.line_allocations_reconciled:
+        detail = "Line allocations reconcile to the shipment total."
+    else:
+        detail = summary.reason_codes[0] if summary.reason_codes else "Line allocations need review."
     return Div(
-        Strong(f"Shipment customs value: {total}"),
+        Strong(
+            f"{t('batch.customs_decision_provisional_base')}: {total}"
+            if summary.provisional
+            else f"Shipment customs value: {total}"
+        ),
         Span(detail, cls="text-muted small ms-2"),
         cls="small mt-2",
     )
