@@ -12020,6 +12020,35 @@ body.packet-review-open {
     display: none !important;
 }
 
+.vibe-packet-complete-state {
+    align-items: center !important;
+    background: #F0FDF4 !important;
+    border: 1px solid #BBF7D0 !important;
+    border-radius: 8px !important;
+    display: flex !important;
+    gap: 12px !important;
+    padding: 20px !important;
+}
+
+.vibe-packet-complete-state .vibe-packet-section-title {
+    color: #166534 !important;
+    margin-bottom: 12px !important;
+}
+
+.vibe-packet-complete-icon {
+    align-items: center !important;
+    background: #DCFCE7 !important;
+    border-radius: 50% !important;
+    color: #166534 !important;
+    display: inline-flex !important;
+    flex: 0 0 auto !important;
+    font-size: 18px !important;
+    font-weight: 700 !important;
+    height: 32px !important;
+    justify-content: center !important;
+    width: 32px !important;
+}
+
 .vibe-packet-section-heading {
     gap: 8px !important;
     justify-content: space-between !important;

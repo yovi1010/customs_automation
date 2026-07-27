@@ -394,6 +394,31 @@ def render_packet_review_surface(
 def _approval_triage_panel(surface: PacketReviewSurface, *, hidden: bool) -> object:
     """Render material review items as one compact, ordered action list."""
 
+    if not surface.approval_blockers and not surface.blocker_ids and not surface.review_issue_ids:
+        return Section(
+            Div(
+                Span("✓", aria_hidden="true", cls="vibe-packet-complete-icon"),
+                Div(
+                    H3(
+                        t("batch.packet_workspace_complete"),
+                        cls="vibe-packet-section-title",
+                    ),
+                    A(
+                        t("batch.packet_workspace_continue_to_decisions"),
+                        href=f"/batch/review/{surface.packet_id}",
+                        cls="vibe-packet-primary-action",
+                    ),
+                ),
+                cls="vibe-packet-complete-state",
+            ),
+            data_review_panel="issues",
+            hidden=hidden,
+            cls="vibe-packet-workspace-panel",
+            aria_label=t("batch.packet_approval_blockers"),
+            data_approval_gate_label=t("batch.packet_approval_gate"),
+            data_approval_blocker_count="0",
+        )
+
     return Section(
         Div(
             H3(t("batch.packet_workspace_tab_issues"), cls="vibe-packet-section-title"),
