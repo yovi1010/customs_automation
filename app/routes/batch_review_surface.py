@@ -138,6 +138,7 @@ def build_packet_review_decisions(job: BatchJob) -> tuple[PacketReviewDecision, 
         item
         for item in (queue.items if queue is not None else ())
         if item.status not in _RESOLVED_DECISION_STATUSES
+        and not _ocr_review_satisfied_by_document_confirmation(item, job)
     ]
     grouped: dict[tuple[str, str, str], list[ReviewQueueItem]] = {}
     for item in open_items:
@@ -175,6 +176,37 @@ def build_packet_review_decisions(job: BatchJob) -> tuple[PacketReviewDecision, 
                 item.decision_id,
             ),
         )
+    )
+
+
+def _ocr_review_satisfied_by_document_confirmation(
+    item: ReviewQueueItem,
+    job: BatchJob,
+) -> bool:
+    """Return whether a document approval already satisfies one OCR-routing item."""
+
+    if (
+        item.source_type != "ocr_quality"
+        or item.field_keys != ["ocr.routing"]
+        or not item.affected_documents
+        or job.document_bundle is None
+    ):
+        return False
+    confirmed_document_names = {
+        str(name).strip().casefold()
+        for document in job.document_bundle.documents
+        if document.reviewer_confirmed
+        for name in (
+            document.filename,
+            document.parent_filename,
+            document.document_id,
+            document.segment_id,
+        )
+        if str(name or "").strip()
+    }
+    return all(
+        document.strip().casefold() in confirmed_document_names
+        for document in item.affected_documents
     )
 
 

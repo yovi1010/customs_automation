@@ -156,6 +156,40 @@ def test_decision_choices_require_structured_source_bound_values() -> None:
     assert decision.evidence == ()
 
 
+def test_confirmed_document_ocr_review_is_not_an_active_decision() -> None:
+    """Approving a document must satisfy its OCR-routing review exactly once."""
+
+    job = BatchJob(
+        job_id="confirmed-ocr-review",
+        document_bundle=DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    document_id="atr-document",
+                    filename="a_tr.pdf#pages=1",
+                    reviewer_confirmed=True,
+                )
+            ]
+        ),
+        packet_review_queue=ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id="ocr_routing_review:a_tr.pdf#pages=1",
+                    source_type="ocr_quality",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.CERTIFICATES,
+                    title="OCR quality review",
+                    message="Review the scanned document.",
+                    affected_documents=["a_tr.pdf#pages=1"],
+                    field_keys=["ocr.routing"],
+                )
+            ],
+            review_required_count=1,
+        ),
+    )
+
+    assert build_packet_review_decisions(job) == ()
+
+
 def test_document_correction_link_opens_only_the_affected_document() -> None:
     """A packet issue must not force a second pass over already approved files."""
 

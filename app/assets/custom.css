@@ -12363,6 +12363,26 @@ body.packet-review-open {
     padding: 8px 16px !important;
 }
 
+.vibe-packet-fact-confirm-form {
+    display: inline-block !important;
+    margin-right: 12px !important;
+}
+
+.vibe-packet-inline-confirm {
+    background: #FFFFFF !important;
+    border: 1px solid #2563EB !important;
+    border-radius: 6px !important;
+    color: #2563EB !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    min-height: 32px !important;
+    padding: 6px 10px !important;
+}
+
+.vibe-packet-inline-confirm:hover {
+    background: #EFF6FF !important;
+}
+
 .vibe-packet-subsection {
     background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;

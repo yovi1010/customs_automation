@@ -813,6 +813,24 @@ def _header_fact_row(surface: PacketReviewSurface, fact: ReviewFact) -> object:
             ),
         ),
         Td(
+            Form(
+                Hidden(name="expected_revision", value=str(surface.revision)),
+                Hidden(name="command_type", value=ReviewCommandType.CORRECT_FACT.value),
+                Hidden(name="target_id", value=fact.field_key),
+                Hidden(name="after_value", value=fact.value),
+                Hidden(name="reason", value="Reviewer confirmed the extracted value."),
+                Button(
+                    t("batch.packet_workspace_confirm_value"),
+                    type="submit",
+                    cls="vibe-packet-inline-confirm",
+                ),
+                hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+                hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+                hx_swap="outerHTML",
+                cls="vibe-packet-fact-confirm-form",
+            )
+            if fact.state != "confirmed" and bool(fact.value)
+            else None,
             Details(
                 Summary(
                     f"✎ {t('batch.packet_workspace_edit')}",
