@@ -8817,7 +8817,7 @@ async def post(request, job_id: str, session=None):
         return Response(
             content="",
             media_type="text/html",
-            headers={"HX-Redirect": f"/batch/status/{job_id}"},
+            headers={"HX-Redirect": f"/batch/review/{job_id}"},
         )
     if (
         is_packet_approval
@@ -8905,7 +8905,7 @@ async def post(request, job_id: str, session=None):
         return Response(
             content="",
             media_type="text/html",
-            headers={"HX-Redirect": f"/batch/status/{job_id}"},
+            headers={"HX-Redirect": f"/batch/review/{job_id}"},
         )
     return render_packet_review_surface(
         build_packet_review_surface(
@@ -9078,7 +9078,7 @@ async def post(request, job_id: str, session=None):
             return Response(
                 content="",
                 media_type="text/html",
-                headers={"HX-Redirect": f"/batch/status/{job_id}"},
+                headers={"HX-Redirect": f"/batch/review/{job_id}"},
             )
     else:
         _save_authorized_batch_job(job)
