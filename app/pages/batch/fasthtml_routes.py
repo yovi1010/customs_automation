@@ -13764,6 +13764,7 @@ _PACKET_REVIEW_FIELD_LABELS_BG = {
     "party.seller": "Продавач",
     "party.exporter": "Износител",
     "party.consignee": "Получател",
+    "party.shipper": "Изпращач",
     "currency.transaction_currency": "Валута",
     "currency.freight_currency": "Валута",
     "incoterm.code": "Incoterm",
@@ -13774,6 +13775,7 @@ _PACKET_REVIEW_FIELD_LABELS_BG = {
     "country.manufacturer_country": "Държава на производство",
     "origin.claimed_origin": "Деклариран произход",
     "origin.proof_type": "Доказателство за произход",
+    "certificate.goods_rows": "Стоки, обхванати от сертификата",
     "reference.invoice_number": "Референция към фактура",
     "reference.transport_reference": "Транспортна референция",
     "transport.container_number": "Контейнер",
@@ -13801,6 +13803,7 @@ _PACKET_REVIEW_FIELD_LABELS_EN = {
     "party.seller": "Seller",
     "party.exporter": "Exporter",
     "party.consignee": "Consignee",
+    "party.shipper": "Shipper",
     "currency.transaction_currency": "Currency",
     "currency.freight_currency": "Currency",
     "incoterm.code": "Incoterm",
@@ -13811,6 +13814,7 @@ _PACKET_REVIEW_FIELD_LABELS_EN = {
     "country.manufacturer_country": "Manufacturing country",
     "origin.claimed_origin": "Claimed origin",
     "origin.proof_type": "Origin proof",
+    "certificate.goods_rows": "Goods covered by certificate",
     "reference.invoice_number": "Invoice reference",
     "reference.transport_reference": "Transport reference",
     "transport.container_number": "Container",
@@ -15282,7 +15286,10 @@ def _packet_review_queue_item_card(
         detail_action = A(
             Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
             Span(t("batch.packet_queue_open_document"), cls="vibe-packet-triage-cta-text"),
-            href=f"/batch/ocr/review/{target_document_id}",
+            href=(
+                f"/batch/ocr/review/{target_document_id}"
+                "?sources=true&scope=document"
+            ),
             cls="vibe-packet-triage-cta",
             onclick="event.stopPropagation();",
         )
