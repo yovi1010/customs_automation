@@ -6,7 +6,9 @@ from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
 import app.main as app_main
-from app.pages.batch.fasthtml_routes import CustomsDecisionTable
+from app.pages.batch.fasthtml_routes import CustomsDecisionTable, ProgressiveReviewTable
+from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
+from customs_assistant.batch.models import BatchJob, JobStatus
 
 from .test_customs_decision_table_projection import _resolved_job
 
@@ -47,6 +49,23 @@ def test_rendered_cells_expose_text_status_reason_domain_links_and_source_view()
     assert f"/batch/packet-review/{job.job_id}/surface" in html
     assert "View source" in html
     assert "raw OCR" not in html.casefold()
+
+
+def test_zero_row_packet_shows_customs_decision_table_recovery_state() -> None:
+    """A packet-ready banner cannot leave the Customs Decisions stage blank."""
+
+    job = BatchJob(
+        job_id="zero-row-customs-decisions",
+        status=JobStatus.COMPLETE,
+        packet_review_summary=PacketReviewSummary(),
+    )
+
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert 'id="customs-decisions-table"' in html
+    assert "Classification rows will appear after approved declaration lines are available." in html
+    assert "customs_decisions.snapshot_not_checked" in html
+    assert 'vibe-step-text-active">Goods' in html
 
 
 def test_customs_decision_projection_route_rejects_cross_owner_access(
