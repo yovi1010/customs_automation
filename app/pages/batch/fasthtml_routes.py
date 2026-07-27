@@ -8441,9 +8441,6 @@ def PacketBlockerState(job_id: str, job: BatchJob) -> object:
     validation_report = _packet_blocker_validation_report(job)
     candidate_count = _extracted_candidate_count(job)
     normalized_count = len(job.normalized_declaration_lines)
-    has_packet_review = (
-        job.packet_review_summary is not None or job.packet_review_queue is not None
-    )
     return Div(
         WorkflowHeader("goods", job_id=job_id, job=job),
         Div(
@@ -8472,8 +8469,7 @@ def PacketBlockerState(job_id: str, job: BatchJob) -> object:
                     ),
                     cls="d-flex justify-content-center gap-2 flex-wrap mb-4",
                 ),
-                ValidationSummaryPanel(validation_report),
-                PacketReviewSummaryPanel(job) if has_packet_review else None,
+                PacketBlockerResolutionCards(job_id, validation_report),
                 Div(
                     A(
                         I(cls="bi bi-arrow-left me-1"),
@@ -8499,6 +8495,65 @@ def PacketBlockerState(job_id: str, job: BatchJob) -> object:
         ),
         CustomsDecisionTable(job_id, job),
     )
+
+
+def PacketBlockerResolutionCards(
+    job_id: str,
+    validation_report: DocumentValidationReport | None,
+) -> object:
+    """Render action-first blocker cards without source or backend detail."""
+
+    issues = (
+        [
+            issue
+            for issue in validation_report.issues
+            if not _validation_issue_is_ocr_noise(issue)
+        ]
+        if validation_report is not None
+        else []
+    )
+    if not issues:
+        issues = [
+            DocumentValidationIssue(
+                issue_id="generic_packet_review_required",
+                severity=DocumentValidationSeverity.BLOCKING,
+                message="",
+            )
+        ]
+
+    return Div(
+        *(
+            Div(
+                H4(_packet_blocker_card_title(issue), cls="h6 mb-2"),
+                P(
+                    _validation_message_text(issue),
+                    cls="mb-2",
+                ),
+                P(
+                    _validation_action_text(issue),
+                    cls="text-muted small mb-3",
+                ),
+                A(
+                    t("batch.blocked_packet_resolve_issue"),
+                    href=f"/batch/packet-review/{job_id}/surface",
+                    cls="btn btn-primary btn-sm",
+                ),
+                cls="vibe-packet-blocker-resolution-card",
+            )
+            for issue in issues
+        ),
+        cls="vibe-packet-blocker-resolution-list",
+        id="packet-blocker-resolution-cards",
+    )
+
+
+def _packet_blocker_card_title(issue: DocumentValidationIssue) -> str:
+    """Return a short, human-readable title for a blocker recovery card."""
+
+    code = stable_packet_review_issue_code(issue.issue_id)
+    if any(token in code for token in ("conflict", "mismatch", "disagreement")):
+        return t("batch.blocked_packet_sources_conflict_title")
+    return t("batch.blocked_packet_review_title")
 
 
 def ReviewTable(

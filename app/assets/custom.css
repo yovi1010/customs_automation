@@ -8000,6 +8000,20 @@ body > .review-table-card {
     line-height: 1.5 !important;
 }
 
+.vibe-packet-blocker-resolution-list {
+    display: grid !important;
+    gap: 8px !important;
+    margin-top: 24px !important;
+    text-align: left !important;
+}
+
+.vibe-packet-blocker-resolution-card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 16px !important;
+}
+
 /* ============================================
    BATCH VERIFY — PDF.JS VIEWER
    ============================================ */
