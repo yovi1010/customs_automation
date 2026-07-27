@@ -8649,7 +8649,7 @@ def get(
     except (ValueError, PermissionError) as exc:
         return PlainTextResponse(str(exc), status_code=404)
     return Div(
-        WorkflowHeader("goods", job_id=job_id),
+        WorkflowHeader("goods", job_id=job_id, job=job),
         render_packet_review_surface(
             surface,
             row_page=row_page,
@@ -9868,7 +9868,7 @@ def _bg415a_xml_setup_page(
     )
 
     return Div(
-        WorkflowHeader("declaration", job_id=job.job_id),
+        WorkflowHeader("declaration", job_id=job.job_id, job=job),
         Div(
             Div(
                 Div(

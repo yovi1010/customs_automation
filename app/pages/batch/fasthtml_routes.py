@@ -100,6 +100,7 @@ from customs_assistant.batch.workflow_navigation import (
     BatchWorkflowNavigation,
     BatchWorkflowStage,
     build_batch_workflow_navigation,
+    build_batch_workflow_stepper,
 )
 from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.batch.review_queue import (
@@ -1615,13 +1616,17 @@ def get_session_batch_files(session_id: str) -> list[dict[str, object]]:
     return batch_files.list_for_owner(session_id)
 
 
-def WorkflowHeader(active_step: str = "documents", job_id: str | None = None):
-    """Render the stable four-stage business workflow navigation."""
+def WorkflowHeader(
+    active_step: str = "documents",
+    job_id: str | None = None,
+    job: BatchJob | None = None,
+):
+    """Render the business workflow navigation with strict readiness gating."""
 
     steps = [
         ("documents", "Documents"),
-        ("goods", "Goods"),
-        ("customs_decisions", "Customs decisions"),
+        ("goods", "Verification"),
+        ("customs_decisions", "Classification & Value"),
         ("declaration", "Declaration"),
     ]
     aliases = {
@@ -1635,6 +1640,15 @@ def WorkflowHeader(active_step: str = "documents", job_id: str | None = None):
         (index for index, (key, _label) in enumerate(steps) if key == active_key),
         0,
     )
+    step_states = {}
+    if job is not None:
+        step_states = {
+            step.stage.value: step
+            for step in build_batch_workflow_stepper(
+                job,
+                active_stage=BatchWorkflowStage(active_key),
+            ).steps
+        }
     destinations = {
         "documents": "/batch",
         "goods": f"/batch/packet-review/{job_id}/surface" if job_id else None,
@@ -1643,12 +1657,20 @@ def WorkflowHeader(active_step: str = "documents", job_id: str | None = None):
     }
     step_elements = []
     for i, (key, label) in enumerate(steps):
-        if i == active_idx:
+        step = step_states.get(key)
+        state = step.state.value if step is not None else (
+            "active" if i == active_idx else "completed" if i < active_idx else "disabled"
+        )
+        enabled = step.enabled if step is not None else True
+        if state == "active":
             dot_cls = "vibe-step-dot-active"
             text_cls = "vibe-step-text-active"
-        elif i < active_idx:
+        elif state == "completed":
             dot_cls = "vibe-step-dot-completed"
             text_cls = "vibe-step-text-completed"
+        elif state == "attention":
+            dot_cls = "vibe-step-dot-attention"
+            text_cls = "vibe-step-text-attention"
         else:
             dot_cls = "vibe-step-dot-pending"
             text_cls = "vibe-step-text-pending"
@@ -1661,17 +1683,23 @@ def WorkflowHeader(active_step: str = "documents", job_id: str | None = None):
                         label,
                         href=destinations[key],
                         cls=f"vibe-step-label {text_cls}",
-                        aria_current="step" if i == active_idx else None,
+                        aria_current="step" if key == active_key else None,
                     )
-                    if destinations.get(key) and i != active_idx
+                    if destinations.get(key) and enabled and key != active_key
                     else Span(
                         label,
-                        cls=f"vibe-step-label {text_cls}",
-                        aria_current="step" if i == active_idx else None,
+                        cls=(
+                            f"vibe-step-label {text_cls} vibe-step-label-disabled"
+                            if not enabled
+                            else f"vibe-step-label {text_cls}"
+                        ),
+                        aria_current="step" if key == active_key else None,
+                        aria_disabled="true" if not enabled else None,
                     )
                 ),
                 cls="d-flex align-items-center gap-2",
                 data_workflow_stage=key,
+                data_workflow_state=state,
             )
         )
         if i < len(steps) - 1:
@@ -1793,7 +1821,7 @@ def DeclarationWorkflowStage(job_id: str, job: BatchJob) -> object:
 
     navigation = build_batch_workflow_navigation(job, stage=BatchWorkflowStage.DECLARATION)
     return Div(
-        WorkflowHeader(BatchWorkflowStage.DECLARATION.value, job_id=job_id),
+        WorkflowHeader(BatchWorkflowStage.DECLARATION.value, job_id=job_id, job=job),
         WorkflowIssueBanner(job, navigation=navigation),
         Div(
             H2("Declaration", cls="h4 mb-2"),
@@ -8468,7 +8496,7 @@ def PacketBlockerState(job_id: str, job: BatchJob) -> object:
         job.packet_review_summary is not None or job.packet_review_queue is not None
     )
     return Div(
-        WorkflowHeader("goods"),
+        WorkflowHeader("goods", job_id=job_id, job=job),
         Div(
             Div(
                 Div(
@@ -18180,7 +18208,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
     navigation = build_batch_workflow_navigation(job)
     return Div(
-        WorkflowHeader(navigation.stage.value, job_id=job_id),
+        WorkflowHeader(navigation.stage.value, job_id=job_id, job=job),
         WorkflowIssueBanner(job, navigation=navigation),
         WorkflowPrimaryAction(job, navigation),
         progress_header,

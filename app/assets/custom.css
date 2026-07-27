@@ -4027,6 +4027,12 @@ button.vibe-collapsible-header {
     color: white !important;
 }
 
+.vibe-step-dot-attention {
+    background-color: #FEF9C3 !important;
+    border: 1px solid #FDE68A !important;
+    color: #854D0E !important;
+}
+
 .vibe-step-label {
     font-size: 0.875rem !important;
     font-weight: 600 !important;
@@ -4038,6 +4044,16 @@ button.vibe-collapsible-header {
 
 .vibe-step-text-pending {
     color: var(--vibe-slate-500) !important;
+}
+
+.vibe-step-text-attention {
+    color: #854D0E !important;
+    font-weight: 600 !important;
+}
+
+.vibe-step-label-disabled {
+    cursor: not-allowed !important;
+    opacity: 0.5 !important;
 }
 
 .vibe-step-line {

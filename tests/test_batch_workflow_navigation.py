@@ -14,12 +14,20 @@ from app.pages.batch.fasthtml_routes import (
     WorkflowHeader,
 )
 from customs_assistant.batch.action_readiness import ActionBlocker
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+)
 from customs_assistant.batch.domain_failures import DecisionDomain, DomainFailureOutcome
 from customs_assistant.batch.models import BatchJob, JobStatus
 from customs_assistant.batch.workflow_navigation import (
     BatchWorkflowStage,
+    WorkflowStepState,
     _issues,
     build_batch_workflow_navigation,
+    build_batch_workflow_stepper,
 )
 from tests.batch_session_scope import bind_job_to_client
 from tests.test_customs_decision_table_projection import _ready_job, _resolved_job
@@ -53,13 +61,69 @@ def test_workflow_header_has_ordered_business_stages_and_accessible_navigation()
 
     html = to_xml(WorkflowHeader("customs_decisions", job_id="nav-1"))
 
-    labels = ("Documents", "Goods", "Customs decisions", "Declaration")
+    labels = ("Documents", "Verification", "Classification &amp; Value", "Declaration")
     positions = [html.index(label) for label in labels]
     assert positions == sorted(positions)
     assert 'role="navigation"' in html
     assert 'aria-label="Batch workflow"' in html
     assert 'aria-current="step"' in html
     assert 'href="/batch/workflow/nav-1/declaration"' in html
+
+
+def test_stepper_keeps_unresolved_verification_visible_and_later_steps_disabled() -> None:
+    """A review-required source conflict must not produce a green downstream path."""
+
+    job = _resolved_job()
+    job.document_validation_report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="value_disagreement",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="invoice.goods_value",
+                message="Approved sources conflict on the goods value.",
+            )
+        ],
+    )
+
+    stepper = build_batch_workflow_stepper(
+        job,
+        active_stage=BatchWorkflowStage.DECLARATION,
+    )
+    states = {step.stage: step for step in stepper.steps}
+    html = to_xml(WorkflowHeader("declaration", job_id=job.job_id, job=job))
+
+    assert states[BatchWorkflowStage.GOODS].state is WorkflowStepState.ATTENTION
+    assert states[BatchWorkflowStage.CUSTOMS_DECISIONS].state is WorkflowStepState.DISABLED
+    assert states[BatchWorkflowStage.DECLARATION].state is WorkflowStepState.DISABLED
+    assert 'data-workflow-stage="goods" data-workflow-state="attention"' in html
+    assert 'data-workflow-stage="customs_decisions" data-workflow-state="disabled"' in html
+    assert 'href="/batch/review/customs-decision-table"' not in html
+    assert 'href="/batch/workflow/customs-decision-table/declaration"' not in html
+
+
+def test_stepper_marks_only_resolved_predecessors_complete() -> None:
+    """The declaration stage unlocks only after verification and decisions resolve."""
+
+    job = _resolved_job()
+    job.declaration_completeness_resolution = SimpleNamespace(
+        can_approve=True,
+        blockers=(),
+    )
+
+    stepper = build_batch_workflow_stepper(
+        job,
+        active_stage=BatchWorkflowStage.DECLARATION,
+    )
+    states = {step.stage: step for step in stepper.steps}
+
+    assert states[BatchWorkflowStage.DOCUMENTS].state is WorkflowStepState.COMPLETED
+    assert states[BatchWorkflowStage.GOODS].state is WorkflowStepState.COMPLETED
+    assert states[BatchWorkflowStage.CUSTOMS_DECISIONS].state is WorkflowStepState.COMPLETED
+    assert states[BatchWorkflowStage.DECLARATION].state is WorkflowStepState.ACTIVE
+    assert states[BatchWorkflowStage.DECLARATION].enabled is True
 
 
 def test_clean_packet_skips_goods_and_opens_customs_decisions() -> None:
@@ -211,7 +275,8 @@ def test_declaration_route_preserves_job_stage_and_rejects_non_owner() -> None:
         assert first.status_code == 200
         assert refreshed.status_code == 200
         assert 'data-workflow-stage="declaration"' in refreshed.text
-        assert f'href="/batch/review/{job.job_id}"' in refreshed.text
+        assert 'data-workflow-state="disabled"' in refreshed.text
+        assert f'href="/batch/review/{job.job_id}"' not in refreshed.text
         assert denied.status_code == 404
     finally:
         batch_processor.clear_jobs()

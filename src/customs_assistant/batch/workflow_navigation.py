@@ -27,6 +27,33 @@ class BatchWorkflowStage(StrEnum):
     DECLARATION = "declaration"
 
 
+class WorkflowStepState(StrEnum):
+    """Visual and interaction state for one business workflow step."""
+
+    COMPLETED = "completed"
+    ACTIVE = "active"
+    ATTENTION = "attention"
+    DISABLED = "disabled"
+
+
+class WorkflowStepperStep(BaseModel):
+    """One stage rendered in the four-step workflow navigation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stage: BatchWorkflowStage
+    state: WorkflowStepState
+    enabled: bool
+
+
+class BatchWorkflowStepper(BaseModel):
+    """Read-only strict-gating projection for the workflow stepper."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    steps: list[WorkflowStepperStep]
+
+
 class WorkflowIssue(BaseModel):
     """One stable issue summarized without document content."""
 
@@ -107,6 +134,115 @@ def build_batch_workflow_navigation(
             snapshot_allowed=snapshot_readiness.allowed,
             snapshot_blockers=snapshot_readiness.blockers,
         ),
+    )
+
+
+def build_batch_workflow_stepper(
+    job: BatchJob,
+    *,
+    active_stage: BatchWorkflowStage,
+) -> BatchWorkflowStepper:
+    """Project strict sequential stepper states from existing readiness contracts.
+
+    A step is shown as complete only when its specific prerequisite is safe.
+    This deliberately keeps later stages disabled while verification or
+    classification/value review remains unresolved; it does not change the
+    underlying route or legal-readiness contracts.
+    """
+
+    documents_complete = getattr(job, "document_bundle", None) is not None
+    verification_ready = documents_complete and _verification_is_resolved(job)
+    classification_ready = verification_ready and build_action_readiness(
+        job,
+        BatchWorkflowAction.APPROVE_FOR_DECLARATION,
+    ).allowed
+
+    return BatchWorkflowStepper(
+        steps=[
+            WorkflowStepperStep(
+                stage=BatchWorkflowStage.DOCUMENTS,
+                state=(
+                    WorkflowStepState.COMPLETED
+                    if documents_complete
+                    else WorkflowStepState.ACTIVE
+                ),
+                enabled=True,
+            ),
+            WorkflowStepperStep(
+                stage=BatchWorkflowStage.GOODS,
+                state=_step_state(
+                    resolved=verification_ready,
+                    enabled=documents_complete,
+                    active=active_stage is BatchWorkflowStage.GOODS,
+                ),
+                enabled=documents_complete,
+            ),
+            WorkflowStepperStep(
+                stage=BatchWorkflowStage.CUSTOMS_DECISIONS,
+                state=_step_state(
+                    resolved=classification_ready,
+                    enabled=verification_ready,
+                    active=active_stage is BatchWorkflowStage.CUSTOMS_DECISIONS,
+                ),
+                enabled=verification_ready,
+            ),
+            WorkflowStepperStep(
+                stage=BatchWorkflowStage.DECLARATION,
+                state=_step_state(
+                    resolved=False,
+                    enabled=classification_ready,
+                    active=active_stage is BatchWorkflowStage.DECLARATION,
+                ),
+                enabled=classification_ready,
+            ),
+        ]
+    )
+
+
+def _step_state(
+    *,
+    resolved: bool,
+    enabled: bool,
+    active: bool,
+) -> WorkflowStepState:
+    """Choose one visual state without marking unresolved work successful."""
+
+    if not enabled:
+        return WorkflowStepState.DISABLED
+    if resolved:
+        return WorkflowStepState.COMPLETED
+    if active:
+        return WorkflowStepState.ACTIVE
+    return WorkflowStepState.ATTENTION
+
+
+def _verification_is_resolved(job: BatchJob) -> bool:
+    """Return whether source verification has no pending human-review work."""
+
+    decision_readiness = build_action_readiness(
+        job,
+        BatchWorkflowAction.RUN_CUSTOMS_DECISIONS,
+    )
+    if not decision_readiness.allowed:
+        return False
+
+    report = getattr(job, "document_validation_report", None)
+    if any(
+        str(getattr(issue, "severity", "")) in {"blocking", "review_required"}
+        for issue in tuple(getattr(report, "issues", ()) or ())
+    ):
+        return False
+
+    summary = getattr(job, "packet_review_summary", None)
+    summary_status = str(getattr(getattr(summary, "status", None), "value", getattr(summary, "status", "")))
+    if summary is not None and summary_status != "ready":
+        return False
+
+    queue = getattr(job, "packet_review_queue", None)
+    return not any(
+        str(getattr(getattr(item, "status", None), "value", getattr(item, "status", "")))
+        in {"blocked", "needs_review", "review_required"}
+        for item in tuple(getattr(queue, "items", ()) or ())
     )
 
 
