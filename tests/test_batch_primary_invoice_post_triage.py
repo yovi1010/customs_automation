@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 
+import pytest
+
 import app.main as app_main
 from customs_assistant.batch.document_intelligence.models import (
     DocumentInput,
@@ -371,6 +373,63 @@ def test_multi_page_invoice_keeps_its_page_scope() -> None:
     assert bundle.primary_goods_document_id == "file-7-pages-1-2"
     assert bundle.primary_invoice_scope.selected_primary_document == "packet.pdf#pages=1-2"
     assert [segment.page_range for segment in bundle.primary_invoice_scope.included_segments] == [[1, 2]]
+
+
+@pytest.mark.parametrize(
+    ("rejected_kwargs", "expected_decision"),
+    [
+        (
+            {"triage_confidence": 0.20},
+            "not_candidate_triage_confidence_below_threshold",
+        ),
+        (
+            {"triage_confidence": 0.99, "triage_candidate_margin": 0.01},
+            "not_candidate_triage_candidate_margin_too_small",
+        ),
+        (
+            {"triage_confidence": 0.99, "triage_needs_human_review": True},
+            "not_candidate_triage_requires_human_review",
+        ),
+        (
+            {"disagreement": ["role"]},
+            "not_candidate_material_triage_disagreement",
+        ),
+    ],
+)
+def test_primary_scope_excludes_unconfirmed_triage_rejected_invoice_segment(
+    rejected_kwargs: dict[str, object],
+    expected_decision: str,
+) -> None:
+    """Unconfirmed triage-rejected pages cannot re-enter invoice fact scope."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            _invoice(
+                "packet.pdf#pages=1",
+                file_id=7,
+                parent_filename="packet.pdf",
+                segment_id="file-7-pages-1",
+                page_range=[1],
+                triage_confidence=0.99,
+            ),
+            _invoice(
+                "packet.pdf#pages=2",
+                file_id=7,
+                parent_filename="packet.pdf",
+                segment_id="file-7-pages-2",
+                page_range=[2],
+                **rejected_kwargs,
+            ),
+        ]
+    )
+
+    rejected = next(document for document in bundle.documents if document.segment_id == "file-7-pages-2")
+
+    assert bundle.primary_goods_document_id == "file-7-pages-1"
+    assert rejected.primary_invoice_selection_decision == expected_decision
+    assert [segment.document_id for segment in bundle.primary_invoice_scope.included_segments] == [
+        "file-7-pages-1"
+    ]
 
 
 def test_bundled_invoice_credit_and_image_only_segments_exclude_non_invoice_pages() -> None:
