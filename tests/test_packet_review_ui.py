@@ -889,8 +889,8 @@ def test_packet_review_queue_no_choice_item_reads_as_detail_review(
     response = client.get("/batch/packet-review/packet-no-choice-detail")
 
     assert response.status_code == 200
-    assert "Преглед на ред: Описание на стоката" in response.text
-    assert "Няма алтернативни стойности за избор" in response.text
+    assert "Провери данните: Описание на стоката" in response.text
+    assert "Сравнете данните с документа" in response.text
     assert "Проверка: Описание на стоката" not in response.text
     assert 'data-packet-queue-choice-button="true"' not in response.text
     assert "Кликнете за преглед в детайли" in response.text
@@ -1050,9 +1050,9 @@ def test_orphan_packet_action_opens_the_linked_ocr_source(
     assert t("batch.review_issue_line_extraction_consequence") in response.text
     assert t("batch.packet_queue_open_document") in response.text
     assert 'href="/batch/ocr/review/72"' in response.text
-    assert 'hx-get="/batch/packet-review/document/72"' in response.text
-    assert 'hx-target="#detail-panel-container"' in response.text
-    assert 'hx-swap="outerHTML"' in response.text
+    assert 'hx-get="/batch/packet-review/document/72"' not in response.text
+    assert 'hx-target="#detail-panel-container"' not in response.text
+    assert 'hx-swap="outerHTML"' not in response.text
     assert (
         'window.openBatchPacketQueueItem("packet-orphan-action", -1, '
         '"classification", "", 72, false)'
