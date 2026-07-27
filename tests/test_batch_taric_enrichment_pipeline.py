@@ -26,7 +26,12 @@ from customs_assistant.batch.declaration_line_grouping import (
     group_declaration_lines_for_review,
 )
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine, normalize_declaration_lines
-from customs_assistant.batch.document_intelligence.models import TechnicalAnalysisRow
+from customs_assistant.batch.document_intelligence.models import (
+    DeclarationFact,
+    DeclarationFactCategory,
+    TechnicalAnalysisRow,
+)
+from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 from customs_assistant.batch.models import BatchJob
 from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricEnrichment,
@@ -151,6 +156,39 @@ class FakeTaricRiskProvider:
         self.calls.append((taric_code, origin_country))
         self.reference_dates.append(reference_date)
         return DutyResult(rate=6.5, measure_risks=list(self.measure_risks))
+
+
+class CustomsUnionTaricProvider:
+    """Synthetic official A.TR customs-union measure for duty resolution."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        *,
+        reference_date: date | str | None = None,
+    ) -> DutyResult:
+        """Return a dated zero-rate customs-union measure for Türkiye."""
+
+        self.calls.append((taric_code, origin_country))
+        assert reference_date == date(2024, 2, 9)
+        measure = TaricDutyMeasure(
+            measure_type_id=106,
+            description="Customs Union Duty",
+            duty_rate=0.0,
+            regulation_id="D0142/96",
+            valid_from="2024-01-01",
+        )
+        return DutyResult(
+            rate=0.0,
+            selected_measure=measure,
+            lookup_outcome=TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION,
+            source="synthetic_taric_fixture",
+            source_version="2024-02-09",
+        )
 
 
 class Set8ConditionalTaricProvider:
@@ -804,12 +842,31 @@ async def test_provider_failure_becomes_needs_review_not_success() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pipeline_flows_enrichments_into_group_taric_status(
+async def test_pipeline_uses_atr_treatment_country_without_overwriting_product_origin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The decision pipeline exposes group TARIC/NTM status from line enrichments."""
 
-    bundle = hostalen_document_bundle()
+    base_bundle = hostalen_document_bundle()
+    countries = base_bundle.declaration_facts.countries.model_copy(
+        update={
+            "dispatch_country": DeclarationFact(
+                key="country.dispatch_country",
+                category=DeclarationFactCategory.COUNTRY,
+                value="Türkiye",
+            )
+        },
+        deep=True,
+    )
+    bundle = base_bundle.model_copy(
+        update={
+            "declaration_facts": base_bundle.declaration_facts.model_copy(
+                update={"countries": countries},
+                deep=True,
+            )
+        },
+        deep=True,
+    )
     lines = _normalized_lines(bundle)
     approved = await _approved_workbench_for_line(lines[0])
     provider = FakeTaricRiskProvider()
@@ -850,15 +907,93 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
         valuation_provider=FakeValuationProvider(),
     )
 
-    assert provider.calls == [("3901209000", "DE")]
+    assert provider.calls == [("3901209000", "TR")]
     assert job.regulatory_context.audit_key == "2024-02-09/DE/BG/4000/none"
     assert [enrichment.line_id for enrichment in result.taric_enrichments] == [approved.line_id]
+    assert result.taric_enrichments[0].origin_country == "DE"
+    assert result.taric_enrichments[0].duty_treatment_country == "TR"
     assert len(result.group_taric_statuses) == 1
     status = result.group_taric_statuses[0]
     assert status.status is DeclarationGroupTaricDownstreamStatus.CHECKED_NO_ISSUES
     assert status.line_enrichments == result.taric_enrichments
     assert job.declaration_group_taric_statuses == result.group_taric_statuses
     assert result.synthesis.line_summaries[0].regulatory_summary.startswith("MFN duty 6.5%")
+
+
+@pytest.mark.asyncio
+async def test_pipeline_resolves_official_atr_customs_union_measure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected type-106 measure resolves the A.TR duty treatment."""
+
+    base_bundle = hostalen_document_bundle()
+    countries = base_bundle.declaration_facts.countries.model_copy(
+        update={
+            "dispatch_country": DeclarationFact(
+                key="country.dispatch_country",
+                category=DeclarationFactCategory.COUNTRY,
+                value="Türkiye",
+            )
+        },
+        deep=True,
+    )
+    bundle = base_bundle.model_copy(
+        update={
+            "declaration_facts": base_bundle.declaration_facts.model_copy(
+                update={"countries": countries},
+                deep=True,
+            )
+        },
+        deep=True,
+    )
+    lines = _normalized_lines(bundle)
+    approved = await _approved_workbench_for_line(lines[0])
+    provider = CustomsUnionTaricProvider()
+
+    async def fake_classify_declaration_line_groups(
+        supplied_groups: list[DeclarationClassificationCandidateGroup],
+        *,
+        classifier: object | None = None,
+        document_code_expansion_provider: object | None = None,
+        regulatory_context: TaricRegulatoryContext | None = None,
+        language: str = "en",
+    ) -> list[DeclarationClassificationWorkbench]:
+        """Return the reviewed classification without a live provider."""
+
+        _ = classifier, document_code_expansion_provider, regulatory_context, language
+        assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
+        return [approved]
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "classify_declaration_line_groups",
+        fake_classify_declaration_line_groups,
+    )
+
+    result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
+        job=BatchJob(
+            job_id="taric-atr-customs-union",
+            document_bundle=bundle,
+            regulatory_context=TaricRegulatoryContext(
+                effective_date=date(2024, 2, 9),
+                destination_country="BG",
+                customs_procedure="4000",
+                preference="none",
+            ),
+        ),
+        document_bundle=bundle,
+        valuation_provider=NoDutyValuationProvider(),
+    )
+
+    item = result.processed_items[0]
+
+    assert provider.calls == [("3901209000", "TR")]
+    assert result.taric_enrichments[0].selected_measure_type_id == 106
+    assert item.origin_country == "DE"
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert item.duty_treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert item.duty_treatment_review_required is False
 
 
 @pytest.mark.asyncio

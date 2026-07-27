@@ -140,6 +140,7 @@ from customs_assistant.core.models import (
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationWorksheet  # noqa: TC001
 
 if TYPE_CHECKING:
+    from customs_assistant.batch.origin_results import DutyTreatmentResult
     from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
     from customs_assistant.core.regulatory_context import TaricRegulatoryContext
     from customs_assistant.valuation.declaration_worksheet import (
@@ -927,6 +928,7 @@ class BatchDecisionPipeline:
                 taric_lines,
                 workbenches=workbenches,
                 job=job,
+                bundle=document_bundle,
                 taric_risk_provider=taric_risk_provider,
                 regulatory_context=regulatory_context,
             )
@@ -970,7 +972,12 @@ class BatchDecisionPipeline:
                 ),
             )
         job.declaration_taric_enrichments = taric_enrichments
-        self._apply_taric_enrichments_to_items(processed_items, taric_enrichments)
+        self._apply_taric_enrichments_to_items(
+            processed_items,
+            taric_enrichments,
+            job=job,
+            bundle=document_bundle,
+        )
         group_taric_statuses = build_group_taric_enrichment_statuses(
             line_groups,
             taric_enrichments,
@@ -1160,11 +1167,13 @@ class BatchDecisionPipeline:
         *,
         workbenches: list[DeclarationClassificationWorkbench],
         job: BatchJob,
+        bundle: DocumentBundle,
         taric_risk_provider: DeclarationTaricRiskProvider | None,
         regulatory_context: TaricRegulatoryContext,
     ) -> list[DeclarationTaricEnrichment]:
         provider = taric_risk_provider or self.default_taric_risk_provider
         preferential_agreements = [job.trade_agreement] if job.trade_agreement else []
+        duty_treatment_country = _duty_treatment_country_from_bundle(bundle)
         return await enrich_approved_declaration_taric_lines(
             lines,
             workbenches,
@@ -1174,6 +1183,9 @@ class BatchDecisionPipeline:
             customs_procedure=regulatory_context.customs_procedure,
             preference=regulatory_context.preference,
             preferential_agreements=preferential_agreements,
+            duty_treatment_country_by_line={
+                line.line_id: duty_treatment_country for line in lines
+            },
             include_provisional=True,
         )
 
@@ -1181,6 +1193,9 @@ class BatchDecisionPipeline:
         self,
         items: list[ProcessedLineItem],
         taric_enrichments: list[DeclarationTaricEnrichment],
+        *,
+        job: BatchJob,
+        bundle: DocumentBundle,
     ) -> None:
         """Copy checked TARIC enrichment facts onto displayed processed items."""
 
@@ -1224,6 +1239,12 @@ class BatchDecisionPipeline:
                     reason=reason,
                 )
                 continue
+            _apply_taric_duty_treatment_resolution(
+                item,
+                enrichment,
+                job=job,
+                bundle=bundle,
+            )
             if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
                 _apply_mfn_fallback_to_duty_treatment(item, enrichment)
                 enrichment.component_statuses.calculation = _calculation_component_status(
@@ -1573,44 +1594,121 @@ def _apply_duty_treatment_resolution(
 ) -> None:
     """Resolve and apply explicit duty-treatment basis to a batch item."""
 
-    origin_treatment = item.duty_treatment_result
     treatment = resolve_duty_treatment(
-        DutyTreatmentResolverInput(
-            line_id=item.line_id or str(item.line_number),
-            taric_code=item.taric_code or "",
-            declaration_date=(job.regulatory_context.effective_date or job.regulatory_effective_date),
-            import_member_state=(job.regulatory_context.destination_country or job.target_market or "EU"),
-            dispatch_country=_dispatch_country_from_bundle(bundle),
-            non_preferential_origin=item.origin_country,
-            proof_types=_dedupe_strings(
-                [
-                    *_proof_types_for_duty_treatment(item),
-                    *_proof_types_from_bundle_for_duty_treatment(bundle),
-                ]
-            ),
-            selected_agreement=item.preference_agreement,
-            preference_eligible=item.preference_eligible is True,
-            preferential_origin_country=(
-                origin_treatment.preferential_origin_country if origin_treatment is not None else None
-            ),
-            preferential_origin_statement=(
-                origin_treatment.preferential_origin_statement if origin_treatment is not None else item.proof_of_origin
-            ),
-            preference_claimed=(origin_treatment.preference_claimed if origin_treatment is not None else None),
-            preference_available=(
-                origin_treatment.preference_available if origin_treatment is not None else item.preference_eligible
-            ),
-            preference_needs_review=(
-                origin_treatment.preference_needs_review if origin_treatment is not None else None
-            ),
+        _duty_treatment_resolver_input(
+            item,
+            job=job,
+            bundle=bundle,
             customs_value=result.customs_value,
-            default_duty_rate=None if item.preference_eligible else result.duty_rate,
+            default_duty_rate=(None if item.preference_eligible else result.duty_rate),
             taric_measure_type_id=result.duty_measure_type_id,
             taric_measure_description=result.duty_measure_description,
             taric_measure_regulation_id=result.duty_measure_regulation_id,
             measure_source=_duty_measure_source(result),
         )
     )
+    _apply_resolved_duty_treatment(item, treatment)
+
+
+def _apply_taric_duty_treatment_resolution(
+    item: ProcessedLineItem,
+    enrichment: DeclarationTaricEnrichment,
+    *,
+    job: BatchJob,
+    bundle: DocumentBundle,
+) -> None:
+    """Re-resolve duty treatment from the selected official TARIC measure."""
+
+    selected_duty_rate = (
+        enrichment.effective_duty_rate
+        if enrichment.effective_duty_rate is not None
+        else enrichment.mfn_duty_rate
+    )
+    if selected_duty_rate is None or (
+        enrichment.selected_measure_type_id is None
+        and not enrichment.selected_measure_description
+    ):
+        return
+    treatment = resolve_duty_treatment(
+        _duty_treatment_resolver_input(
+            item,
+            job=job,
+            bundle=bundle,
+            customs_value=_decimal_from_text(item.customs_value),
+            default_duty_rate=(
+                None
+                if item.preference_eligible
+                else Decimal(str(selected_duty_rate))
+            ),
+            taric_measure_type_id=enrichment.selected_measure_type_id,
+            taric_measure_description=enrichment.selected_measure_description,
+            taric_measure_regulation_id=enrichment.selected_measure_regulation_id,
+            measure_source=enrichment.measure_source,
+        )
+    )
+    _apply_resolved_duty_treatment(item, treatment)
+
+
+def _duty_treatment_resolver_input(
+    item: ProcessedLineItem,
+    *,
+    job: BatchJob,
+    bundle: DocumentBundle,
+    customs_value: Decimal | None,
+    default_duty_rate: Decimal | None,
+    taric_measure_type_id: int | None,
+    taric_measure_description: str | None,
+    taric_measure_regulation_id: str | None,
+    measure_source: str,
+) -> DutyTreatmentResolverInput:
+    """Build the common, evidence-backed input for duty-treatment resolution."""
+
+    origin_treatment = item.duty_treatment_result
+    return DutyTreatmentResolverInput(
+        line_id=item.line_id or str(item.line_number),
+        taric_code=item.taric_code or "",
+        declaration_date=(job.regulatory_context.effective_date or job.regulatory_effective_date),
+        import_member_state=(job.regulatory_context.destination_country or job.target_market or "EU"),
+        dispatch_country=_dispatch_country_from_bundle(bundle),
+        non_preferential_origin=item.origin_country,
+        proof_types=_dedupe_strings(
+            [
+                *_proof_types_for_duty_treatment(item),
+                *_proof_types_from_bundle_for_duty_treatment(bundle),
+            ]
+        ),
+        selected_agreement=item.preference_agreement,
+        preference_eligible=item.preference_eligible is True,
+        preferential_origin_country=(
+            origin_treatment.preferential_origin_country if origin_treatment is not None else None
+        ),
+        preferential_origin_statement=(
+            origin_treatment.preferential_origin_statement
+            if origin_treatment is not None
+            else item.proof_of_origin
+        ),
+        preference_claimed=(origin_treatment.preference_claimed if origin_treatment is not None else None),
+        preference_available=(
+            origin_treatment.preference_available if origin_treatment is not None else item.preference_eligible
+        ),
+        preference_needs_review=(
+            origin_treatment.preference_needs_review if origin_treatment is not None else None
+        ),
+        customs_value=customs_value,
+        default_duty_rate=default_duty_rate,
+        taric_measure_type_id=taric_measure_type_id,
+        taric_measure_description=taric_measure_description,
+        taric_measure_regulation_id=taric_measure_regulation_id,
+        measure_source=measure_source,
+    )
+
+
+def _apply_resolved_duty_treatment(
+    item: ProcessedLineItem,
+    treatment: DutyTreatmentResult,
+) -> None:
+    """Copy one resolved duty treatment to the persisted line item."""
+
     item.duty_treatment_result = treatment
     item.duty_treatment_basis = treatment.treatment_basis or None
     item.duty_measure_source = treatment.measure_source or None
