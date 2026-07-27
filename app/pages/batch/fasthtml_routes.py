@@ -5002,6 +5002,17 @@ def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
     }
 
 
+def _working_rows_need_review(job: BatchJob) -> bool:
+    """Return whether any extracted-goods row still needs reviewer action."""
+
+    queue_rows = build_review_queue_rows(list(job.items))
+    return any(
+        _workflow_state(_item_to_dict(item), queue_rows[index])[0]
+        in {"blocked", "needs_review"}
+        for index, item in enumerate(job.items)
+    )
+
+
 def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
     """Render the snapshot-bound four-output Customs Decisions table.
 
@@ -5009,6 +5020,8 @@ def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
     rebuilding classification, origin, duty, or valuation logic in the UI.
     """
 
+    if _working_rows_need_review(job):
+        return None
     projection = build_customs_decision_table(job)
     if projection.status != "ready":
         return None
