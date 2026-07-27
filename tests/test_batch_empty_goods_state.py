@@ -168,8 +168,8 @@ def test_batch_status_blocked_before_decision_renders_actual_packet_blocker() ->
     assert "vibe-batch-error-icon" not in response.text
 
 
-def test_packet_blocker_uses_clean_resolution_cards_without_source_dump() -> None:
-    """Hard stops route the reviewer to triage without exposing backend detail."""
+def test_packet_blocker_names_affected_field_and_source_without_evidence_dump() -> None:
+    """Hard stops identify the correction target without leaking raw evidence."""
 
     set_lang("bg")
     job = BatchJob(
@@ -195,10 +195,10 @@ def test_packet_blocker_uses_clean_resolution_cards_without_source_dump() -> Non
 
     html = to_xml(PacketBlockerState(job.job_id, job))
 
-    assert "Одобрените източници си противоречат" in html
+    assert "Одобрените източници си противоречат: Стойност на стоката" in html
     assert "Разреши проблема" in html
     assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
-    assert "commercial_invoice.pdf" not in html
+    assert "commercial_invoice.pdf" in html
     assert "invoice.goods_value" not in html
     assert "BULTEM LTD BG:126705405 City Haskovo" not in html
 

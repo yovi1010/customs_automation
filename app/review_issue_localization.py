@@ -87,7 +87,9 @@ def review_issue_field_label(field_key: str) -> str:
         "invoice.goods_value": "batch.review_issue_goods_value_field",
         "invoice.total_amount": "batch.review_issue_invoice_total_field",
         "invoice.invoice_number": "batch.review_issue_invoice_number_field",
+        "party.shipper": "batch.review_issue_shipper_field",
         "country.origin_country": "batch.review_issue_origin_country_field",
         "origin.claimed_origin": "batch.review_issue_origin_country_field",
+        "certificate.goods_rows": "batch.review_issue_certificate_goods_rows_field",
     }
     return t_strict(keys.get(normalized, "batch.review_issue_field_fallback"))
