@@ -234,23 +234,9 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
             )
         )
 
-    # Derived readiness and business decisions are expected to become stale
-    # after review edits. They are rerun from the approved snapshot and must not
-    # prevent that snapshot from being approved.
-    for artifact in job.derived_snapshot_artifacts:
-        if not artifact.stale:
-            continue
-        blockers.append(
-            MaterialApprovalBlocker(
-                issue_id=f"derived_artifact_stale:{artifact.kind.value}",
-                severity="review",
-                blocks_stage="none",
-                field_key=f"derived.{artifact.kind.value}",
-                affected_ids=(artifact.artifact_id,),
-                message=f"Downstream {artifact.kind.value} output is stale for this revision.",
-                suggested_action=f"{artifact.kind.value} will rerun after approval.",
-            )
-        )
+    # Derived outputs are expected to become stale after review edits. They are
+    # rerun from the approved snapshot, so they are audit metadata rather than
+    # reviewer decisions or material-approval blockers.
 
     deduped = tuple(
         sorted(

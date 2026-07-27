@@ -864,6 +864,26 @@ def test_packet_review_surface_renders_value_before_localized_source_metadata(
     assert "package.row.656f2bd3598c1706" not in html
 
 
+def test_stale_downstream_domains_are_not_rendered_as_user_work() -> None:
+    """Expected post-review reruns must not appear as a developer-log banner."""
+
+    html = to_xml(
+        render_packet_review_surface(
+            PacketReviewSurface(
+                packet_id="packet-stale-audit-only",
+                revision=4,
+                snapshot_id="snapshot-stale-audit-only",
+                snapshot_sha256="a" * 64,
+                readiness="ready",
+                stale_domains=("classification", "valuation"),
+            )
+        )
+    )
+
+    assert "Downstream results are stale." not in html
+    assert "Rerun required:" not in html
+
+
 def test_incomplete_package_row_renders_exact_manual_field_editor(
     packet_review_client: tuple[TestClient, object],
 ) -> None:

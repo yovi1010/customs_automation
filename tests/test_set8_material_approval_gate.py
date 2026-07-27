@@ -26,6 +26,8 @@ from customs_assistant.batch.document_intelligence.models import (
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType, ReviewedGoodsRow
 from customs_assistant.batch.document_intelligence.review_queue import build_review_queue
 from customs_assistant.batch.document_intelligence.snapshots import (
+    DerivedArtifact,
+    DerivedArtifactKind,
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
@@ -137,6 +139,47 @@ def test_manual_review_row_uses_command_log_provenance_and_allows_reasoning() ->
         description="Synthetic phosphoric acid",
         line_value=ExactCustomsNumber.parse("20250.00", locale="en", currency="EUR"),
         currency="EUR",
+    )
+
+
+def test_stale_downstream_artifact_does_not_create_a_human_review_problem() -> None:
+    """Expected reruns stay audit metadata and do not change the approval gate."""
+
+    job = _zero_row_set8_job()
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.ADD_GOODS_ROW,
+        target_id="manual-row-1",
+        reason="Entered from the visible primary invoice row.",
+        description="Synthetic phosphoric acid",
+        line_value="20250.00",
+        currency="EUR",
+        manual_entry=True,
+    )
+    baseline = build_material_approval_gate(job)
+    snapshot = job.packet_snapshot_ledger.current_snapshot
+    job.derived_snapshot_artifacts = [
+        DerivedArtifact(
+            artifact_id="stale-classification",
+            kind=DerivedArtifactKind.CLASSIFICATION,
+            input_snapshot_id=snapshot.snapshot_id,
+            input_snapshot_sha256=snapshot.content_sha256,
+            dependency_sha256="a" * 64,
+            algorithm_version="test.v1",
+            stale=True,
+            stale_reason="reviewer changed an upstream fact",
+        )
+    ]
+
+    gate = build_material_approval_gate(job)
+
+    assert gate.status is baseline.status
+    assert gate.can_approve is baseline.can_approve
+    assert not any(
+        item.issue_id.startswith("derived_artifact_stale:")
+        for item in gate.blockers
     )
 
 
