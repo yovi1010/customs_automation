@@ -12156,6 +12156,7 @@ body.packet-review-open {
 .vibe-packet-decision-value {
     color: #0F172A !important;
     font-size: 14px !important;
+    font-weight: 700 !important;
     overflow-wrap: anywhere !important;
 }
 

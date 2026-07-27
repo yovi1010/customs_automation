@@ -18,6 +18,10 @@ os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 from app.i18n import set_lang, t
+from app.components.batch_review_surface import (
+    PacketReviewSurface,
+    render_packet_review_surface,
+)
 from app.pages.batch.fasthtml_routes import (
     ItemDetailPanel,
     PacketReviewSummaryPanel,
@@ -59,6 +63,7 @@ from customs_assistant.batch.orchestration import (
     BatchJobRepository,
     DurableStageOrchestrator,
 )
+from app.routes.batch_review_surface import build_packet_review_decisions
 
 
 @pytest.fixture()
@@ -796,6 +801,64 @@ def test_packet_review_cards_render_only_sanitized_source_value_pairs(
     assert ">e_faktura.pdf<" not in response.text
     assert "BIGBAGS" not in response.text
     assert "ÖDEME" not in response.text
+
+
+def test_packet_review_surface_renders_value_before_localized_source_metadata(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Decision choices must not expose backend paths in the visual label."""
+
+    _client, _batch_processor = packet_review_client
+    set_lang("bg")
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="field_verification:cmr.pdf:package_count:1",
+                source_type="field_verification",
+                severity="review_required",
+                section=PacketReviewIssueSection.PACKING,
+                title="Package count review",
+                message="Confirm the package count.",
+                affected_documents=["cmr.pdf"],
+                field_keys=["package.rows[656f2bd3598c1706].package_count"],
+                evidence_snippets=[
+                    (
+                        "package.row.656f2bd3598c1706.package_count "
+                        "from cmr.pdf#pages=1: 18"
+                    )
+                ],
+                source_references=[
+                    ReviewQueueSourceReference(
+                        document="cmr.pdf",
+                        page_range=[1],
+                        field_key="package.rows[656f2bd3598c1706].package_count",
+                    )
+                ],
+            )
+        ],
+        review_required_count=1,
+    )
+    job = BatchJob(
+        job_id="packet-surface-sanitized-hierarchy",
+        status=JobStatus.COMPLETE,
+        packet_review_queue=queue,
+    )
+    html = to_xml(
+        render_packet_review_surface(
+            PacketReviewSurface(
+                packet_id=job.job_id,
+                revision=0,
+                snapshot_id="snapshot-sanitized-hierarchy",
+                snapshot_sha256="a" * 64,
+                readiness="needs_review",
+                decisions=build_packet_review_decisions(job),
+            )
+        )
+    )
+
+    assert '<span class="vibe-packet-decision-value">18</span>' in html
+    assert "Източник: cmr.pdf (Стр. 1)" in html
+    assert "package.row.656f2bd3598c1706" not in html
 
 
 def test_incomplete_package_row_renders_exact_manual_field_editor(

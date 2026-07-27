@@ -900,6 +900,7 @@
         "packet_workspace_blocking": "Блокиращ",
         "packet_workspace_review": "За преглед",
         "packet_workspace_open_source": "Отвори източника",
+        "packet_decision_source_metadata": "Източник: {document} (Стр. {page})",
         "packet_decision_use_value": "Използвай тази стойност",
         "packet_decision_enter_correction": "Въведи корекция",
         "packet_decision_open_correction": "Отвори полето за корекция",

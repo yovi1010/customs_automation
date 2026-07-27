@@ -122,6 +122,12 @@ def _review_fragment(value: str) -> str:
 _RESOLVED_DECISION_STATUSES = frozenset(
     {"accepted", "corrected", "rejected", "ignored", "resolved"}
 )
+_STRUCTURED_EVIDENCE_VALUE_RE = re.compile(
+    r"^\s*(?P<field>[A-Za-z][A-Za-z0-9_.\[\]-]*)\s+from\s+"
+    r"(?P<document>[\w.-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt))"
+    r"(?:#pages?=(?P<page>[0-9]+))?\s*(?::|=|\s)\s*(?P<value>.+?)\s*$",
+    re.IGNORECASE,
+)
 
 
 def build_packet_review_decisions(job: BatchJob) -> tuple[PacketReviewDecision, ...]:
@@ -549,14 +555,67 @@ def _packet_review_source_value_pairs(
     values = [value.strip() for value in item.evidence_snippets if value.strip()]
     if not references or len(references) != len(values):
         return []
-    return [
-        (
-            reference.document,
+    pairs: list[tuple[str, str, int]] = []
+    for reference, value in zip(references, values, strict=True):
+        parsed = _packet_review_structured_evidence_value(
             value,
-            reference.page_range[0] if reference.page_range else 1,
+            expected_field_key=field_key,
+            expected_document=reference.document,
         )
-        for reference, value in zip(references, values, strict=True)
-    ]
+        if parsed is None:
+            pairs.append(
+                (
+                    reference.document,
+                    value,
+                    reference.page_range[0] if reference.page_range else 1,
+                )
+            )
+            continue
+        document, parsed_value, parsed_page = parsed
+        pairs.append(
+            (
+                document,
+                parsed_value,
+                parsed_page
+                or (reference.page_range[0] if reference.page_range else 1),
+            )
+        )
+    return pairs
+
+
+def _packet_review_structured_evidence_value(
+    value: str,
+    *,
+    expected_field_key: str,
+    expected_document: str,
+) -> tuple[str, str, int | None] | None:
+    """Separate a known backend evidence reference from its extracted value."""
+
+    match = _STRUCTURED_EVIDENCE_VALUE_RE.fullmatch(value)
+    if match is None:
+        return None
+    evidence_field = match.group("field")
+    document = match.group("document")
+    if (
+        _packet_review_field_leaf(evidence_field)
+        != _packet_review_field_leaf(expected_field_key)
+        or document.casefold() != expected_document.casefold()
+    ):
+        return None
+    extracted_value = match.group("value").strip()
+    if not extracted_value or len(extracted_value) > 200:
+        return None
+    page_text = match.group("page")
+    return document, extracted_value, int(page_text) if page_text else None
+
+
+def _packet_review_field_leaf(field_key: str) -> str:
+    """Return a comparable terminal name for canonical and evidence field paths."""
+
+    normalized = field_key.strip().casefold()
+    if not normalized:
+        return ""
+    return re.split(r"[.\]]", normalized)[-1] or normalized.rsplit(".", 1)[-1]
 
 
 def _packet_review_decision_field_label(item: ReviewQueueItem, *, field_key: str) -> str:
