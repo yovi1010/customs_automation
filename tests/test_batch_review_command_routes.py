@@ -13,7 +13,7 @@ from app.components.batch_review_surface import (
     ReviewRow,
     render_packet_review_surface,
 )
-from app.i18n import set_lang
+from app.i18n import get_lang, set_lang, t
 from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
@@ -106,6 +106,31 @@ def test_reviewed_goods_row_exposes_audited_delete_action() -> None:
     assert 'value="delete_goods_row" name="command_type"' in html
     assert 'value="goods-duplicate" name="target_id"' in html
     assert "Delete row" in html
+
+
+def test_empty_triage_replaces_issue_panel_with_safe_next_step_handoff() -> None:
+    """A completed triage panel directs the reviewer to customs decisions."""
+
+    previous_lang = get_lang()
+    set_lang("bg")
+    try:
+        surface = PacketReviewSurface(
+            packet_id="packet-complete",
+            revision=3,
+            snapshot_id="snapshot-complete",
+            snapshot_sha256="a" * 64,
+            readiness="ready",
+        )
+
+        html = to_xml(render_packet_review_surface(surface))
+
+        assert "Извлечени данни (0)" in html
+        assert t("batch.packet_workspace_complete") in html
+        assert "Продължи към класификация и стойност" in html
+        assert 'href="/batch/review/packet-complete"' in html
+        assert 'data-approval-blocker-count="0"' in html
+    finally:
+        set_lang(previous_lang)
 
 
 def test_deleted_base_goods_row_is_removed_from_surface_projection() -> None:
