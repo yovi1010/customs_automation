@@ -15586,7 +15586,22 @@ def _packet_review_approval_action(job: BatchJob) -> object | None:
         expected_revision = 0
     else:
         if ledger.active_approval is not None:
-            return None
+            return Div(
+                Div(
+                    t("batch.packet_workspace_approved").format(
+                        revision=ledger.current_snapshot.revision
+                    ),
+                    cls="fw-semibold",
+                ),
+                Div(t("batch.packet_approval_ready_copy"), cls="small text-muted"),
+                A(
+                    f"{t('batch.packet_workspace_continue_to_decisions')} →",
+                    href=f"/batch/review/{job.job_id}",
+                    cls="btn btn-primary mt-2",
+                ),
+                cls="alert alert-success my-3",
+                data_packet_approval_state="approved",
+            )
         gate = build_material_approval_gate(job)
         if not gate.can_approve:
             return None

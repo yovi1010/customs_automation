@@ -932,7 +932,7 @@ def test_last_relevant_queue_action_auto_approves_and_redirects_to_results(
     )
 
     assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == "/batch/status/auto-handoff"
+    assert response.headers["HX-Redirect"] == "/batch/review/auto-handoff"
     assert saves == [0]
     assert scheduled == [("auto-handoff", "owner-1", "default")]
     assert job.status is JobStatus.AWAITING_REVIEW

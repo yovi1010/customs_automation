@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from html import escape
 
 import pytest
 from fasthtml.core import to_xml
@@ -756,7 +757,7 @@ def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch)
 
     assert response.status_code == 200
     assert scheduled == [("packet-1", "owner-1", "default")]
-    assert response.headers["HX-Redirect"] == "/batch/status/packet-1"
+    assert response.headers["HX-Redirect"] == "/batch/review/packet-1"
 
 
 def test_pre_snapshot_review_approval_initializes_snapshot_and_schedules_resume(monkeypatch) -> None:
@@ -806,7 +807,7 @@ def test_pre_snapshot_review_approval_initializes_snapshot_and_schedules_resume(
         )
 
     assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == f"/batch/status/{job.job_id}"
+    assert response.headers["HX-Redirect"] == f"/batch/review/{job.job_id}"
     assert job.packet_snapshot_ledger is not None
     assert job.packet_snapshot_ledger.active_approval is not None
     assert scheduled == [(job.job_id, job.owner_id, job.tenant_id)]
@@ -842,6 +843,9 @@ def test_approved_packet_surface_hides_duplicate_approval_and_retry_is_idempoten
         reason="All material evidence reviewed",
         approved_at=datetime.now(UTC),
     )
+    job.packet_review_summary = build_packet_review_summary(
+        DocumentValidationReport(status=DocumentValidationStatus.PASS)
+    )
     surface = build_packet_review_surface(job).model_copy(
         update={
             "readiness": "ready",
@@ -851,6 +855,7 @@ def test_approved_packet_surface_hides_duplicate_approval_and_retry_is_idempoten
         }
     )
     html = to_xml(render_packet_review_surface(surface))
+    summary_html = to_xml(PacketReviewSummaryPanel(job))
     saves: list[int] = []
     scheduled: list[str] = []
     monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
@@ -883,8 +888,12 @@ def test_approved_packet_surface_hides_duplicate_approval_and_retry_is_idempoten
     assert surface.is_approved is True
     assert "Revision 0 approved" in html
     assert "Approve exact revision 0" not in html
+    assert escape(t("batch.packet_workspace_continue_to_decisions")) in html
+    assert 'href="/batch/review/packet-1"' in html
+    assert escape(t("batch.packet_workspace_continue_to_decisions")) in summary_html
+    assert 'href="/batch/review/packet-1"' in summary_html
     assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == "/batch/status/packet-1"
+    assert response.headers["HX-Redirect"] == "/batch/review/packet-1"
     assert saves == []
     assert scheduled == expected_scheduled
     assert job.packet_review_command_log is None

@@ -826,6 +826,11 @@ def _packet_approval_control(surface: PacketReviewSurface):
                 disabled=True,
                 aria_disabled="true",
             ),
+            A(
+                f"{t('batch.packet_workspace_continue_to_decisions')} →",
+                href=f"/batch/review/{surface.packet_id}",
+                cls="vibe-packet-primary-action",
+            ),
             data_packet_approval_state="approved",
         )
     blocker_count = len(surface.blocker_ids)
