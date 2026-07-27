@@ -122,6 +122,7 @@ class ReviewDocument(_SurfaceModel):
     extraction_state: str
     pages: tuple[int, ...] = ()
     page_text: tuple[tuple[int, str], ...] = ()
+    source_href: str = ""
 
 
 class ReviewInvoiceRelationship(_SurfaceModel):
@@ -1562,9 +1563,19 @@ def _document_card(document: ReviewDocument, *, show_title: bool = True):
             Div(
                 Span(f"Page {page}", cls="vibe-packet-page-label"),
                 P(
-                    text_by_page.get(page, "Layout text unavailable."),
+                    text_by_page.get(
+                        page,
+                        t("batch.packet_workspace_source_text_unavailable"),
+                    ),
                     cls="vibe-packet-page-text",
                 ),
+                A(
+                    t("batch.packet_workspace_open_source_document"),
+                    href=document.source_href,
+                    cls="btn btn-sm btn-outline-primary mt-2",
+                )
+                if page not in text_by_page and document.source_href
+                else None,
                 id=f"source-{_fragment(document.document_id)}-page-{page}",
                 tabindex="-1",
                 cls="vibe-packet-source-page",

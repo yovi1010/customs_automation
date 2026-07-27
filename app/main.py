@@ -52,7 +52,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from html import escape
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 
 def _configure_windows_event_loop_policy() -> None:
@@ -7794,6 +7794,7 @@ def _ocr_verification_panel_for_file(
     session_id: str,
     *,
     force_workspace: bool = False,
+    review_scope: Literal["packet", "document"] = "packet",
 ) -> object:
     """Return the complete OCR verification panel for one session-owned file."""
 
@@ -7852,6 +7853,7 @@ def _ocr_verification_panel_for_file(
             files,
             review_state,
         ),
+        review_scope=review_scope,
     )
 
 
@@ -7880,7 +7882,7 @@ async def get(session):
 
 
 @rt("/batch/ocr/review/{file_id}")
-async def get(file_id: int, session, sources: str = ""):
+async def get(file_id: int, session, sources: str = "", scope: str = ""):
     """Open a specific uploaded document from packet-review triage."""
 
     session_id = session.get("session_id") or ""
@@ -7914,6 +7916,11 @@ async def get(file_id: int, session, sources: str = ""):
             files,
             session_id,
             force_workspace=sources.strip().casefold() in {"1", "true", "yes"},
+            review_scope=(
+                "document"
+                if scope.strip().casefold() in {"document", "single"}
+                else "packet"
+            ),
         ),
         Template(WorkflowHeader("verify")),
     )
