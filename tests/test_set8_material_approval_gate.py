@@ -24,11 +24,19 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
 )
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType, ReviewedGoodsRow
+from customs_assistant.batch.document_intelligence.review_queue import build_review_queue
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+)
 from customs_assistant.batch.models import BatchJob
+from customs_assistant.core.models import EvidenceConflict
 from customs_assistant.core.observations import ExactCustomsNumber
 
 
@@ -130,6 +138,60 @@ def test_manual_review_row_uses_command_log_provenance_and_allows_reasoning() ->
         line_value=ExactCustomsNumber.parse("20250.00", locale="en", currency="EUR"),
         currency="EUR",
     )
+
+
+def test_corrected_queue_conflict_does_not_block_decision_resume() -> None:
+    """A reviewer-corrected conflict must not cancel the approved handoff."""
+
+    job = _zero_row_set8_job()
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.ADD_GOODS_ROW,
+        target_id="manual-row-1",
+        reason="Entered from the visible primary invoice row.",
+        description="Synthetic phosphoric acid",
+        line_value="20250.00",
+        currency="EUR",
+        manual_entry=True,
+    )
+    assert job.document_bundle is not None
+    job.document_bundle.conflicts = [
+        EvidenceConflict(
+            field_key="invoice.goods_value",
+            values=["20250.00", "20000.00"],
+            explanation="Choose the authoritative invoice goods value.",
+        )
+    ]
+    validation_report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="bundle_conflict:1",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="invoice.goods_value",
+                message="Choose the authoritative invoice goods value.",
+            )
+        ],
+    )
+    review_queue = build_review_queue(validation_report)
+    job.document_validation_report = validation_report
+    job.packet_review_queue = review_queue.model_copy(
+        update={
+            "items": [
+                item.model_copy(update={"status": "corrected"})
+                for item in review_queue.items
+            ]
+        }
+    )
+
+    gate = build_material_approval_gate(job)
+
+    assert gate.can_approve is True
+    assert "bundle_conflict:1" not in {item.issue_id for item in gate.blockers}
 
 
 def test_approval_control_names_count_and_first_source_focus() -> None:
