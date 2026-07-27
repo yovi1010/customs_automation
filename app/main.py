@@ -8960,6 +8960,7 @@ async def post(request, job_id: str, session=None):
             media_type="text/html",
             status_code=409,
         )
+    selected_option = None
     if action == "select":
         option_id = _form_text(form, "option_id") or ""
         option = next((item for item in decision.evidence if item.option_id == option_id), None)
@@ -8967,6 +8968,7 @@ async def post(request, job_id: str, session=None):
             return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
         corrected_value = option.value
         action_token = option.option_id
+        selected_option = option
     elif action == "manual":
         corrected_value = (_form_text(form, "corrected_value") or "").strip()
         if not decision.supports_manual_correction or not corrected_value:
@@ -8998,6 +9000,17 @@ async def post(request, job_id: str, session=None):
                 user_id=reviewer_id,
             )
             correction_events.append(event)
+        if selected_option is not None:
+            correction_events = [
+                event.model_copy(
+                    update={
+                        "document_id": selected_option.source.document_id,
+                        "filename": selected_option.document_label,
+                        "source_page_number": selected_option.source.page_number,
+                    }
+                )
+                for event in correction_events
+            ]
         job.packet_review_queue = updated_queue
         append_packet_review_command(
             job,
@@ -9047,34 +9060,8 @@ async def post(request, job_id: str, session=None):
         JobStatus.BLOCKED_BEFORE_DECISION,
     }:
         job.status = JobStatus.AWAITING_REVIEW
-    auto_approved = False
-    if not packet_review_has_unresolved_actions(job):
-        approval_gate = build_material_approval_gate(job)
-        if approval_gate.can_approve:
-            approval_revision = (
-                job.packet_review_command_log.revision
-                if job.packet_review_command_log is not None
-                else job.packet_snapshot_ledger.current_snapshot.command_log_position
-            )
-            append_packet_review_command(
-                job,
-                actor_id=reviewer_id,
-                expected_revision=approval_revision,
-                command_type=ReviewCommandType.APPROVE_DOMAIN,
-                target_id="packet",
-                reason=t("batch.packet_decision_auto_approval_reason"),
-                idempotency_key=f"{idempotency_key}:auto-approve",
-            )
-            job.error = None
-            auto_approved = True
     try:
         batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
-        if auto_approved:
-            batch_processor.schedule_approved_job_resume(
-                job.job_id,
-                owner_id=job.owner_id,
-                tenant_id=job.tenant_id,
-            )
     except RuntimeError as exc:
         return Response(
             content=to_xml(
