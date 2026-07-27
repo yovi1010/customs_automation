@@ -271,16 +271,6 @@ def render_packet_review_surface(
                 data_revision_conflict="true",
             )
         )
-    if surface.stale_domains:
-        notices.append(
-            Div(
-                Strong("Downstream results are stale."),
-                " Rerun required: " + ", ".join(surface.stale_domains) + ".",
-                cls="alert alert-warning",
-                role="status",
-                data_stale_domains=",".join(surface.stale_domains),
-            )
-        )
     if error:
         notices.append(Div(error, cls="alert alert-danger", role="alert"))
 
