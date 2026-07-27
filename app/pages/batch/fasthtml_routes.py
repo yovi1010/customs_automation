@@ -15598,20 +15598,10 @@ def _packet_review_approval_action(job: BatchJob) -> object | None:
         expected_revision = 0
     else:
         if ledger.active_approval is not None:
-            return Div(
-                Div(
-                    t("batch.packet_workspace_approved").format(
-                        revision=ledger.current_snapshot.revision
-                    ),
-                    cls="fw-semibold",
-                ),
-                Div(t("batch.packet_approval_ready_copy"), cls="small text-muted"),
-                A(
-                    f"{t('batch.packet_workspace_continue_to_decisions')} →",
-                    href=f"/batch/review/{job.job_id}",
-                    cls="btn btn-primary mt-2",
-                ),
-                cls="alert alert-success my-3",
+            return A(
+                f"{t('batch.packet_workspace_continue_to_decisions')} →",
+                href=f"/batch/review/{job.job_id}",
+                cls="btn btn-primary",
                 data_packet_approval_state="approved",
             )
         gate = build_material_approval_gate(job)
@@ -15623,33 +15613,29 @@ def _packet_review_approval_action(job: BatchJob) -> object | None:
             if job.packet_review_command_log is not None
             else snapshot.command_log_position
         )
-    return Div(
-        Div(t("batch.packet_approval_ready_title"), cls="fw-semibold"),
-        Div(t("batch.packet_approval_ready_copy"), cls="small text-muted"),
-        Form(
-            Input(type="hidden", name="expected_revision", value=str(expected_revision)),
-            Input(
-                type="hidden",
-                name="command_type",
-                value=ReviewCommandType.APPROVE_DOMAIN.value,
-            ),
-            Input(type="hidden", name="target_id", value="packet"),
-            Input(
-                type="hidden",
-                name="reason",
-                value="Reviewer approved the current packet revision.",
-            ),
-            Button(
-                t("batch.packet_approval_start_action"),
-                type="submit",
-                cls="btn btn-primary mt-2",
-            ),
-            hx_post=f"/batch/packet-review/{job.job_id}/commands",
-            hx_target="#packet-review-summary",
-            hx_swap="outerHTML",
+    return Form(
+        Input(type="hidden", name="expected_revision", value=str(expected_revision)),
+        Input(
+            type="hidden",
+            name="command_type",
+            value=ReviewCommandType.APPROVE_DOMAIN.value,
         ),
-        cls="alert alert-success my-3",
-        data_packet_approval_ready="true",
+        Input(type="hidden", name="target_id", value="packet"),
+        Input(
+            type="hidden",
+            name="reason",
+            value="Reviewer approved the current packet revision.",
+        ),
+        Button(
+            t("batch.packet_approval_continue_action"),
+            type="submit",
+            cls="btn btn-primary",
+        ),
+        hx_post=f"/batch/packet-review/{job.job_id}/commands",
+        hx_target="#packet-review-summary",
+        hx_swap="outerHTML",
+        cls="vibe-packet-summary-primary-action",
+        data_packet_approval_action="true",
     )
 
 
@@ -15752,9 +15738,13 @@ def PacketReviewSummaryPanel(
     return Div(
         Div(
             Div(t("batch.packet_review_title"), cls="vibe-doc-evidence-section-title"),
-            Span(
-                _packet_review_status_label(status_token),
-                cls=f"vibe-validation-badge {_packet_review_status_badge_class(status_token)}",
+            Div(
+                Span(
+                    _packet_review_status_label(status_token),
+                    cls=f"vibe-validation-badge {_packet_review_status_badge_class(status_token)}",
+                ),
+                _packet_review_approval_action(job),
+                cls="d-flex align-items-center gap-2",
             ),
             cls="vibe-validation-header vibe-packet-review-header",
         ),
@@ -15774,7 +15764,6 @@ def PacketReviewSummaryPanel(
         )
         if not source_surface_available
         else None,
-        _packet_review_approval_action(job),
         PacketReviewQueuePanel(
             job,
             error=error,
@@ -18270,8 +18259,6 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     navigation = build_batch_workflow_navigation(job)
     return Div(
         WorkflowHeader(navigation.stage.value, job_id=job_id, job=job),
-        WorkflowIssueBanner(job, navigation=navigation),
-        WorkflowPrimaryAction(job, navigation),
         progress_header,
         results_poller,
         PacketReviewSummaryPanel(job),

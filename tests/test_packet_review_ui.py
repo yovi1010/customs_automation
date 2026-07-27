@@ -285,7 +285,7 @@ def test_packet_review_partial_hides_extraction_trace_debug_data(
 
 
 def test_packet_review_summary_offers_explicit_approval_handoff() -> None:
-    """A ready reviewed revision exposes the action that starts downstream work."""
+    """A ready revision exposes one compact approval-and-continue action."""
 
     bundle = DocumentBundle(bundle_id="ready-ui-bundle")
     ledger, command_log = initialize_packet_review_state(
@@ -308,10 +308,13 @@ def test_packet_review_summary_offers_explicit_approval_handoff() -> None:
     ):
         html = to_xml(PacketReviewSummaryPanel(job))
 
-    assert 'data-packet-approval-ready="true"' in html
+    assert 'data-packet-approval-action="true"' in html
+    assert 'data-packet-approval-ready="true"' not in html
     assert 'name="command_type" value="approve_domain"' in html
     assert 'name="target_id" value="packet"' in html
     assert "/batch/packet-review/ready-ui-job/commands" in html
+    assert t("batch.packet_approval_ready_title") not in html
+    assert t("batch.packet_approval_continue_action") in html
 
     job.packet_review_queue = ReviewQueue(
         items=[
@@ -331,7 +334,7 @@ def test_packet_review_summary_offers_explicit_approval_handoff() -> None:
         return_value=SimpleNamespace(can_approve=True),
     ):
         blocked_html = to_xml(PacketReviewSummaryPanel(job))
-    assert 'data-packet-approval-ready="true"' not in blocked_html
+    assert 'data-packet-approval-action="true"' not in blocked_html
 
 
 def test_packet_review_partial_renders_blocked_packet_issues(

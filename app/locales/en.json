@@ -603,6 +603,7 @@
         "packet_approval_ready_title": "Ready for approval",
         "packet_approval_ready_copy": "Review is complete for this revision. Approve it to start reasoning and classification.",
         "packet_approval_start_action": "Approve and start processing",
+        "packet_approval_continue_action": "Approve and continue to classification →",
         "processing_progress": "Processed {processed} of {total} items.",
         "processing_data_progress": "Processing data: {processed} of {total} items...",
         "stream_recovery": "Live updates were interrupted. Continuing with automatic polling; no completed lines will be lost.",
