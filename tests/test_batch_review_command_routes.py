@@ -178,6 +178,39 @@ def test_empty_triage_replaces_issue_panel_with_safe_next_step_handoff() -> None
         set_lang(previous_lang)
 
 
+def test_ambiguous_fact_exposes_audited_confirm_action() -> None:
+    """A reviewer can explicitly confirm an extracted value without changing it."""
+
+    previous_lang = get_lang()
+    set_lang("bg")
+    try:
+        surface = PacketReviewSurface(
+            packet_id="packet-confirm-fact",
+            revision=2,
+            snapshot_id="snapshot-confirm-fact",
+            snapshot_sha256="a" * 64,
+            readiness="needs_review",
+            header_facts=(
+                ReviewFact(
+                    field_key="country.destination_country",
+                    label="Destination country",
+                    value="Bulgaria",
+                    state="ambiguous",
+                ),
+            ),
+        )
+
+        html = to_xml(render_packet_review_surface(surface))
+
+        assert t("batch.packet_workspace_confirm_value") in html
+        assert 'value="correct_fact" name="command_type"' in html
+        assert 'value="country.destination_country" name="target_id"' in html
+        assert 'value="Bulgaria" name="after_value"' in html
+        assert 'value="Reviewer confirmed the extracted value." name="reason"' in html
+    finally:
+        set_lang(previous_lang)
+
+
 def test_approved_triage_handoff_links_to_customs_decisions() -> None:
     """Only an approved packet can use the direct Step 3 navigation handoff."""
 
@@ -812,6 +845,74 @@ def test_pre_snapshot_review_approval_initializes_snapshot_and_schedules_resume(
     assert job.packet_snapshot_ledger is not None
     assert job.packet_snapshot_ledger.active_approval is not None
     assert scheduled == [(job.job_id, job.owner_id, job.tenant_id)]
+
+
+def test_final_queue_resolution_still_requires_explicit_packet_approval(monkeypatch) -> None:
+    """Resolving the final field issue must not approve or resume the packet."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    job = _job()
+    job.status = JobStatus.AWAITING_REVIEW
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="review-last-field",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="goods.description",
+                message="Confirm the extracted description.",
+            )
+        ],
+    )
+    job.document_validation_report = report
+    job.packet_review_summary = build_packet_review_summary(report)
+    job.packet_review_queue = build_review_queue(report)
+    saved: list[int] = []
+    scheduled: list[str] = []
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: saved.append(expected_revision),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        main.batch_processor,
+        "schedule_approved_job_resume",
+        lambda job_id, **_kwargs: scheduled.append(job_id),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        main,
+        "build_material_approval_gate",
+        lambda _job: type("Gate", (), {"can_approve": True})(),
+    )
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            f"/batch/packet-review/{job.job_id}/queue-action",
+            data={
+                "issue_id": "review-last-field",
+                "action": "resolve_issue",
+                "reason": "Description checked against the invoice.",
+            },
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    assert saved == [0]
+    assert scheduled == []
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.active_approval is None
+    assert job.packet_review_command_log is not None
+    assert all(
+        command.command_type is not ReviewCommandType.APPROVE_DOMAIN
+        for command in job.packet_review_command_log.commands
+    )
 
 
 @pytest.mark.parametrize(

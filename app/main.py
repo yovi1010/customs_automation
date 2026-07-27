@@ -9209,48 +9209,10 @@ async def post(request, job_id: str, session=None):
             JobStatus.BLOCKED_BEFORE_DECISION,
         }:
             job.status = JobStatus.AWAITING_REVIEW
-        auto_handoff = False
-        if not packet_review_has_unresolved_actions(job):
-            approval_gate = build_material_approval_gate(job)
-            if approval_gate.can_approve:
-                approval_revision = (
-                    job.packet_review_command_log.revision
-                    if job.packet_review_command_log is not None
-                    else job.packet_snapshot_ledger.current_snapshot.command_log_position
-                )
-                append_packet_review_command(
-                    job,
-                    actor_id=reviewer_id,
-                    expected_revision=approval_revision,
-                    command_type=ReviewCommandType.APPROVE_DOMAIN,
-                    target_id="packet",
-                    reason="Reviewer completed all relevant packet review actions.",
-                    idempotency_key=f"{correction_id}:auto-approve",
-                )
-                job.error = None
-                auto_handoff = True
         batch_processor.save_reviewed_job(
             job,
             expected_revision=modern_expected_revision,
         )
-        if auto_handoff:
-            try:
-                batch_processor.schedule_approved_job_resume(
-                    job.job_id,
-                    owner_id=job.owner_id,
-                    tenant_id=job.tenant_id,
-                )
-            except RuntimeError as exc:
-                return Response(
-                    content=to_xml(PacketReviewSummaryPanel(job, error=str(exc))),
-                    media_type="text/html",
-                    status_code=409,
-                )
-            return Response(
-                content="",
-                media_type="text/html",
-                headers={"HX-Redirect": f"/batch/review/{job_id}"},
-            )
     else:
         _save_authorized_batch_job(job)
     logger.info(
