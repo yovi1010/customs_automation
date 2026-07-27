@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Sequence  # noqa: TC003
+from collections.abc import Mapping, Sequence  # noqa: TC003
 from datetime import date, datetime  # noqa: TC003
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -63,7 +63,9 @@ class DeclarationTaricLineContext(BaseModel):
     Args:
         line_id: Stable declaration line identifier.
         taric_code: Approved TARIC/CN/HS code.
-        origin_country: Origin or geographical context.
+        origin_country: Non-preferential product origin retained for display and audit.
+        duty_treatment_country: Optional geographical treatment context for the
+            duty lookup, such as Türkiye for a supported A.TR movement.
         reference_date: Date used to evaluate validity.
         regulatory_context: Complete date/origin/destination/procedure/preference context.
         additional_code: Reviewer-supplied additional TARIC code.
@@ -77,6 +79,7 @@ class DeclarationTaricLineContext(BaseModel):
     line_id: str
     taric_code: str
     origin_country: str | None = None
+    duty_treatment_country: str | None = None
     reference_date: date | str | None = None
     destination_country: str | None = None
     customs_procedure: str | None = None
@@ -201,7 +204,9 @@ class DeclarationTaricEnrichment(BaseModel):
     Args:
         line_id: Declaration line identifier.
         taric_code: Approved TARIC/CN/HS code.
-        origin_country: Origin or geographical context.
+        origin_country: Non-preferential product origin retained for display and audit.
+        duty_treatment_country: Geographical treatment context actually used for
+            the duty lookup, when it differs from product origin.
         regulatory_context: Date-bound legal context used for the lookup.
         mfn_duty_rate: MFN duty rate from duty lookup, when available.
         duty_expression: Parsed duty expression when available.
@@ -220,6 +225,7 @@ class DeclarationTaricEnrichment(BaseModel):
     line_id: str
     taric_code: str
     origin_country: str | None = None
+    duty_treatment_country: str | None = None
     regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
     mfn_duty_rate: float | None = None
     base_duty_rate: float | None = None
@@ -227,6 +233,10 @@ class DeclarationTaricEnrichment(BaseModel):
     effective_duty_rate: float | None = None
     conditional_duty_rates: list[float] = Field(default_factory=list)
     duty_expression: DutyExpression | None = None
+    selected_measure_type_id: int | None = None
+    selected_measure_description: str | None = None
+    selected_measure_regulation_id: str | None = None
+    measure_source: str = ""
     measure_risks: list[TaricMeasureRisk] = Field(default_factory=list)
     additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     preferential_opportunities: list[PreferentialOpportunity] = Field(default_factory=list)
@@ -477,6 +487,7 @@ async def enrich_approved_declaration_taric_lines(
     customs_procedure: str | None = None,
     preference: str | None = None,
     preferential_agreements: Sequence[str] | None = None,
+    duty_treatment_country_by_line: Mapping[str, str | None] | None = None,
     include_provisional: bool = False,
 ) -> list[DeclarationTaricEnrichment]:
     """Enrich approved declaration lines with an injectable TARIC provider.
@@ -491,6 +502,8 @@ async def enrich_approved_declaration_taric_lines(
         customs_procedure: Customs procedure or procedure-code context.
         preference: Explicit preference claim or ``none``.
         preferential_agreements: Optional declaration-level preference context.
+        duty_treatment_country_by_line: Optional treatment country by line for
+            duty lookup; product origin remains unchanged in the audit contract.
         include_provisional: When true, enrich selected pending candidates for
             review-only visibility before classification approval.
 
@@ -507,6 +520,7 @@ async def enrich_approved_declaration_taric_lines(
         customs_procedure=customs_procedure,
         preference=preference,
         preferential_agreements=preferential_agreements or [],
+        duty_treatment_country_by_line=duty_treatment_country_by_line or {},
         include_provisional=include_provisional,
     )
     if not contexts:
@@ -559,16 +573,17 @@ async def enrich_declaration_taric_line(
             )
         )
     service = duty_service or TaricDutyService()
+    lookup_country = context.duty_treatment_country or context.origin_country or ""
     result = await service.get_duty_rate_with_warnings(
         context.taric_code,
-        context.origin_country or "",
+        lookup_country,
         reference_date=regulatory_context.effective_date,
     )
     condition_evidence = _condition_evidence_for_result(context, result)
     if result.measure_evaluation is not None and condition_evidence:
         reevaluated = TaricDutyService().evaluate_duty_measures(
             list(result.measure_evaluation.measures),
-            origin_country=context.origin_country,
+            origin_country=lookup_country,
             reference_date=regulatory_context.effective_date,
             condition_evidence=condition_evidence,
         )
@@ -633,6 +648,7 @@ async def enrich_declaration_taric_line(
         line_id=context.line_id,
         taric_code=context.taric_code,
         origin_country=context.origin_country,
+        duty_treatment_country=context.duty_treatment_country,
         regulatory_context=regulatory_context,
         mfn_duty_rate=(
             result.rate
@@ -654,6 +670,22 @@ async def enrich_declaration_taric_line(
             else None
         ),
         effective_duty_rate=result.effective_rate,
+        selected_measure_type_id=(
+            result.selected_measure.measure_type_id
+            if result.selected_measure is not None
+            else None
+        ),
+        selected_measure_description=(
+            result.selected_measure.description
+            if result.selected_measure is not None
+            else None
+        ),
+        selected_measure_regulation_id=(
+            result.selected_measure.regulation_id
+            if result.selected_measure is not None
+            else None
+        ),
+        measure_source=_taric_measure_source(result),
         conditional_duty_rates=(
             [
                 measure.duty_rate
@@ -711,6 +743,13 @@ async def enrich_declaration_taric_line(
         ),
     )
     return _emit_taric_enrichment_telemetry(enrichment)
+
+
+def _taric_measure_source(result: DutyResult) -> str:
+    """Return compact source metadata for a selected TARIC measure."""
+
+    values = [value for value in (result.source, result.source_version) if value]
+    return " / ".join(values)
 
 
 def _taric_component_statuses(
@@ -797,6 +836,7 @@ def _taric_line_contexts(
     customs_procedure: str | None,
     preference: str | None,
     preferential_agreements: Sequence[str],
+    duty_treatment_country_by_line: Mapping[str, str | None],
     include_provisional: bool,
 ) -> list[DeclarationTaricLineContext]:
     workbench_by_line = {
@@ -818,6 +858,7 @@ def _taric_line_contexts(
                 line_id=line.line_id,
                 taric_code=taric_code,
                 origin_country=line.origin_country or workbench.origin_country,
+                duty_treatment_country=duty_treatment_country_by_line.get(line.line_id),
                 reference_date=reference_date,
                 destination_country=destination_country,
                 customs_procedure=customs_procedure,
