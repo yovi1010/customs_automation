@@ -916,6 +916,8 @@
         "packet_decision_correction_required": "Въведете коригирана стойност за това поле.",
         "packet_decision_action_unsupported": "Действието за решението при преглед не се поддържа.",
         "packet_decision_document_control_required": "Коригирайте това решение в контролата за преглед на посочения документ.",
+        "packet_workspace_source_text_unavailable": "За тази страница няма четим OCR текст. Отворете оригиналния документ за визуална проверка.",
+        "packet_workspace_open_source_document": "Отвори този документ",
         "packet_decision_audit_reason": "Преглеждащият разреши решение от източникови доказателства.",
         "packet_decision_auto_approval_reason": "Преглеждащият завърши всички решения от източникови доказателства.",
         "dispatch_country": "Държава на изпращане",
