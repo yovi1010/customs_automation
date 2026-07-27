@@ -407,7 +407,9 @@ def _approval_triage_panel(surface: PacketReviewSurface, *, hidden: bool) -> obj
                         t("batch.packet_workspace_continue_to_decisions"),
                         href=f"/batch/review/{surface.packet_id}",
                         cls="vibe-packet-primary-action",
-                    ),
+                    )
+                    if surface.is_approved
+                    else _packet_approval_control(surface),
                 ),
                 cls="vibe-packet-complete-state",
             ),
