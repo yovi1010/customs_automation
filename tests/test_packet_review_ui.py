@@ -1049,7 +1049,10 @@ def test_orphan_packet_action_opens_the_linked_ocr_source(
     assert response.status_code == 200
     assert t("batch.review_issue_line_extraction_consequence") in response.text
     assert t("batch.packet_queue_open_document") in response.text
-    assert 'href="/batch/ocr/review/72"' in response.text
+    assert (
+        'href="/batch/ocr/review/72?sources=true&amp;scope=document"'
+        in response.text
+    )
     assert 'hx-get="/batch/packet-review/document/72"' not in response.text
     assert 'hx-target="#detail-panel-container"' not in response.text
     assert 'hx-swap="outerHTML"' not in response.text
@@ -1061,6 +1064,46 @@ def test_orphan_packet_action_opens_the_linked_ocr_source(
     assert 'hx-get="/batch/packet-review/packet-orphan-action/surface"' not in response.text
     assert "documentFileId !== null" in response.text
     assert "Отвори работната повърхност за преглед" in response.text
+
+
+def test_pre_job_queue_uses_specific_shipper_and_certificate_labels() -> None:
+    """The immediate post-OCR gate must not fall back to an unnamed field."""
+
+    set_lang("en")
+    job = BatchJob(
+        job_id="specific-pre-job-labels",
+        status=JobStatus.AWAITING_REVIEW,
+        packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, []),
+        packet_review_queue=ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id="bundle_conflict:shipper",
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.PARTIES,
+                    title="Conflict",
+                    message="Conflicting sources.",
+                    field_keys=["party.shipper"],
+                ),
+                ReviewQueueItem(
+                    issue_id="certificate_goods_row_coverage:certificate.pdf",
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.CERTIFICATES,
+                    title="Coverage review",
+                    message="Review certificate coverage.",
+                    field_keys=["certificate.goods_rows"],
+                ),
+            ],
+            review_required_count=2,
+        ),
+    )
+
+    html = to_xml(PacketReviewSummaryPanel(job))
+
+    assert "Shipper" in html
+    assert "Goods covered by certificate" in html
+    assert "Affected field or row" not in html
 
 
 def test_packet_document_action_returns_session_owned_pdf_side_panel(
