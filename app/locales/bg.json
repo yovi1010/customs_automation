@@ -878,6 +878,7 @@
         "packet_workspace_action": "Действие",
         "packet_workspace_edit": "Редактирай",
         "packet_workspace_confirm_value": "Потвърди стойността",
+        "packet_workspace_confirm_all": "Потвърди всички данни",
         "packet_workspace_save": "Запази корекцията",
         "packet_workspace_reason": "Причина за прегледа",
         "packet_workspace_no_source": "Няма източник",

@@ -878,6 +878,7 @@
         "packet_workspace_action": "Action",
         "packet_workspace_edit": "Edit",
         "packet_workspace_confirm_value": "Confirm value",
+        "packet_workspace_confirm_all": "Confirm all data",
         "packet_workspace_save": "Save correction",
         "packet_workspace_reason": "Review reason",
         "packet_workspace_no_source": "No source",
