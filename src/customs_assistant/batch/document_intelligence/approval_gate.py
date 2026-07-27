@@ -113,7 +113,7 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
     resolved_queue_issue_ids = {
         item.issue_id
         for item in (job.packet_review_queue.items if job.packet_review_queue else ())
-        if item.status in {"accepted", "rejected", "ignored", "resolved"}
+        if item.status in {"accepted", "corrected", "rejected", "ignored", "resolved"}
     } | confirmed_ocr_issue_ids
     bundle = job.document_bundle
     checks_performed = bundle is not None
