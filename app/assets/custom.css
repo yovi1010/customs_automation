@@ -12129,6 +12129,85 @@ body.packet-review-open {
     padding: 12px 0 0 !important;
 }
 
+.vibe-packet-decision-options {
+    display: grid !important;
+    gap: 8px !important;
+    margin-top: 12px !important;
+}
+
+.vibe-packet-decision-evidence {
+    align-items: center !important;
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    display: flex !important;
+    gap: 12px !important;
+    justify-content: space-between !important;
+    min-height: 56px !important;
+    padding: 10px 12px !important;
+}
+
+.vibe-packet-decision-evidence-copy {
+    display: grid !important;
+    gap: 3px !important;
+    min-width: 0 !important;
+}
+
+.vibe-packet-decision-value {
+    color: #0F172A !important;
+    font-size: 14px !important;
+    overflow-wrap: anywhere !important;
+}
+
+.vibe-packet-decision-choice-form {
+    flex: 0 0 auto !important;
+    margin: 0 !important;
+}
+
+.vibe-packet-decision-manual {
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    color: #334155 !important;
+    padding: 10px 12px !important;
+}
+
+.vibe-packet-decision-manual > summary {
+    color: #2563EB !important;
+    cursor: pointer !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+}
+
+.vibe-packet-decision-history {
+    margin-top: 16px !important;
+}
+
+.vibe-packet-decision-history-title {
+    color: #475569 !important;
+    cursor: pointer !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+}
+
+.vibe-packet-decision-history-list {
+    color: #475569 !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+    margin: 8px 0 0 !important;
+    padding-left: 20px !important;
+}
+
+@media (max-width: 640px) {
+    .vibe-packet-decision-evidence {
+        align-items: stretch !important;
+        flex-direction: column !important;
+    }
+
+    .vibe-packet-decision-choice-form .btn {
+        width: 100% !important;
+    }
+}
+
 .vibe-packet-table-wrap {
     background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;

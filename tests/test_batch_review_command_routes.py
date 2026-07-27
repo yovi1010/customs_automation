@@ -717,6 +717,7 @@ def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch)
         update={
             "readiness": "ready",
             "approval_blockers": (),
+            "decisions": (),
             "blocker_ids": (),
             "stale_domains": (),
         }

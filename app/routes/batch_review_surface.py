@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -10,6 +11,9 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from app.components.batch_review_surface import (
+    PacketReviewDecision,
+    PacketReviewDecisionEvidence,
+    PacketReviewDecisionHistory,
     PacketReviewSurface,
     ReviewAllocationCandidate,
     ReviewApprovalBlocker,
@@ -21,6 +25,8 @@ from app.components.batch_review_surface import (
     ReviewRow,
     SourceLink,
 )
+from app.i18n import t
+from app.review_issue_localization import review_issue_field_label
 from customs_assistant.batch.document_intelligence.approval_gate import (
     MaterialApprovalBlocker,
     build_material_approval_gate,
@@ -59,6 +65,8 @@ from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewRevisionConflict,
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueue,
+    ReviewQueueItem,
     rebuild_review_queue_after_validation,
 )
 from customs_assistant.batch.document_intelligence.review_state import project_reviewed_packet
@@ -106,6 +114,511 @@ def _review_fragment(value: str) -> str:
     """Return a conservative HTML fragment identifier."""
 
     return re.sub(r"[^a-zA-Z0-9_-]+", "-", value).strip("-") or "item"
+
+
+_RESOLVED_DECISION_STATUSES = frozenset(
+    {"accepted", "corrected", "rejected", "ignored", "resolved"}
+)
+
+
+def build_packet_review_decisions(job: BatchJob) -> tuple[PacketReviewDecision, ...]:
+    """Build one actionable decision per canonical field or document target.
+
+    The projection is deliberately derived from persisted review state on every
+    render. Browser input therefore cannot broaden the issue IDs or evidence
+    affected by a reviewer decision.
+    """
+
+    queue = _effective_review_queue(job)
+    document_ids = _packet_review_document_ids(job)
+    open_items = [
+        item
+        for item in (queue.items if queue is not None else ())
+        if item.status not in _RESOLVED_DECISION_STATUSES
+    ]
+    grouped: dict[tuple[str, str, str], list[ReviewQueueItem]] = {}
+    for item in open_items:
+        grouped.setdefault(_packet_review_decision_key(item), []).append(item)
+
+    decisions = [
+        _packet_review_decision_from_items(items, job=job, document_ids=document_ids)
+        for _, items in sorted(grouped.items(), key=lambda entry: entry[0])
+    ]
+    queued_issue_ids = {issue_id for decision in decisions for issue_id in decision.issue_ids}
+    ledger = job.packet_snapshot_ledger
+    gate_blockers = (
+        build_material_approval_gate(job).blockers
+        if ledger is not None and ledger.snapshots
+        else ()
+    )
+    for blocker in gate_blockers:
+        if blocker.blocks_stage == "none":
+            continue
+        if blocker.issue_id in queued_issue_ids:
+            continue
+        decisions.append(
+            _packet_review_decision_from_blocker(
+                blocker,
+                job=job,
+                document_ids=document_ids,
+            )
+        )
+    return tuple(
+        sorted(
+            decisions,
+            key=lambda item: (
+                0 if item.severity == "blocking" else 1,
+                item.field_label.casefold(),
+                item.decision_id,
+            ),
+        )
+    )
+
+
+def build_packet_review_decision_history(
+    job: BatchJob,
+) -> tuple[PacketReviewDecisionHistory, ...]:
+    """Return compact history for decisions no longer open in the queue."""
+
+    queue = _effective_review_queue(job)
+    if queue is None:
+        return ()
+    grouped: dict[tuple[str, str, str], list[ReviewQueueItem]] = {}
+    for item in queue.items:
+        if item.status not in _RESOLVED_DECISION_STATUSES:
+            continue
+        grouped.setdefault(_packet_review_decision_key(item), []).append(item)
+    event_by_issue = {
+        event.issue_id: event
+        for event in job.human_correction_events
+        if event.issue_id
+    }
+    history: list[PacketReviewDecisionHistory] = []
+    for _, items in sorted(grouped.items(), key=lambda entry: entry[0]):
+        decision = _packet_review_decision_from_items(
+            items,
+            job=job,
+            document_ids=_packet_review_document_ids(job),
+        )
+        event = next(
+            (event_by_issue.get(issue_id) for issue_id in decision.issue_ids if issue_id in event_by_issue),
+            None,
+        )
+        selected_evidence = next(
+            (
+                evidence
+                for evidence in decision.evidence
+                if event is not None and str(event.new_value).strip() == evidence.value
+            ),
+            None,
+        )
+        source_label = (
+            f"{selected_evidence.document_label} · "
+            f"{t('batch.review_issue_pages_label')} {selected_evidence.source.page_number or 1}"
+            if selected_evidence is not None
+            else t("batch.packet_queue_manual_source")
+            if event is not None and event.correction_type == "edit"
+            else ""
+        )
+        if not source_label and decision.evidence:
+            first_evidence = decision.evidence[0]
+            source_label = (
+                f"{first_evidence.document_label} · "
+                f"{t('batch.review_issue_pages_label')} {first_evidence.source.page_number or 1}"
+            )
+        history.append(
+            PacketReviewDecisionHistory(
+                decision_id=decision.decision_id,
+                field_label=decision.field_label,
+                action_label=_packet_review_decision_status_label(items[0].status),
+                source_label=source_label,
+                resolved_at=(
+                    event.created_at.isoformat(timespec="seconds")
+                    if event is not None
+                    else ""
+                ),
+            )
+        )
+    return tuple(history)
+
+
+def _effective_review_queue(job: BatchJob) -> ReviewQueue | None:
+    """Return current queue state with validation replayed when available."""
+
+    if job.document_validation_report is None:
+        return job.packet_review_queue
+    return rebuild_review_queue_after_validation(
+        job.document_validation_report,
+        job.packet_review_queue,
+    )
+
+
+def _packet_review_decision_key(item: ReviewQueueItem) -> tuple[str, str, str]:
+    """Return a stable semantic target so source duplicates share one decision."""
+
+    field_key = next((value for value in item.field_keys if value.strip()), "")
+    line_id = next((reference.line_id for reference in item.source_references if reference.line_id), "")
+    if field_key:
+        return ("field", field_key.strip().casefold(), line_id.strip().casefold())
+    document = next(
+        (
+            value
+            for value in (
+                *(item.affected_documents or ()),
+                *(reference.document for reference in item.source_references),
+            )
+            if value.strip()
+        ),
+        "packet",
+    )
+    return ("document", document.strip().casefold(), item.source_type)
+
+
+def _packet_review_decision_from_items(
+    items: list[ReviewQueueItem],
+    *,
+    job: BatchJob,
+    document_ids: dict[str, str],
+) -> PacketReviewDecision:
+    """Project grouped queue items into one reviewer-facing decision."""
+
+    first = items[0]
+    field_key = next((value for value in first.field_keys if value.strip()), "")
+    field_label = _packet_review_decision_field_label(first, field_key=field_key)
+    evidence = _packet_review_decision_evidence(items, document_ids=document_ids, field_key=field_key)
+    document_target = field_key.startswith("document.")
+    kind = (
+        "choose_document"
+        if document_target
+        else "choose_value"
+        if field_key and evidence
+        else "correct_value"
+        if field_key
+        else "choose_document"
+    )
+    decision_id = _packet_review_decision_id(
+        kind=kind,
+        field_key=field_key,
+        issue_ids=tuple(item.issue_id for item in items),
+    )
+    focus_href = evidence[0].source.href if evidence else _packet_review_decision_focus_href(
+        first,
+        document_ids=document_ids,
+    )
+    correction_href = _packet_review_document_correction_href(first, job=job)
+    title_key = {
+        "choose_value": "batch.packet_decision_choose_value_title",
+        "correct_value": "batch.packet_decision_correct_value_title",
+        "choose_document": "batch.packet_decision_choose_document_title",
+    }[kind]
+    instruction_key = {
+        "choose_value": "batch.packet_decision_choose_value_instruction",
+        "correct_value": "batch.packet_decision_correct_value_instruction",
+        "choose_document": "batch.packet_decision_choose_document_instruction",
+    }[kind]
+    return PacketReviewDecision(
+        decision_id=decision_id,
+        issue_ids=tuple(sorted(item.issue_id for item in items)),
+        severity=("blocking" if any(item.severity == "blocking" for item in items) else "review"),
+        kind=kind,
+        field_key=field_key,
+        field_label=field_label,
+        title=t(title_key).format(field=field_label),
+        instruction=t(instruction_key),
+        evidence=evidence,
+        focus_href=focus_href,
+        correction_href=correction_href,
+        supports_manual_correction=bool(field_key) and not document_target,
+    )
+
+
+def _packet_review_decision_from_blocker(
+    blocker: MaterialApprovalBlocker,
+    *,
+    job: BatchJob,
+    document_ids: dict[str, str],
+) -> PacketReviewDecision:
+    """Project a gate-only blocker without falling back to a generic label."""
+
+    field_key = blocker.field_key.strip()
+    document = blocker.document_id.strip()
+    field_label = (
+        _packet_review_decision_field_label_from_key(field_key)
+        if field_key
+        else document
+        or t("batch.packet_decision_packet_evidence")
+    )
+    document_target = field_key.startswith("document.")
+    kind = "choose_document" if document_target or not field_key else "correct_value"
+    document_id = document_ids.get(document, document)
+    source = SourceLink(
+        document_id=document_id or "packet",
+        page_number=blocker.page_number or 1,
+        field_key=field_key,
+    )
+    evidence = (
+        PacketReviewDecisionEvidence(
+            option_id="source",
+            document_label=document or field_label,
+            value="",
+            source=source,
+        ),
+    ) if document else ()
+    return PacketReviewDecision(
+        decision_id=_packet_review_decision_id(
+            kind=kind,
+            field_key=field_key,
+            issue_ids=(blocker.issue_id,),
+        ),
+        issue_ids=(blocker.issue_id,),
+        severity=blocker.severity,
+        kind=kind,
+        field_key=field_key,
+        field_label=field_label,
+        title=t(
+            "batch.packet_decision_correct_value_title"
+            if field_key
+            else "batch.packet_decision_choose_document_title"
+        ).format(field=field_label),
+        instruction=t(
+            "batch.packet_decision_correct_value_instruction"
+            if field_key
+            else "batch.packet_decision_choose_document_instruction"
+        ),
+        evidence=evidence,
+        focus_href=source.href if document else "#packet-facts-table",
+        correction_href=_packet_review_document_correction_href_for_document(
+            document,
+            job=job,
+        )
+        if kind == "choose_document"
+        else "",
+        supports_manual_correction=bool(field_key) and not document_target,
+    )
+
+
+def _packet_review_decision_evidence(
+    items: list[ReviewQueueItem],
+    *,
+    document_ids: dict[str, str],
+    field_key: str,
+) -> tuple[PacketReviewDecisionEvidence, ...]:
+    """Return deterministic, source-backed choices without raw OCR payloads."""
+
+    evidence: list[PacketReviewDecisionEvidence] = []
+    seen: set[tuple[str, str, int]] = set()
+    for item in items:
+        pairs = _packet_review_source_value_pairs(item, field_key=field_key)
+        for index, (document, value, page_number) in enumerate(pairs, start=1):
+            identity = (document.casefold(), value.casefold(), page_number)
+            if not value or identity in seen:
+                continue
+            seen.add(identity)
+            document_id = document_ids.get(document, document)
+            source = SourceLink(
+                document_id=document_id or "packet",
+                page_number=page_number or 1,
+                field_key=field_key,
+                excerpt=value[:200],
+            )
+            evidence.append(
+                PacketReviewDecisionEvidence(
+                    option_id=_packet_review_decision_option_id(
+                        issue_id=item.issue_id,
+                        index=index,
+                        value=value,
+                    ),
+                    document_label=document or t("batch.packet_decision_packet_evidence"),
+                    value=value,
+                    source=source,
+                )
+            )
+    return tuple(
+        sorted(
+            evidence,
+            key=lambda item: (item.document_label.casefold(), item.value.casefold(), item.option_id),
+        )
+    )
+
+
+def _packet_review_source_value_pairs(
+    item: ReviewQueueItem,
+    *,
+    field_key: str,
+) -> list[tuple[str, str, int]]:
+    """Extract safe document/value pairs from a queue item's bounded evidence."""
+
+    references = list(item.source_references)
+    reference_by_document = {
+        reference.document: reference
+        for reference in references
+        if reference.document
+    }
+    pairs: list[tuple[str, str, int]] = []
+    marker = f"{field_key}:" if field_key else ""
+    message = item.message
+    if marker and marker in message:
+        message = message.split(marker, 1)[1]
+    for candidate in message.split(";"):
+        if ":" not in candidate:
+            continue
+        document, value = candidate.split(":", 1)
+        document = document.strip()
+        value = value.strip().rstrip(".")
+        reference = reference_by_document.get(document)
+        if document and value:
+            pairs.append((document, value, (reference.page_range[0] if reference and reference.page_range else 1)))
+    if pairs:
+        return pairs
+    for index, value in enumerate(item.evidence_snippets):
+        reference = references[min(index, len(references) - 1)] if references else None
+        document = reference.document if reference is not None else next(iter(item.affected_documents), "")
+        page_number = reference.page_range[0] if reference is not None and reference.page_range else 1
+        pairs.append((document, value.strip(), page_number))
+    return pairs
+
+
+def _packet_review_decision_field_label(item: ReviewQueueItem, *, field_key: str) -> str:
+    """Return a concrete target label for a reviewer decision."""
+
+    if field_key:
+        return _packet_review_decision_field_label_from_key(field_key)
+    document = next(
+        (value for value in (*item.affected_documents, *(ref.document for ref in item.source_references)) if value),
+        "",
+    )
+    return document or t("batch.packet_decision_packet_evidence")
+
+
+def _packet_review_decision_field_label_from_key(field_key: str) -> str:
+    """Never expose the generic affected-field fallback as a decision target."""
+
+    label = review_issue_field_label(field_key)
+    generic = t("batch.review_issue_field_fallback")
+    if label != generic:
+        return label
+    return field_key.rsplit(".", 1)[-1].replace("_", " ").strip().capitalize() or t(
+        "batch.packet_decision_packet_evidence"
+    )
+
+
+def _packet_review_decision_focus_href(
+    item: ReviewQueueItem,
+    *,
+    document_ids: dict[str, str],
+) -> str:
+    """Return the closest viewer anchor for a decision without evidence choices."""
+
+    reference = next(
+        (reference for reference in item.source_references if reference.document),
+        None,
+    )
+    document = reference.document if reference is not None else next(iter(item.affected_documents), "")
+    if document:
+        document_id = document_ids.get(document, document)
+        return SourceLink(
+            document_id=document_id,
+            page_number=(reference.page_range[0] if reference and reference.page_range else 1),
+            field_key=next(iter(item.field_keys), ""),
+        ).href
+    return "#packet-facts-table"
+
+
+def _packet_review_document_correction_href(
+    item: ReviewQueueItem,
+    *,
+    job: BatchJob,
+) -> str:
+    """Return the existing document-review control for a role decision.
+
+    Field decisions stay in this workspace; document-role decisions return to
+    the established OCR document review route, where the role can actually be
+    changed. A source anchor remains the safe fallback when an uploaded file
+    ID is unavailable.
+    """
+
+    if item.field_keys and not any(field_key.startswith("document.") for field_key in item.field_keys):
+        return ""
+    document = next(
+        (
+            value
+            for value in (
+                *(item.affected_documents or ()),
+                *(reference.document for reference in item.source_references),
+            )
+            if value
+        ),
+        "",
+    )
+    return _packet_review_document_correction_href_for_document(document, job=job)
+
+
+def _packet_review_document_correction_href_for_document(
+    document: str,
+    *,
+    job: BatchJob,
+) -> str:
+    """Return the upload or role-review control for one document target."""
+
+    if not document or job.document_bundle is None:
+        return "/batch"
+    normalized_document = document.casefold()
+    source_file_id = next(
+        (
+            candidate.source_file_id
+            for candidate in job.document_bundle.documents
+            if candidate.source_file_id is not None
+            and normalized_document
+            in {
+                candidate.filename.casefold(),
+                candidate.parent_filename.casefold(),
+                candidate.document_id.casefold(),
+                candidate.segment_id.casefold(),
+            }
+        ),
+        None,
+    )
+    return f"/batch/ocr/review/{source_file_id}" if source_file_id is not None else "/batch"
+
+
+def _packet_review_document_ids(job: BatchJob) -> dict[str, str]:
+    """Return filename-to-source-viewer IDs for the current packet."""
+
+    return {
+        document.filename: document.document_id or document.segment_id or document.filename
+        for document in (job.document_bundle.documents if job.document_bundle else ())
+    }
+
+
+def _packet_review_decision_id(
+    *,
+    kind: str,
+    field_key: str,
+    issue_ids: tuple[str, ...],
+) -> str:
+    """Return a stable opaque ID derived only from persisted decision state."""
+
+    payload = "|".join((kind, field_key, *sorted(issue_ids)))
+    return f"decision-{hashlib.sha256(payload.encode()).hexdigest()[:16]}"
+
+
+def _packet_review_decision_option_id(*, issue_id: str, index: int, value: str) -> str:
+    """Return a stable opaque option ID for server-side selection validation."""
+
+    payload = f"{issue_id}|{index}|{value}"
+    return f"option-{hashlib.sha256(payload.encode()).hexdigest()[:16]}"
+
+
+def _packet_review_decision_status_label(status: str) -> str:
+    """Return a compact locale-safe action label for resolved history."""
+
+    return {
+        "accepted": t("batch.packet_fact_state_confirmed"),
+        "corrected": t("batch.packet_queue_value_updated"),
+        "rejected": t("batch.packet_workspace_review_attention"),
+        "ignored": t("batch.packet_workspace_review_attention"),
+        "resolved": t("batch.packet_workspace_complete"),
+    }.get(status, status.replace("_", " ").capitalize())
 
 
 def build_packet_review_surface(
@@ -282,6 +795,8 @@ def build_packet_review_surface(
         if bundle is not None
         else ()
     )
+    decisions = build_packet_review_decisions(job)
+    decision_history = build_packet_review_decision_history(job)
     return PacketReviewSurface(
         packet_id=job.job_id,
         revision=log.revision if log else snapshot.command_log_position,
@@ -303,6 +818,8 @@ def build_packet_review_surface(
             )
             for item in approval_gate.blockers
         ),
+        decisions=decisions,
+        decision_history=decision_history,
         blocker_ids=blocker_ids,
         review_issue_ids=review_ids,
         domain_statuses=domain_statuses,
