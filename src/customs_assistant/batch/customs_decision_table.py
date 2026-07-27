@@ -711,7 +711,28 @@ def _build_duty_cell(
         or taric_enrichment is not None
         or (item is not None and (item.duty_rate is not None or item.duty_amount is not None))
     )
+    official_provisional_rate = _decimal_or_none(
+        _official_provisional_taric_rate(taric_enrichment)
+    )
     if has_duty_output and not duty_current:
+        if (
+            not duty_stale
+            and taric_current
+            and origin_current
+            and official_provisional_rate is not None
+        ):
+            return DutyDecisionCell(
+                rate_percent=official_provisional_rate,
+                currency=value.currency,
+                state=CustomsDecisionCellState.NEEDS_REVIEW,
+                treatment_basis=getattr(
+                    taric_enrichment,
+                    "selected_measure_description",
+                    None,
+                ),
+                reason_codes=["duty.final_confirmation_required"],
+                decision_id=getattr(item, "valuation_decision_id", None),
+            )
         return DutyDecisionCell(
             state=CustomsDecisionCellState.STALE,
             reason_codes=[
@@ -733,7 +754,7 @@ def _build_duty_cell(
             getattr(treatment, "duty_rate", None),
             getattr(duty, "duty_rate", None),
             getattr(item, "duty_rate", None),
-            _official_provisional_taric_rate(taric_enrichment),
+            official_provisional_rate,
         )
     )
     amount = _decimal_or_none(

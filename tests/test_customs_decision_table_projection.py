@@ -317,6 +317,50 @@ def test_official_atr_rate_remains_visible_while_applicability_needs_review() ->
     assert "customs_procedure" in row.duty.reason_codes
 
 
+def test_official_rate_is_visible_before_a_final_duty_snapshot_exists() -> None:
+    """Successful TARIC discovery remains reviewable before final sign-off."""
+
+    job = _resolved_job()
+    line_id = job.normalized_declaration_lines[0].line_id
+    treatment = job.declaration_origin_preferences[0].duty_treatment_result
+    treatment.status = "requires_review"
+    treatment.duty_rate = None
+    treatment.duty_amount = None
+    treatment.duty_due_final = None
+    treatment.review_required = True
+    job.declaration_valuation_worksheet.lines[0].duty.duty_rate = None
+    job.declaration_valuation_worksheet.lines[0].duty.duty_amount = None
+    job.declaration_taric_enrichments = [
+        SimpleNamespace(
+            line_id=line_id,
+            status="provisional_not_approved",
+            discovery_status="checked",
+            applicability_status="resolved",
+            effective_duty_rate=0.0,
+            selected_measure_type_id=106,
+            selected_measure_description="Customs Union Duty",
+            selected_measure_regulation_id="D0142/96",
+            measure_source="eu_taric_soap",
+        )
+    ]
+    _mark_current_artifacts(
+        job,
+        DerivedArtifactKind.CLASSIFICATION,
+        DerivedArtifactKind.ORIGIN,
+        DerivedArtifactKind.TARIC_NTM,
+        DerivedArtifactKind.VALUATION,
+        DerivedArtifactKind.READINESS,
+    )
+
+    row = build_customs_decision_table(job).rows[0]
+
+    assert row.duty.rate_percent == Decimal("0")
+    assert row.duty.amount is None
+    assert row.duty.state is CustomsDecisionCellState.NEEDS_REVIEW
+    assert row.duty.treatment_basis == "Customs Union Duty"
+    assert row.duty.reason_codes == ["duty.final_confirmation_required"]
+
+
 def test_taric_outage_keeps_classification_origin_and_value_visible() -> None:
     job = _resolved_job()
     assert job.packet_snapshot_ledger is not None
