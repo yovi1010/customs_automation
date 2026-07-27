@@ -7927,15 +7927,15 @@ async def get(file_id: int, session, sources: str = "", scope: str = ""):
 
 
 @rt("/batch/packet-review/document/{file_id}")
-async def get(file_id: int, session):
+async def get(file_id: int, page: int = 1, session=None):
     """Open a session-owned packet document in the batch detail side sheet."""
 
-    session_id = session.get("session_id") or ""
+    session_id = (session or {}).get("session_id") or ""
     active_file = _get_session_batch_file(session_id, file_id)
     if active_file is None:
         return PlainTextResponse("File not found", status_code=404)
     filename = str(_batch_row_value(active_file, "filename", "") or "")
-    return PacketReviewDocumentPanel(file_id, filename)
+    return PacketReviewDocumentPanel(file_id, filename, page_number=max(1, page))
 
 
 @rt("/batch/ocr/retry")

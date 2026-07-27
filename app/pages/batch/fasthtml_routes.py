@@ -14262,6 +14262,7 @@ def _packet_review_filter_script() -> object:
         activeTab,
         fieldKey,
         documentFileId,
+        pageNumber,
         packetSurfaceAvailable
     ) {
         const index = Number(rowIndex);
@@ -14307,7 +14308,8 @@ def _packet_review_filter_script() -> object:
         if (Number.isInteger(fileId) && fileId > 0) {
             window.htmx.ajax(
                 'GET',
-                '/batch/packet-review/document/' + encodeURIComponent(fileId),
+                '/batch/packet-review/document/' + encodeURIComponent(fileId)
+                    + '?page=' + encodeURIComponent(Math.max(1, Number(pageNumber) || 1)),
                 { target: '#detail-panel-container', swap: 'outerHTML' }
             );
             scrollPacketDetailIntoView();
@@ -15028,6 +15030,15 @@ def _packet_queue_target_document_id(
     return None
 
 
+def _packet_queue_target_page(item: PacketReviewQueueItem) -> int:
+    """Return the first cited page for an in-place document preview."""
+
+    for reference in item.source_references:
+        if reference.page_range:
+            return max(1, int(reference.page_range[0]))
+    return 1
+
+
 def _packet_review_surface_available(job: BatchJob) -> bool:
     """Return whether the job has the reviewed snapshot required by the surface."""
 
@@ -15228,6 +15239,7 @@ def _packet_review_queue_item_card(
     target_tab = _packet_queue_target_tab(item)
     target_field = _packet_queue_target_field(item)
     target_document_id = _packet_queue_target_document_id(job, item)
+    target_page = _packet_queue_target_page(item)
     if target_document_id is None:
         target_document_id = fallback_document_file_id
     packet_surface_available = _packet_review_surface_available(job)
@@ -15236,18 +15248,18 @@ def _packet_review_queue_item_card(
         or target_document_id is not None
         or packet_surface_available
     )
-    direct_document_link = target_index < 0 and target_document_id is not None
     detail_call = (
         "window.openBatchPacketQueueItem && "
         f"window.openBatchPacketQueueItem({json.dumps(job.job_id)}, "
         f"{target_index}, {json.dumps(target_tab)}, {json.dumps(target_field)}, "
-        f"{json.dumps(target_document_id)}, {json.dumps(packet_surface_available)})"
+        f"{json.dumps(target_document_id)}, {target_page}, "
+        f"{json.dumps(packet_surface_available)})"
     )
-    detail_onclick = detail_call if has_detail_target and not direct_document_link else None
+    detail_onclick = detail_call if has_detail_target else None
     detail_keydown = (
         "if(event.key==='Enter'||event.key===' '){event.preventDefault();"
         f"{detail_call};}}"
-        if has_detail_target and not direct_document_link
+        if has_detail_target
         else None
     )
     choice_nodes = [
@@ -15261,15 +15273,18 @@ def _packet_review_queue_item_card(
         for choice in choices[:4]
     ]
     if target_document_id is not None:
-        detail_action = A(
+        detail_action = Button(
             Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
             Span(t("batch.packet_queue_open_document"), cls="vibe-packet-triage-cta-text"),
-            href=(
-                f"/batch/ocr/review/{target_document_id}"
-                "?sources=true&scope=document"
-            ),
+            type="button",
             cls="vibe-packet-triage-cta",
             onclick="event.stopPropagation();",
+            hx_get=(
+                f"/batch/packet-review/document/{target_document_id}"
+                f"?page={target_page}"
+            ),
+            hx_target="#detail-panel-container",
+            hx_swap="outerHTML",
         )
     elif has_detail_target:
         detail_action = Button(
@@ -15349,8 +15364,8 @@ def _packet_review_queue_item_card(
         resolve_action,
         detail_action,
         cls="vibe-packet-triage-card",
-        role="button" if has_detail_target and not direct_document_link else None,
-        tabindex="0" if has_detail_target and not direct_document_link else None,
+        role="button" if has_detail_target else None,
+        tabindex="0" if has_detail_target else None,
         onclick=detail_onclick,
         onkeydown=detail_keydown,
         data_packet_queue_card="true",
@@ -15468,7 +15483,12 @@ def PacketReviewQueuePanel(
     )
 
 
-def PacketReviewDocumentPanel(file_id: int, filename: str) -> object:
+def PacketReviewDocumentPanel(
+    file_id: int,
+    filename: str,
+    *,
+    page_number: int = 1,
+) -> object:
     """Render one session-owned packet document in the batch detail side sheet."""
 
     safe_filename = Path(filename).name or t("batch.packet_document_unknown_name")
@@ -15476,7 +15496,7 @@ def PacketReviewDocumentPanel(file_id: int, filename: str) -> object:
     extension = Path(safe_filename).suffix.casefold()
     if extension == ".pdf":
         preview = Iframe(
-            src=stream_url,
+            src=f"{stream_url}#page={max(1, page_number)}",
             title=safe_filename,
             cls="vibe-packet-document-frame",
         )
@@ -15515,14 +15535,6 @@ def PacketReviewDocumentPanel(file_id: int, filename: str) -> object:
                 cls="vibe-batch-detail-header vibe-detail-persistent-header",
             ),
             Div(preview, cls="vibe-packet-document-preview"),
-            Div(
-                A(
-                    t("batch.packet_document_open_full_review"),
-                    href=f"/batch/ocr/review/{file_id}",
-                    cls="btn btn-outline-primary w-100",
-                ),
-                cls="vibe-batch-detail-action-footer",
-            ),
             cls="vibe-batch-detail-panel vibe-packet-document-panel",
         ),
         id="detail-panel-container",
@@ -15551,13 +15563,13 @@ def _packet_review_source_action(
         )
     if fallback_document_file_id is None:
         return None
-    target = f"/batch/ocr/review/{fallback_document_file_id}"
-    return A(
+    target = f"/batch/packet-review/document/{fallback_document_file_id}"
+    return Button(
         t("batch.packet_review_open_surface"),
-        href=target,
+        type="button",
         hx_get=target,
-        hx_target="#batch-view",
-        hx_swap="innerHTML",
+        hx_target="#detail-panel-container",
+        hx_swap="outerHTML",
         cls="btn btn-outline-primary my-3",
     )
 
