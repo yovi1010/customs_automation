@@ -1194,8 +1194,8 @@ class BatchDecisionPipeline:
         items: list[ProcessedLineItem],
         taric_enrichments: list[DeclarationTaricEnrichment],
         *,
-        job: BatchJob,
-        bundle: DocumentBundle,
+        job: BatchJob | None = None,
+        bundle: DocumentBundle | None = None,
     ) -> None:
         """Copy checked TARIC enrichment facts onto displayed processed items."""
 
@@ -1239,12 +1239,13 @@ class BatchDecisionPipeline:
                     reason=reason,
                 )
                 continue
-            _apply_taric_duty_treatment_resolution(
-                item,
-                enrichment,
-                job=job,
-                bundle=bundle,
-            )
+            if job is not None and bundle is not None:
+                _apply_taric_duty_treatment_resolution(
+                    item,
+                    enrichment,
+                    job=job,
+                    bundle=bundle,
+                )
             if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
                 _apply_mfn_fallback_to_duty_treatment(item, enrichment)
                 enrichment.component_statuses.calculation = _calculation_component_status(

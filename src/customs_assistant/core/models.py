@@ -3362,6 +3362,13 @@ class ValuationResult(BaseModel):
     transaction_value: Decimal
     currency: str
     customs_value: Decimal  # Final value for duty calculation
+    provisional_customs_value: Decimal | None = Field(
+        default=None,
+        description=(
+            "Review-only transaction-value base retained while required additions "
+            "or eligibility inputs are outstanding."
+        ),
+    )
     valuation_method: str = "Transaction Value (Article 70)"
     fallback_reason: str | None = None
     confidence: ConfidenceLevel | None = None

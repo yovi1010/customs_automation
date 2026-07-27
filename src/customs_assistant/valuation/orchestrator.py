@@ -2197,6 +2197,10 @@ class ValuationOrchestrator:
             transaction_value=val_input.base_price,
             currency=val_input.currency,
             customs_value=Decimal("0"),
+            # Keep the Article 70 transaction-value base visible without
+            # allowing downstream filing logic to treat it as final before
+            # required Article 71 additions are supplied.
+            provisional_customs_value=val_input.base_price,
             valuation_method="Requires More Information",
             fallback_reason=reason,
             confidence=ConfidenceLevel.LOW,

@@ -123,6 +123,7 @@ class CustomsDecisionTableSummary(_DecisionTableModel):
     currency: str | None = None
     allocated_customs_value: Decimal | None = None
     line_allocations_reconciled: bool | None = None
+    provisional: bool = False
     reason_codes: list[str] = Field(default_factory=list)
 
 
@@ -625,6 +626,18 @@ def _build_value_cell(
         or None
     )
     finality = getattr(result, "finality", None)
+    transaction_value = _decimal_or_none(getattr(result, "transaction_value", None))
+    provisional_value = _decimal_or_none(
+        getattr(result, "provisional_customs_value", None)
+    )
+    pending_value = str(getattr(finality, "value", finality) or "") in {
+        "requires_input",
+        "requires_review",
+    }
+    if amount == 0 and pending_value:
+        review_base = provisional_value or transaction_value
+        if review_base is not None and review_base > 0:
+            amount = review_base
     review_required = bool(
         getattr(result, "review_required", False)
         or getattr(valuation_line, "review_actions", ())
@@ -641,6 +654,11 @@ def _build_value_cell(
     provisional = bool(
         getattr(result, "finality", None) == "provisional"
         or getattr(item, "provisional_valuation", None) is not None
+        or (
+            pending_value
+            and amount is not None
+            and amount in {provisional_value, transaction_value}
+        )
     )
     if amount is None:
         state = (
@@ -649,6 +667,8 @@ def _build_value_cell(
             else CustomsDecisionCellState.NOT_CHECKED
         )
         reasons = reasons or ["valuation.customs_value_missing"]
+    elif str(getattr(finality, "value", finality) or "") == "requires_input":
+        state = CustomsDecisionCellState.REQUIRES_INPUT
     elif review_required:
         state = CustomsDecisionCellState.NEEDS_REVIEW
     else:
@@ -713,6 +733,7 @@ def _build_duty_cell(
             getattr(treatment, "duty_rate", None),
             getattr(duty, "duty_rate", None),
             getattr(item, "duty_rate", None),
+            _official_provisional_taric_rate(taric_enrichment),
         )
     )
     amount = _decimal_or_none(
@@ -762,6 +783,18 @@ def _build_duty_cell(
             decision_id=getattr(item, "valuation_decision_id", None),
         )
     if amount is None:
+        if _official_provisional_taric_rate(taric_enrichment) is not None:
+            return DutyDecisionCell(
+                rate_percent=rate,
+                currency=value.currency,
+                state=CustomsDecisionCellState.NEEDS_REVIEW,
+                treatment_basis=(
+                    basis
+                    or getattr(taric_enrichment, "selected_measure_description", None)
+                ),
+                reason_codes=reasons or ["taric.applicability_review_required"],
+                decision_id=getattr(item, "valuation_decision_id", None),
+            )
         return DutyDecisionCell(
             rate_percent=rate,
             currency=value.currency,
@@ -789,6 +822,23 @@ def _build_duty_cell(
         reason_codes=reasons,
         decision_id=getattr(item, "valuation_decision_id", None),
     )
+
+
+def _official_provisional_taric_rate(
+    enrichment: object | None,
+) -> Decimal | float | int | str | None:
+    """Return a source-backed rate while its filing applicability awaits review."""
+
+    if enrichment is None:
+        return None
+    if getattr(enrichment, "discovery_status", None) != "checked":
+        return None
+    if (
+        getattr(enrichment, "selected_measure_type_id", None) is None
+        and not getattr(enrichment, "selected_measure_description", None)
+    ):
+        return None
+    return getattr(enrichment, "effective_duty_rate", None)
 
 
 def _row_reason_codes(
@@ -838,6 +888,11 @@ def _build_summary(
     )
     reconciled = all_allocated and shipment_total is not None and allocated == shipment_total
     reasons = []
+    provisional = any(row.customs_value.provisional for row in rows)
+    if provisional and (shipment_total is None or shipment_total == 0):
+        shipment_total = allocated if all_allocated else None
+    if provisional:
+        reasons.append("valuation.required_additions_pending")
     if shipment_total is not None and not all_allocated:
         reasons.append("valuation.line_allocation_pending")
     elif shipment_total is not None and not reconciled:
@@ -847,6 +902,7 @@ def _build_summary(
         currency=currency,
         allocated_customs_value=allocated if all_allocated else None,
         line_allocations_reconciled=reconciled if shipment_total is not None else None,
+        provisional=provisional,
         reason_codes=reasons,
     )
 
