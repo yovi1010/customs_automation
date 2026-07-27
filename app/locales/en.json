@@ -776,6 +776,8 @@
         "review_issue_goods_rows_field": "Goods rows",
         "review_issue_goods_description_field": "Goods description",
         "review_issue_goods_value_field": "Goods value",
+        "review_issue_shipper_field": "Shipper",
+        "review_issue_certificate_goods_rows_field": "Goods covered by certificate",
         "review_issue_quantity_field": "Quantity",
         "review_issue_invoice_total_field": "Invoice total",
         "review_issue_invoice_number_field": "Invoice number",

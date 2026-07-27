@@ -776,6 +776,8 @@
         "review_issue_goods_rows_field": "Редове със стоки",
         "review_issue_goods_description_field": "Описание на стоката",
         "review_issue_goods_value_field": "Стойност на стоката",
+        "review_issue_shipper_field": "Изпращач",
+        "review_issue_certificate_goods_rows_field": "Стоки, обхванати от сертификата",
         "review_issue_quantity_field": "Количество",
         "review_issue_invoice_total_field": "Обща сума по фактура",
         "review_issue_invoice_number_field": "Номер на фактура",

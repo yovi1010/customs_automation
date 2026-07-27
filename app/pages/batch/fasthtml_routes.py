@@ -8545,6 +8545,10 @@ def PacketBlockerResolutionCards(
             Div(
                 H4(_packet_blocker_card_title(issue), cls="h6 mb-2"),
                 P(
+                    " | ".join(_validation_meta_parts(issue)),
+                    cls="text-muted small mb-2",
+                ),
+                P(
                     _validation_message_text(issue),
                     cls="mb-2",
                 ),
@@ -8570,9 +8574,10 @@ def _packet_blocker_card_title(issue: DocumentValidationIssue) -> str:
     """Return a short, human-readable title for a blocker recovery card."""
 
     code = stable_packet_review_issue_code(issue.issue_id)
+    field_label = review_issue_field_label(issue.field_key)
     if any(token in code for token in ("conflict", "mismatch", "disagreement")):
-        return t("batch.blocked_packet_sources_conflict_title")
-    return t("batch.blocked_packet_review_title")
+        return f"{t('batch.blocked_packet_sources_conflict_title')}: {field_label}"
+    return f"{t('batch.blocked_packet_review_title')}: {field_label}"
 
 
 def ReviewTable(
