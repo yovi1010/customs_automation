@@ -258,6 +258,83 @@
       "selected_candidate": "3903110000"
     }
   ],
+  "decision_rows": [
+    {
+      "classification_state": "proposed",
+      "customs_value": "10048.00",
+      "customs_value_currency": "USD",
+      "customs_value_state": "confirmed",
+      "declaration_status": "not_ready_for_filing",
+      "duty_amount": "0.00",
+      "duty_currency": "USD",
+      "duty_rate_percent": "0",
+      "duty_state": "confirmed",
+      "line_id": "decl-line-001",
+      "origin_country_code": "MX",
+      "origin_state": "requires_input",
+      "taric_code": "3903110000"
+    },
+    {
+      "classification_state": "proposed",
+      "customs_value": "10048.00",
+      "customs_value_currency": "USD",
+      "customs_value_state": "confirmed",
+      "declaration_status": "not_ready_for_filing",
+      "duty_amount": "0.00",
+      "duty_currency": "USD",
+      "duty_rate_percent": "0",
+      "duty_state": "confirmed",
+      "line_id": "decl-line-002",
+      "origin_country_code": "MX",
+      "origin_state": "requires_input",
+      "taric_code": "3903110000"
+    },
+    {
+      "classification_state": "proposed",
+      "customs_value": "10048.00",
+      "customs_value_currency": "USD",
+      "customs_value_state": "confirmed",
+      "declaration_status": "not_ready_for_filing",
+      "duty_amount": "0.00",
+      "duty_currency": "USD",
+      "duty_rate_percent": "0",
+      "duty_state": "confirmed",
+      "line_id": "decl-line-003",
+      "origin_country_code": "MX",
+      "origin_state": "requires_input",
+      "taric_code": "3903110000"
+    },
+    {
+      "classification_state": "proposed",
+      "customs_value": "10048.00",
+      "customs_value_currency": "USD",
+      "customs_value_state": "confirmed",
+      "declaration_status": "not_ready_for_filing",
+      "duty_amount": "0.00",
+      "duty_currency": "USD",
+      "duty_rate_percent": "0",
+      "duty_state": "confirmed",
+      "line_id": "decl-line-004",
+      "origin_country_code": "MX",
+      "origin_state": "requires_input",
+      "taric_code": "3903110000"
+    },
+    {
+      "classification_state": "proposed",
+      "customs_value": "10048.00",
+      "customs_value_currency": "USD",
+      "customs_value_state": "confirmed",
+      "declaration_status": "not_ready_for_filing",
+      "duty_amount": "0.00",
+      "duty_currency": "USD",
+      "duty_rate_percent": "0",
+      "duty_state": "confirmed",
+      "line_id": "decl-line-005",
+      "origin_country_code": "MX",
+      "origin_state": "requires_input",
+      "taric_code": "3903110000"
+    }
+  ],
   "document_types_roles": [
     {
       "document_type": "commercial_invoice",
@@ -1331,5 +1408,57 @@
     "total_duty_amount_eur": "0.00",
     "total_landed_cost_declaration_currency": "98260.90",
     "total_landed_cost_eur": "50240.00"
+  },
+  "workflow": {
+    "allowed_actions": [],
+    "bg415a_status": "blocked",
+    "blocked_actions": {
+      "approve_for_declaration": [
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "classification.approval",
+        "line.control.duplicate_review",
+        "origin.action.origin:product_specific_rule",
+        "origin.evidence",
+        "shipment.valuation",
+        "valuation.action.decl-line-001:cascade_blocker:1",
+        "valuation.action.decl-line-002:cascade_blocker:1",
+        "valuation.action.decl-line-003:cascade_blocker:1",
+        "valuation.action.decl-line-004:cascade_blocker:1",
+        "valuation.action.decl-line-005:cascade_blocker:1",
+        "valuation.approval"
+      ],
+      "confirm_classification": [
+        "approved_handoff.line_not_in_snapshot",
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved"
+      ],
+      "confirm_origin": [
+        "approved_handoff.line_not_in_snapshot",
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "origin.not_ready"
+      ],
+      "confirm_valuation": [
+        "approved_handoff.line_not_in_snapshot",
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "valuation.not_ready"
+      ],
+      "create_bg415a_snapshot": [
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "bg415a.bg415a_mapping_not_checked",
+        "bg415a.xsd_not_checked"
+      ]
+    },
+    "domain_statuses": {
+      "classification": "needs_review",
+      "origin": "needs_review",
+      "regulatory": "not_checked",
+      "valuation": "needs_review"
+    },
+    "manual_review_document_count": 5,
+    "visible_stage": "customs_decisions"
   }
 }

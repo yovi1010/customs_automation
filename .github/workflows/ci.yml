@@ -139,7 +139,7 @@ jobs:
       - name: Install dependencies
         run: uv pip install -e ".[dev]" --system
 
-      - name: Offline packet regression snapshots
+      - name: Offline packet workflow regression snapshots
         env:
           CUSTOMS_USE_MOCK_LLM: "true"
           CUSTOMS_PACKET_REGRESSION_LIVE: "0"
