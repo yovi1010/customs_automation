@@ -530,6 +530,57 @@ def test_command_uses_expected_revision_and_renders_updated_projection() -> None
     assert 'value="1"' in html
 
 
+def test_confirmed_extracted_fact_projects_as_confirmed_after_command() -> None:
+    """A same-value confirmation must turn the review badge green."""
+
+    bundle = hostalen_document_bundle()
+    goods_fact_ids = {
+        id(fact)
+        for line in bundle.declaration_facts.goods.lines
+        for fact in line.facts()
+    }
+    ambiguous_source_fact = next(
+        fact
+        for fact in bundle.declaration_facts.all_facts()
+        if id(fact) not in goods_fact_ids and fact.value
+    )
+    ambiguous_source_fact.requires_confirmation = True
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="packet-confirm-projection",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    job = BatchJob(
+        job_id="packet-confirm-projection",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+    initial_fact = next(
+        fact
+        for fact in build_packet_review_surface(job).header_facts
+        if fact.state != "confirmed" and fact.value
+    )
+
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id=initial_fact.field_key,
+        reason="Reviewer confirmed the extracted value.",
+        after_value=initial_fact.value,
+    )
+
+    reviewed_fact = next(
+        fact
+        for fact in build_packet_review_surface(job).header_facts
+        if fact.field_key == initial_fact.field_key
+    )
+    assert reviewed_fact.state == "confirmed"
+
+
 def test_stale_command_fails_without_mutating_snapshot_or_source() -> None:
     job = _job()
     append_packet_review_command(

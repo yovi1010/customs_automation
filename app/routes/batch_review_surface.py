@@ -804,12 +804,22 @@ def build_packet_review_surface(
     goods_fact_ids = {
         id(fact) for line in (bundle.declaration_facts.goods.lines if bundle else []) for fact in line.facts()
     }
+    reviewer_confirmed_fact_keys = frozenset(
+        command.target_id
+        for command in (
+            job.packet_review_command_log.commands
+            if job.packet_review_command_log is not None
+            else ()
+        )
+        if command.command_type is ReviewCommandType.CORRECT_FACT
+    )
     headers = tuple(
         _review_fact(
             fact,
             artifacts=artifacts,
             reviewed_values=snapshot.reviewed_values,
             document_ids=document_ids,
+            reviewer_confirmed_fact_keys=reviewer_confirmed_fact_keys,
         )
         for fact in sorted(facts, key=lambda item: item.key)
         if id(fact) not in goods_fact_ids
@@ -834,6 +844,7 @@ def build_packet_review_surface(
                     artifacts=artifacts,
                     reviewed_values=snapshot.reviewed_values,
                     document_ids=document_ids,
+                    reviewer_confirmed_fact_keys=reviewer_confirmed_fact_keys,
                 )
                 for fact in line.facts()
             ),
@@ -2305,6 +2316,7 @@ def _review_fact(
     artifacts: dict[str, OcrLayoutArtifact],
     reviewed_values: dict[str, str],
     document_ids: dict[str, str],
+    reviewer_confirmed_fact_keys: frozenset[str],
 ) -> ReviewFact:
     anchors = getattr(fact, "anchors", ())
     sources = tuple(
@@ -2326,13 +2338,26 @@ def _review_fact(
         or getattr(fact, "missing_source_warnings", ())
     )
     reviewed_value = reviewed_values.get(fact.key)
+    reviewer_confirmed = fact.key in reviewer_confirmed_fact_keys
+    if reviewer_confirmed:
+        state = "confirmed"
+    elif ambiguous:
+        state = "ambiguous"
+    elif sources:
+        state = "confirmed"
+    else:
+        state = "missing"
     return ReviewFact(
         field_key=fact.key,
         label=fact.label or fact.key.replace("_", " ").title(),
-        value=(reviewed_value if reviewed_value is not None else _review_value_text(getattr(fact, "value", None))),
+        value=(
+            reviewed_value
+            if reviewed_value is not None
+            else _review_value_text(getattr(fact, "value", None))
+        ),
         confidence=fact.confidence,
         sources=sources,
-        state="ambiguous" if ambiguous else "confirmed" if sources else "missing",
+        state=state,
         value_origin=_enum_value(getattr(fact, "value_origin", "printed")),
     )
 
