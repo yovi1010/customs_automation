@@ -5010,7 +5010,7 @@ def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
     """
 
     projection = build_customs_decision_table(job)
-    if projection.status != "ready" or _has_unapproved_working_rows(job):
+    if projection.status != "ready":
         return None
     indices = {
         item.line_id: index
@@ -5065,13 +5065,6 @@ def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
         data_snapshot_id=projection.source_snapshot_id,
         data_snapshot_sha256=projection.source_snapshot_sha256,
     )
-
-
-def _has_unapproved_working_rows(job: BatchJob) -> bool:
-    """Return whether the extracted-goods workbench still needs approval."""
-
-    items = tuple(job.items)
-    return bool(items) and any(not item.approved for item in items)
 
 
 def _customs_decision_table_row(

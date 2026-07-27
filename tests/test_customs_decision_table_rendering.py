@@ -71,17 +71,15 @@ def test_unavailable_or_unapproved_rows_do_not_render_customs_decision_table() -
     assert "Open goods review" not in html
 
 
-def test_final_customs_decision_table_requires_all_working_rows_to_be_approved() -> None:
-    """A ready projection is still hidden while its working row awaits approval."""
+def test_final_customs_decision_table_remains_visible_while_working_row_awaits_approval() -> None:
+    """Available decisions stay visible while the reviewer finishes the row."""
 
     job = _resolved_job()
 
-    assert CustomsDecisionTable(job.job_id, job) is None
-
-    job.items[0] = job.items[0].model_copy(update={"approved": True})
     html = to_xml(CustomsDecisionTable(job.job_id, job))
 
     assert 'id="customs-decisions-table"' in html
+    assert "3901209000" in html
     assert "Open goods review" not in html
 
 
