@@ -156,6 +156,53 @@ def test_decision_choices_require_structured_source_bound_values() -> None:
     assert decision.evidence == ()
 
 
+def test_decision_choice_separates_backend_path_from_value_and_source() -> None:
+    """Structured package evidence must render as a value plus source metadata."""
+
+    set_lang("bg")
+    try:
+        job = BatchJob(
+            job_id="decision-sanitized-package-value",
+            packet_review_queue=ReviewQueue(
+                items=[
+                    ReviewQueueItem(
+                        issue_id="field_verification:cmr.pdf:package_count:1",
+                        source_type="field_verification",
+                        severity="review_required",
+                        section=PacketReviewIssueSection.PACKING,
+                        title="Package count review",
+                        message="Confirm the package count.",
+                        affected_documents=["cmr.pdf"],
+                        field_keys=["package.rows[656f2bd3598c1706].package_count"],
+                        evidence_snippets=[
+                            (
+                                "package.row.656f2bd3598c1706.package_count "
+                                "from cmr.pdf#pages=1: 18"
+                            )
+                        ],
+                        source_references=[
+                            ReviewQueueSourceReference(
+                                document="cmr.pdf",
+                                page_range=[1],
+                                field_key="package.rows[656f2bd3598c1706].package_count",
+                            )
+                        ],
+                    )
+                ],
+                review_required_count=1,
+            ),
+        )
+
+        decision = build_packet_review_decisions(job)[0]
+
+        assert [(item.document_label, item.value, item.source.page_number) for item in decision.evidence] == [
+            ("cmr.pdf", "18", 1)
+        ]
+        assert "package.row" not in decision.evidence[0].source.excerpt
+    finally:
+        set_lang("en")
+
+
 def test_confirmed_document_ocr_review_is_not_an_active_decision() -> None:
     """Approving a document must satisfy its OCR-routing review exactly once."""
 

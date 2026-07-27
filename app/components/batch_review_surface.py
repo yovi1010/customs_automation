@@ -546,8 +546,8 @@ def _packet_review_decision_card(
         controls.append(
             Div(
                 Div(
-                    evidence_link,
                     Span(evidence.value, cls="vibe-packet-decision-value"),
+                    evidence_link,
                     Span(t("batch.packet_decision_recommended"), cls="vibe-packet-decision-recommended")
                     if evidence.recommended
                     else None,
@@ -630,7 +630,10 @@ def _packet_review_decision_evidence_link(evidence: PacketReviewDecisionEvidence
 
     source = evidence.source
     return A(
-        f"{evidence.document_label} · {t('batch.review_issue_pages_label')} {source.page_number or 1}",
+        t("batch.packet_decision_source_metadata").format(
+            document=evidence.document_label,
+            page=source.page_number or 1,
+        ),
         href=source.href,
         cls="vibe-packet-source-link",
         data_document_id=source.document_id,
