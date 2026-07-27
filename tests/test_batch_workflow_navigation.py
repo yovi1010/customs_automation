@@ -160,8 +160,8 @@ def test_ambiguous_or_zero_goods_packets_stay_in_goods_with_a_resolution_cta() -
         assert navigation.primary_action.href == f"/batch/packet-review/{job.job_id}/surface"
 
 
-def test_origin_conflict_banner_keeps_classification_continuable() -> None:
-    """A later origin concern is explicit without blocking independent classification."""
+def test_origin_conflict_keeps_classification_workbench_accessible() -> None:
+    """A later origin concern does not add a duplicate pre-table blocker screen."""
 
     job = _origin_failure_job()
     navigation = build_batch_workflow_navigation(job)
@@ -170,8 +170,9 @@ def test_origin_conflict_banner_keeps_classification_continuable() -> None:
     assert navigation.stage is BatchWorkflowStage.CUSTOMS_DECISIONS
     assert any(issue.domain == "origin" for issue in navigation.issues)
     assert "classification" in navigation.continuable_domains
-    assert "classification may continue" in html
-    assert "affects origin" in html
+    assert "classification may continue" not in html
+    assert "affects origin" not in html
+    assert 'id="workflow-issue-banner"' not in html
 
 
 def test_valuation_issue_keeps_classification_and_origin_actions_available() -> None:
@@ -189,8 +190,8 @@ def test_valuation_issue_keeps_classification_and_origin_actions_available() -> 
     assert {"classification", "origin"}.issubset(navigation.continuable_domains)
 
 
-def test_missing_aggregate_metadata_keeps_decisions_accessible_with_exact_blockers() -> None:
-    """Declaration metadata gaps do not hide the Customs decisions workspace."""
+def test_missing_aggregate_metadata_keeps_working_table_accessible() -> None:
+    """Declaration metadata gaps do not create a pre-table requirement wall."""
 
     job = _ready_job()
     navigation = build_batch_workflow_navigation(job)
@@ -198,10 +199,10 @@ def test_missing_aggregate_metadata_keeps_decisions_accessible_with_exact_blocke
 
     assert navigation.stage is BatchWorkflowStage.CUSTOMS_DECISIONS
     assert navigation.primary_action.allowed is False
-    assert "Aggregate declaration readiness has not been calculated" in html
+    assert "Aggregate declaration readiness has not been calculated" not in html
     assert "Fields: declaration.approval" not in html
-    assert t("batch.workflow_view_details") in html
-    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert t("batch.workflow_view_details") not in html
+    assert 'data-workflow-primary-action=' not in html
 
 
 def test_declaration_stage_exposes_readiness_and_source_without_raw_ocr_dump() -> None:
@@ -290,8 +291,8 @@ def test_declaration_route_preserves_job_stage_and_rejects_non_owner() -> None:
         batch_processor.clear_jobs()
 
 
-def test_disabled_action_uses_existing_source_resolution_route_and_line_metadata() -> None:
-    """Disabled CTAs identify their safe resolution route and affected metadata."""
+def test_working_table_does_not_repeat_developer_requirement_widgets() -> None:
+    """Classification lands on row work instead of a second requirement screen."""
 
     job = _resolved_job()
     job.declaration_completeness_resolution = None
@@ -299,11 +300,12 @@ def test_disabled_action_uses_existing_source_resolution_route_and_line_metadata
     html = to_xml(ProgressiveReviewTable(job.job_id, job))
 
     assert navigation.primary_action.allowed is False
-    assert "Review 1 required decisions" in html
-    assert "Resolve issues" in html
-    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert "Review 1 required decisions" not in html
+    assert "Resolve issues" not in html
+    assert 'id="workflow-issue-banner"' not in html
+    assert 'data-workflow-primary-action=' not in html
     assert "Fields:" not in html
-    assert t("batch.workflow_view_details") in html
+    assert t("batch.workflow_view_details") not in html
 
 
 def test_requirement_details_strip_backend_field_and_line_metadata() -> None:

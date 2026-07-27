@@ -603,6 +603,7 @@
         "packet_approval_ready_title": "Готово за одобрение",
         "packet_approval_ready_copy": "Прегледът за тази ревизия е завършен. Одобрете я, за да започнат анализът и класирането.",
         "packet_approval_start_action": "Одобри и стартирай обработката",
+        "packet_approval_continue_action": "Одобри и продължи към класификация →",
         "processing_progress": "Обработени {processed} от {total} артикула.",
         "processing_data_progress": "Обработват се данни: {processed} от {total} артикула...",
         "stream_recovery": "Обновяването на живо беше прекъснато. Продължаваме с автоматична проверка; завършените позиции няма да бъдат загубени.",
