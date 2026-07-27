@@ -1282,6 +1282,9 @@
         "blocked_packet_sources_conflict_title": "Approved sources conflict",
         "blocked_packet_review_title": "Review required before continuing",
         "blocked_packet_resolve_issue": "Resolve issue",
+        "blocked_packet_open_review_title": "Review the required decisions",
+        "blocked_packet_open_review_body": "Open the packet review workspace to see each affected field or document, compare its source evidence, and make an auditable correction.",
+        "blocked_packet_open_review_action": "Open packet review",
         "workflow_view_details": "View details",
         "workflow_requirements_remaining": "{count} requirements remain",
         "workflow_resolve_issues": "Resolve issues"

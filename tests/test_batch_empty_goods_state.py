@@ -168,8 +168,8 @@ def test_batch_status_blocked_before_decision_renders_actual_packet_blocker() ->
     assert "vibe-batch-error-icon" not in response.text
 
 
-def test_packet_blocker_names_affected_field_and_source_without_evidence_dump() -> None:
-    """Hard stops identify the correction target without leaking raw evidence."""
+def test_packet_blocker_routes_once_to_canonical_review_without_evidence_dump() -> None:
+    """Hard stops do not duplicate the canonical field-level decision queue."""
 
     set_lang("bg")
     job = BatchJob(
@@ -195,10 +195,11 @@ def test_packet_blocker_names_affected_field_and_source_without_evidence_dump() 
 
     html = to_xml(PacketBlockerState(job.job_id, job))
 
-    assert "Одобрените източници си противоречат: Стойност на стоката" in html
-    assert "Разреши проблема" in html
+    assert "Прегледайте необходимите решения" in html
+    assert "Отвори прегледа на пакета" in html
     assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
-    assert "commercial_invoice.pdf" in html
+    assert html.count("vibe-packet-blocker-resolution-card") == 1
+    assert "commercial_invoice.pdf" not in html
     assert "invoice.goods_value" not in html
     assert "BULTEM LTD BG:126705405 City Haskovo" not in html
 
@@ -245,8 +246,8 @@ def test_multiple_primary_blocker_renders_issue_and_preserves_candidate_count() 
     html = to_xml(ProgressiveReviewTable(job.job_id, job))
 
     assert "No goods line items extracted" not in html
-    assert "Multiple primary commercial invoices are selected." in html
-    assert "Keep one primary invoice and set the others to supporting or ignore." in html
+    assert "Review the required decisions" in html
+    assert "Open packet review" in html
     assert "Extracted candidate rows: 2" in html
 
     batch_processor.clear_jobs()
@@ -260,7 +261,8 @@ def test_multiple_primary_blocker_renders_issue_and_preserves_candidate_count() 
         response = client.get(path)
         assert response.status_code == 200
         assert "No goods line items extracted" not in response.text
-        assert "Multiple primary commercial invoices are selected." in response.text
+        assert "Review the required decisions" in response.text
+        assert "Open packet review" in response.text
         assert "Extracted candidate rows: 2" in response.text
 
 
@@ -293,7 +295,7 @@ def test_line_set_blocker_renders_its_review_issue_not_empty_goods() -> None:
     html = to_xml(ProgressiveReviewTable(job.job_id, job))
 
     assert "No goods line items extracted" not in html
-    assert "The goods rows are incomplete or not verified for declaration use." in html
-    assert "Compare the source rows and confirm or correct every affected goods row." in html
+    assert "Review the required decisions" in html
+    assert "Open packet review" in html
+    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
     assert "line_set_review_normalization_unexplained_line_loss_synthetic" not in html
-    assert "Review required before continuing" in html

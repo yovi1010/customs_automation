@@ -1282,6 +1282,9 @@
         "blocked_packet_sources_conflict_title": "Одобрените източници си противоречат",
         "blocked_packet_review_title": "Нужен е преглед преди продължаване",
         "blocked_packet_resolve_issue": "Разреши проблема",
+        "blocked_packet_open_review_title": "Прегледайте необходимите решения",
+        "blocked_packet_open_review_body": "Отворете работната повърхност, за да видите всяко засегнато поле или документ, да сравните източниците и да запишете проследима корекция.",
+        "blocked_packet_open_review_action": "Отвори прегледа на пакета",
         "workflow_view_details": "Виж детайли",
         "workflow_requirements_remaining": "Остават {count} изисквания",
         "workflow_resolve_issues": "Разреши проблемите"
