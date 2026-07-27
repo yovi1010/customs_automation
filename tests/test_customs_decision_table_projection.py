@@ -526,3 +526,33 @@ def test_shipment_total_is_not_copied_into_each_line_when_allocation_is_pending(
     assert [row.customs_value.amount for row in projection.rows] == [Decimal("125.50"), None]
     assert projection.summary.shipment_customs_value == Decimal("250.00")
     assert projection.summary.reason_codes == ["valuation.line_allocation_pending"]
+
+
+def test_provisional_summary_uses_the_currency_of_the_displayed_line_value() -> None:
+    """A provisional EUR base must not inherit an unrelated declaration currency."""
+
+    job = _resolved_job()
+    worksheet = job.declaration_valuation_worksheet
+    worksheet.declaration_currency = "BGN"
+    worksheet.total_customs_value_declaration_currency = Decimal("0")
+    worksheet.total_customs_value_eur = Decimal("0")
+    worksheet.lines[0].valuation_result = SimpleNamespace(
+        customs_value=Decimal("0"),
+        provisional_customs_value=Decimal("20250.00"),
+        transaction_value=Decimal("20250.00"),
+        currency="EUR",
+        finality="requires_input",
+        valuation_method="Transaction Value (Article 70)",
+        review_required=True,
+        missing_information=("freight_to_eu_border",),
+        calculation_blockers=(),
+        decision_id="valuation-1",
+    )
+
+    projection = build_customs_decision_table(job)
+
+    assert projection.rows[0].customs_value.amount == Decimal("20250.00")
+    assert projection.rows[0].customs_value.currency == "EUR"
+    assert projection.summary.shipment_customs_value == Decimal("20250.00")
+    assert projection.summary.currency == "EUR"
+    assert projection.summary.provisional is True

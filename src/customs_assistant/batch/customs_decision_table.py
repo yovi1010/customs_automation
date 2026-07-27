@@ -891,6 +891,16 @@ def _build_summary(
     provisional = any(row.customs_value.provisional for row in rows)
     if provisional and (shipment_total is None or shipment_total == 0):
         shipment_total = allocated if all_allocated else None
+        displayed_currencies = {
+            row.customs_value.currency
+            for row in rows
+            if row.customs_value.amount is not None and row.customs_value.currency
+        }
+        currency = (
+            next(iter(displayed_currencies))
+            if len(displayed_currencies) == 1
+            else None
+        )
     if provisional:
         reasons.append("valuation.required_additions_pending")
     if shipment_total is not None and not all_allocated:
