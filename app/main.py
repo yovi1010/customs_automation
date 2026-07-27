@@ -108,6 +108,8 @@ from app.factory import create_app
 from app.i18n import get_lang, set_lang, t
 from app.routes.batch_review_surface import (
     append_packet_review_command,
+    build_packet_review_decision_history,
+    build_packet_review_decisions,
     build_packet_review_surface,
 )
 from app.pages.batch.fasthtml_routes import (
@@ -8911,6 +8913,181 @@ async def post(request, job_id: str, session=None):
         build_packet_review_surface(
             job, artifact_loader=_ocr_layout_artifact_store.load
         )
+    )
+
+
+@rt("/batch/packet-review/{job_id}/decision-action")
+async def post(request, job_id: str, session=None):
+    """Resolve one server-derived source-grounded packet review decision."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots or job.packet_review_queue is None:
+        return PlainTextResponse(t("batch.packet_decision_workspace_unavailable"), status_code=409)
+    form = await request.form()
+    try:
+        expected_revision = int(_form_text(form, "expected_revision") or "")
+    except ValueError:
+        return PlainTextResponse(t("batch.packet_decision_revision_required"), status_code=400)
+    decision_id = _form_text(form, "decision_id") or ""
+    action = _form_text(form, "action") or ""
+    decisions = build_packet_review_decisions(job)
+    decision = next((item for item in decisions if item.decision_id == decision_id), None)
+    if decision is None:
+        history = build_packet_review_decision_history(job)
+        if any(item.decision_id == decision_id for item in history):
+            return render_packet_review_surface(
+                build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
+            )
+        return PlainTextResponse(t("batch.packet_decision_not_found"), status_code=404)
+    current_revision = (
+        job.packet_review_command_log.revision
+        if job.packet_review_command_log is not None
+        else ledger.current_snapshot.command_log_position
+    )
+    if expected_revision != current_revision:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        job, artifact_loader=_ocr_layout_artifact_store.load
+                    ),
+                    stale_expected_revision=expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    if action == "select":
+        option_id = _form_text(form, "option_id") or ""
+        option = next((item for item in decision.evidence if item.option_id == option_id), None)
+        if decision.kind != "choose_value" or option is None:
+            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
+        corrected_value = option.value
+        action_token = option.option_id
+    elif action == "manual":
+        corrected_value = (_form_text(form, "corrected_value") or "").strip()
+        if not decision.supports_manual_correction or not corrected_value:
+            return PlainTextResponse(t("batch.packet_decision_correction_required"), status_code=400)
+        action_token = hashlib.sha256(corrected_value.encode()).hexdigest()[:16]
+    else:
+        return PlainTextResponse(t("batch.packet_decision_action_unsupported"), status_code=400)
+    if not decision.field_key:
+        return PlainTextResponse(
+            t("batch.packet_decision_document_control_required"),
+            status_code=409,
+        )
+
+    reviewer_id = _reviewer_identity(session)
+    idempotency_key = (
+        f"packet-decision:{decision.decision_id}:{action}:{action_token}:{expected_revision}"
+    )
+    updated_queue = job.packet_review_queue
+    correction_events = []
+    try:
+        for index, issue_id in enumerate(decision.issue_ids, start=1):
+            updated_queue, event = apply_review_queue_action(
+                updated_queue,
+                issue_id=issue_id,
+                action="edit",
+                correction_id=f"{idempotency_key}:{index}",
+                packet_id=job.job_id,
+                corrected_value=corrected_value,
+                user_id=reviewer_id,
+            )
+            correction_events.append(event)
+        job.packet_review_queue = updated_queue
+        append_packet_review_command(
+            job,
+            actor_id=reviewer_id,
+            expected_revision=expected_revision,
+            command_type=ReviewCommandType.CORRECT_FACT,
+            target_id=decision.field_key,
+            field_key=decision.field_key,
+            reason=t("batch.packet_decision_audit_reason"),
+            after_value=corrected_value,
+            idempotency_key=idempotency_key,
+        )
+    except ReviewRevisionConflict as exc:
+        latest = _authorized_batch_job(job_id, session) or job
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        latest, artifact_loader=_ocr_layout_artifact_store.load
+                    ),
+                    stale_expected_revision=exc.expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    except (ValueError, PermissionError) as exc:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
+                    error=str(exc),
+                )
+            ),
+            media_type="text/html",
+            status_code=400,
+        )
+
+    for event in correction_events:
+        job.human_correction_events = append_human_correction_event(
+            job.human_correction_events,
+            event,
+        )
+    if job.status in {
+        JobStatus.COMPLETE,
+        JobStatus.PROCESSING,
+        JobStatus.BLOCKED_BEFORE_DECISION,
+    }:
+        job.status = JobStatus.AWAITING_REVIEW
+    auto_approved = False
+    if not packet_review_has_unresolved_actions(job):
+        approval_gate = build_material_approval_gate(job)
+        if approval_gate.can_approve:
+            approval_revision = (
+                job.packet_review_command_log.revision
+                if job.packet_review_command_log is not None
+                else job.packet_snapshot_ledger.current_snapshot.command_log_position
+            )
+            append_packet_review_command(
+                job,
+                actor_id=reviewer_id,
+                expected_revision=approval_revision,
+                command_type=ReviewCommandType.APPROVE_DOMAIN,
+                target_id="packet",
+                reason=t("batch.packet_decision_auto_approval_reason"),
+                idempotency_key=f"{idempotency_key}:auto-approve",
+            )
+            job.error = None
+            auto_approved = True
+    try:
+        batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
+        if auto_approved:
+            batch_processor.schedule_approved_job_resume(
+                job.job_id,
+                owner_id=job.owner_id,
+                tenant_id=job.tenant_id,
+            )
+    except RuntimeError as exc:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
+                    error=str(exc),
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    return render_packet_review_surface(
+        build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
     )
 
 

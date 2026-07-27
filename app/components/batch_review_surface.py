@@ -165,6 +165,43 @@ class ReviewApprovalBlocker(_SurfaceModel):
     override_allowed: bool = False
 
 
+class PacketReviewDecisionEvidence(_SurfaceModel):
+    """One bounded source/value option for a packet review decision."""
+
+    option_id: str
+    document_label: str
+    value: str
+    source: SourceLink
+    recommended: bool = False
+
+
+class PacketReviewDecision(_SurfaceModel):
+    """One grouped, source-grounded reviewer decision."""
+
+    decision_id: str
+    issue_ids: tuple[str, ...]
+    severity: Literal["blocking", "review"] = "review"
+    kind: Literal["choose_value", "correct_value", "choose_document"]
+    field_key: str = ""
+    field_label: str
+    title: str
+    instruction: str
+    evidence: tuple[PacketReviewDecisionEvidence, ...] = ()
+    focus_href: str = "#packet-facts-table"
+    correction_href: str = ""
+    supports_manual_correction: bool = False
+
+
+class PacketReviewDecisionHistory(_SurfaceModel):
+    """Compact, non-sensitive audit summary for a resolved decision."""
+
+    decision_id: str
+    field_label: str
+    action_label: str
+    source_label: str = ""
+    resolved_at: str = ""
+
+
 class PacketReviewSurface(_SurfaceModel):
     """UI-only projection over immutable packet review contracts."""
 
@@ -175,6 +212,8 @@ class PacketReviewSurface(_SurfaceModel):
     readiness: str
     is_approved: bool = False
     approval_blockers: tuple[ReviewApprovalBlocker, ...] = ()
+    decisions: tuple[PacketReviewDecision, ...] = ()
+    decision_history: tuple[PacketReviewDecisionHistory, ...] = ()
     blocker_ids: tuple[str, ...] = ()
     review_issue_ids: tuple[str, ...] = ()
     domain_statuses: tuple[str, ...] = ()
@@ -194,6 +233,7 @@ class PacketReviewSurface(_SurfaceModel):
         return (
             not self.is_approved
             and self.readiness not in {"blocked", "not_checked"}
+            and not self.decisions
             and not self.blocker_ids
             and not any(
                 blocker.severity == "blocking" for blocker in self.approval_blockers
@@ -243,13 +283,19 @@ def render_packet_review_surface(
     if error:
         notices.append(Div(error, cls="alert alert-danger", role="alert"))
 
-    issue_count = max(
-        len(surface.approval_blockers),
-        len(surface.blocker_ids) + len(surface.review_issue_ids),
+    issue_count = (
+        len(surface.decisions)
+        if surface.decisions
+        else max(
+            len(surface.approval_blockers),
+            len(surface.blocker_ids) + len(surface.review_issue_ids),
+        )
     )
     initial_tab = "issues" if issue_count else "facts"
     first_issue_href = (
-        surface.approval_blockers[0].focus_href
+        surface.decisions[0].focus_href
+        if surface.decisions
+        else surface.approval_blockers[0].focus_href
         if surface.approval_blockers
         else "#packet-facts-table"
     )
@@ -394,6 +440,26 @@ def render_packet_review_surface(
 def _approval_triage_panel(surface: PacketReviewSurface, *, hidden: bool) -> object:
     """Render material review items as one compact, ordered action list."""
 
+    if surface.decisions:
+        return Section(
+            Div(
+                H3(t("batch.packet_workspace_tab_issues"), cls="vibe-packet-section-title"),
+                Span(
+                    str(len(surface.decisions)),
+                    cls="vibe-packet-section-count",
+                ),
+                cls="vibe-packet-section-heading",
+            ),
+            *(_packet_review_decision_card(surface, decision) for decision in surface.decisions),
+            _packet_review_decision_history(surface.decision_history),
+            data_review_panel="issues",
+            hidden=hidden,
+            cls="vibe-packet-workspace-panel",
+            aria_label=t("batch.packet_approval_blockers"),
+            data_approval_gate_label=t("batch.packet_approval_gate"),
+            data_approval_blocker_count=str(len(surface.decisions)),
+        )
+
     if not surface.approval_blockers and not surface.blocker_ids and not surface.review_issue_ids:
         return Section(
             Div(
@@ -413,6 +479,7 @@ def _approval_triage_panel(surface: PacketReviewSurface, *, hidden: bool) -> obj
                 ),
                 cls="vibe-packet-complete-state",
             ),
+            _packet_review_decision_history(surface.decision_history),
             data_review_panel="issues",
             hidden=hidden,
             cls="vibe-packet-workspace-panel",
@@ -443,6 +510,171 @@ def _approval_triage_panel(surface: PacketReviewSurface, *, hidden: bool) -> obj
         aria_label=t("batch.packet_approval_blockers"),
         data_approval_gate_label=t("batch.packet_approval_gate"),
         data_approval_blocker_count=str(len(surface.approval_blockers)),
+    )
+
+
+def _packet_review_decision_card(
+    surface: PacketReviewSurface,
+    decision: PacketReviewDecision,
+) -> object:
+    """Render one direct, evidence-backed packet review decision."""
+
+    target = f"#packet-review-surface-{_fragment(surface.packet_id)}"
+    controls = []
+    for evidence in decision.evidence:
+        evidence_link = _packet_review_decision_evidence_link(evidence)
+        action = (
+            Form(
+                Button(
+                    t("batch.packet_decision_use_value"),
+                    type="submit",
+                    cls="btn btn-sm btn-primary",
+                ),
+                Hidden(name="decision_id", value=decision.decision_id),
+                Hidden(name="action", value="select"),
+                Hidden(name="option_id", value=evidence.option_id),
+                Hidden(name="expected_revision", value=str(surface.revision)),
+                hx_post=f"/batch/packet-review/{surface.packet_id}/decision-action",
+                hx_target=target,
+                hx_swap="outerHTML",
+                cls="vibe-packet-decision-choice-form",
+            )
+            if decision.kind == "choose_value"
+            else None
+        )
+        controls.append(
+            Div(
+                Div(
+                    evidence_link,
+                    Span(evidence.value, cls="vibe-packet-decision-value"),
+                    Span(t("batch.packet_decision_recommended"), cls="vibe-packet-decision-recommended")
+                    if evidence.recommended
+                    else None,
+                    cls="vibe-packet-decision-evidence-copy",
+                ),
+                action,
+                cls="vibe-packet-decision-evidence",
+            )
+        )
+    if decision.supports_manual_correction:
+        controls.append(
+            Details(
+                Summary(t("batch.packet_decision_enter_correction")),
+                Form(
+                    Label(t("batch.packet_queue_manual_placeholder"), cls="visually-hidden"),
+                    Input(
+                        type="text",
+                        name="corrected_value",
+                        placeholder=t("batch.packet_queue_manual_placeholder"),
+                        required=True,
+                        cls="form-control",
+                    ),
+                    Button(
+                        t("batch.packet_workspace_save"),
+                        type="submit",
+                        cls="btn btn-outline-primary mt-2",
+                    ),
+                    Hidden(name="decision_id", value=decision.decision_id),
+                    Hidden(name="action", value="manual"),
+                    Hidden(name="expected_revision", value=str(surface.revision)),
+                    hx_post=f"/batch/packet-review/{surface.packet_id}/decision-action",
+                    hx_target=target,
+                    hx_swap="outerHTML",
+                    cls="vibe-packet-decision-manual-form mt-2",
+                ),
+                cls="vibe-packet-decision-manual",
+            )
+        )
+    if decision.kind == "choose_document":
+        controls.append(
+            A(
+                t("batch.packet_decision_open_correction"),
+                href=decision.correction_href or decision.focus_href,
+                cls="btn btn-outline-primary btn-sm",
+                data_packet_decision_focus=decision.decision_id,
+            )
+        )
+    return Article(
+        Div(
+            Div(
+                Small(decision.field_label, cls="vibe-packet-triage-kicker"),
+                H3(decision.title, cls="vibe-packet-triage-heading"),
+            ),
+            Span(
+                t(
+                    "batch.packet_workspace_blocking"
+                    if decision.severity == "blocking"
+                    else "batch.packet_workspace_review"
+                ),
+                cls=f"vibe-packet-triage-badge {decision.severity}",
+            ),
+            cls="vibe-packet-triage-card-heading",
+        ),
+        P(decision.instruction, cls="vibe-packet-triage-guidance"),
+        Div(*controls, cls="vibe-packet-decision-options") if controls else None,
+        A(
+            f"↗ {t('batch.packet_workspace_open_source')}",
+            href=decision.focus_href,
+            cls="vibe-packet-triage-source-action",
+            data_packet_decision_focus=decision.decision_id,
+        ),
+        cls="vibe-packet-workspace-triage-card vibe-packet-decision-card",
+        data_packet_decision=decision.decision_id,
+        data_packet_decision_issue_ids=",".join(decision.issue_ids),
+    )
+
+
+def _packet_review_decision_evidence_link(evidence: PacketReviewDecisionEvidence) -> object:
+    """Render an in-workspace link to the cited evidence page."""
+
+    source = evidence.source
+    return A(
+        f"{evidence.document_label} · {t('batch.review_issue_pages_label')} {source.page_number or 1}",
+        href=source.href,
+        cls="vibe-packet-source-link",
+        data_document_id=source.document_id,
+        data_page_number=str(source.page_number or ""),
+        data_field_key=source.field_key,
+        data_source_navigation="true",
+        data_source_excerpt=source.excerpt,
+        data_source_focus_target=f"source-{_fragment(source.document_id)}-page-{source.page_number or 1}",
+        onclick="return window.focusPacketReviewSource ? window.focusPacketReviewSource(this) : true",
+    )
+
+
+def _packet_review_decision_history(
+    history: tuple[PacketReviewDecisionHistory, ...],
+) -> object | None:
+    """Render resolved decisions as a collapsed, audit-friendly summary."""
+
+    if not history:
+        return None
+    return Details(
+        Summary(
+            t("batch.packet_decision_history").format(count=len(history)),
+            cls="vibe-packet-decision-history-title",
+        ),
+        Ul(
+            *(
+                Li(
+                    " · ".join(
+                        part
+                        for part in (
+                            item.field_label,
+                            item.action_label,
+                            item.source_label,
+                            item.resolved_at,
+                        )
+                        if part
+                    ),
+                    data_packet_decision_history_item=item.decision_id,
+                )
+                for item in history
+            ),
+            cls="vibe-packet-decision-history-list",
+        ),
+        cls="vibe-packet-decision-history",
+        data_packet_decision_history="true",
     )
 
 

@@ -15705,6 +15705,7 @@ def PacketReviewSummaryPanel(
         )
 
     status_token = _status_token(summary.status)
+    source_surface_available = _packet_review_surface_available(job)
     count_badges = [
         Div(
             Span(t("batch.packet_review_issue_count"), cls="vibe-packet-review-count-label"),
@@ -15752,17 +15753,23 @@ def PacketReviewSummaryPanel(
         )
         if show_source_surface
         else None,
-        Div(*count_badges, cls="vibe-packet-review-counts"),
+        Div(*count_badges, cls="vibe-packet-review-counts")
+        if not source_surface_available
+        else None,
         Div(
             *section_panels,
             cls="flex flex-wrap items-center gap-3 py-4 vibe-packet-review-sections",
-        ),
+        )
+        if not source_surface_available
+        else None,
         _packet_review_approval_action(job),
         PacketReviewQueuePanel(
             job,
             error=error,
             fallback_document_file_id=fallback_document_file_id,
-        ),
+        )
+        if not source_surface_available
+        else None,
         _packet_review_filter_script(),
         id="packet-review-summary",
         cls="vibe-doc-evidence-section vibe-validation-summary vibe-packet-review-summary",
