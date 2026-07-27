@@ -14730,7 +14730,10 @@ def _packet_queue_item_choices(
 ) -> tuple[PacketConflictChoice, ...]:
     """Return the source-backed choices for one triage card."""
 
-    if item.issue_id.startswith("package_row_incomplete:"):
+    if (
+        item.issue_id.startswith("package_row_incomplete:")
+        or _packet_queue_requires_primary_invoice_correction(item)
+    ):
         return ()
 
     if item.source_type == "triage_disagreement":
@@ -14777,6 +14780,8 @@ def _packet_queue_item_title(
     """Return the card title without leaking backend identifiers."""
 
     field_label = _packet_queue_item_field_label(item)
+    if _packet_queue_requires_primary_invoice_correction(item):
+        return t("batch.packet_queue_primary_invoice_title")
     if _packet_queue_is_invoice_build_failure(item):
         return t("batch.packet_queue_review_title").format(
             field=t("batch.review_issue_goods_rows_field")
@@ -14806,6 +14811,8 @@ def _packet_queue_item_body(
 ) -> str:
     """Return concise guidance for a triage card."""
 
+    if _packet_queue_requires_primary_invoice_correction(item):
+        return t("batch.packet_queue_primary_invoice_body")
     if _packet_queue_is_invoice_build_failure(item):
         return " ".join(
             (
@@ -14822,6 +14829,22 @@ def _packet_queue_item_body(
     if not has_choices:
         return t("batch.packet_queue_detail_body")
     return t("batch.packet_queue_review_body")
+
+
+def _packet_queue_requires_primary_invoice_correction(
+    item: PacketReviewQueueItem,
+) -> bool:
+    """Return whether an item must be corrected in document review, not dismissed."""
+
+    issue_id = item.issue_id.strip().casefold()
+    return issue_id.startswith(
+        (
+            "invalid_primary_selection:",
+            "invalid_primary_type:",
+            "missing_primary_goods_invoice",
+            "primary_invoice_missing_goods_value_table",
+        )
+    )
 
 
 def _packet_queue_is_invoice_build_failure(item: PacketReviewQueueItem) -> bool:
@@ -15150,9 +15173,6 @@ def _packet_review_queue_item_card(
             Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
             Span(t("batch.packet_queue_open_document"), cls="vibe-packet-triage-cta-text"),
             href=f"/batch/ocr/review/{target_document_id}",
-            hx_get=f"/batch/packet-review/document/{target_document_id}",
-            hx_target="#detail-panel-container",
-            hx_swap="outerHTML",
             cls="vibe-packet-triage-cta",
             onclick="event.stopPropagation();",
         )
@@ -15187,7 +15207,11 @@ def _packet_review_queue_item_card(
             data_packet_queue_action_form="true",
             onclick="event.stopPropagation();",
         )
-        if not choices and not _packet_queue_supports_manual_value(item)
+        if (
+            not choices
+            and not _packet_queue_supports_manual_value(item)
+            and item.severity != "blocking"
+        )
         else None
     )
     return Div(
