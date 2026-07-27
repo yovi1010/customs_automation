@@ -30,6 +30,11 @@ from app.main import (
 )
 from app.pages.batch.fasthtml_routes import review_grid_row_payload
 from app.routes.batch_review_surface import append_packet_review_command
+from customs_assistant.batch.action_readiness import (
+    BatchWorkflowAction,
+    build_action_readiness,
+)
+from customs_assistant.batch.customs_decision_table import build_customs_decision_table
 from customs_assistant.batch.declaration_origin import (
     ContentRepositoryDeclarationOriginRuleProvider,
     DeclarationOriginPsrRule,
@@ -54,6 +59,7 @@ from customs_assistant.batch.models import BatchJob, JobStatus, SupportingDocCon
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.batch.workflow_navigation import build_batch_workflow_navigation
 from customs_assistant.core.config import (
     ModelConfig,
     get_classification_config,
@@ -1669,7 +1675,353 @@ def _sanitize_packet_snapshot(
         "taric_enrichment_state": _taric_enrichment_state(job),
         "canonical_readiness": _canonical_readiness(job),
         "blocking_review_issues": _blocking_review_issues(job, validation),
+        "workflow": _workflow_snapshot(job),
+        "decision_rows": _decision_rows(job),
     }
+
+
+_WORKFLOW_DOMAIN_NAMES = ("classification", "origin", "valuation", "regulatory")
+_WORKFLOW_ACTIONS = (
+    BatchWorkflowAction.CONFIRM_CLASSIFICATION,
+    BatchWorkflowAction.CONFIRM_ORIGIN,
+    BatchWorkflowAction.CONFIRM_VALUATION,
+    BatchWorkflowAction.APPROVE_FOR_DECLARATION,
+    BatchWorkflowAction.CREATE_BG415A_SNAPSHOT,
+)
+_DOMAIN_STATUS_FROM_CELL = {
+    "confirmed": "ready",
+    "proposed": "needs_review",
+    "needs_review": "needs_review",
+    "requires_input": "needs_review",
+    "blocked": "blocked",
+    "failed": "blocked",
+    "stale": "not_checked",
+    "not_checked": "not_checked",
+}
+
+
+def _workflow_snapshot(job: BatchJob) -> JsonDict:
+    """Return deterministic, metadata-only workflow state for a packet snapshot."""
+
+    navigation = build_batch_workflow_navigation(job)
+    decision_table = build_customs_decision_table(job)
+    line_ids = [row.line_id for row in decision_table.rows]
+    if not line_ids:
+        line_ids = [str(item.line_id) for item in job.items if item.line_id]
+
+    allowed_actions: list[str] = []
+    blocked_actions: dict[str, list[str]] = {}
+    for action in _WORKFLOW_ACTIONS:
+        allowed, reason_codes = _workflow_action_state(job, action=action, line_ids=line_ids)
+        if allowed:
+            allowed_actions.append(action.value)
+        else:
+            blocked_actions[action.value] = reason_codes
+
+    return {
+        "visible_stage": navigation.stage.value,
+        "allowed_actions": allowed_actions,
+        "blocked_actions": blocked_actions,
+        "manual_review_document_count": _manual_review_document_count(job),
+        "domain_statuses": _workflow_domain_statuses(job, decision_table=decision_table),
+        "bg415a_status": _bg415a_workflow_status(
+            allowed=BatchWorkflowAction.CREATE_BG415A_SNAPSHOT.value in allowed_actions,
+            blocker_codes=blocked_actions.get(
+                BatchWorkflowAction.CREATE_BG415A_SNAPSHOT.value,
+                [],
+            ),
+        ),
+    }
+
+
+def _workflow_action_state(
+    job: BatchJob,
+    *,
+    action: BatchWorkflowAction,
+    line_ids: list[str],
+) -> tuple[bool, list[str]]:
+    """Project one workflow action without recording reviewer-facing messages."""
+
+    if action in {
+        BatchWorkflowAction.CONFIRM_CLASSIFICATION,
+        BatchWorkflowAction.CONFIRM_ORIGIN,
+        BatchWorkflowAction.CONFIRM_VALUATION,
+    }:
+        readiness = [
+            build_action_readiness(job, action, line_id=line_id)
+            for line_id in line_ids
+        ]
+        if any(item.allowed for item in readiness):
+            return True, []
+    else:
+        readiness = [build_action_readiness(job, action)]
+        if readiness[0].allowed:
+            return True, []
+    return False, sorted(
+        {
+            blocker.reason_code
+            for item in readiness
+            for blocker in item.blockers
+            if blocker.reason_code
+        }
+    )
+
+
+def _manual_review_document_count(job: BatchJob) -> int:
+    """Count unresolved review documents without carrying queue prose or snippets."""
+
+    queue = getattr(job, "packet_review_queue", None)
+    items = tuple(getattr(queue, "items", ()) or ())
+    documents: set[str] = set()
+    unresolved_without_document = 0
+    for item in items:
+        if str(getattr(item, "status", "open")) not in {"open", "accepted", "corrected"}:
+            continue
+        if str(getattr(item, "severity", "")) not in {"blocking", "review_required"}:
+            continue
+        affected = {
+            str(document)
+            for document in tuple(getattr(item, "affected_documents", ()) or ())
+            if str(document)
+        }
+        if affected:
+            documents.update(affected)
+        else:
+            unresolved_without_document += 1
+    return len(documents) + unresolved_without_document
+
+
+def _workflow_domain_statuses(job: BatchJob, *, decision_table: object) -> JsonDict:
+    """Return canonical domain state when available, otherwise table-cell state."""
+
+    readiness = getattr(job, "domain_readiness", None)
+    readiness_by_dimension = {
+        _enum_value(getattr(state, "dimension", "")): _enum_value(getattr(state, "status", ""))
+        for state in tuple(getattr(readiness, "dimensions", ()) or ())
+    }
+    rows = tuple(getattr(decision_table, "rows", ()) or ())
+    cell_attributes = {
+        "classification": "taric",
+        "origin": "origin",
+        "valuation": "customs_value",
+    }
+    statuses: JsonDict = {}
+    for domain in _WORKFLOW_DOMAIN_NAMES:
+        status = readiness_by_dimension.get(domain)
+        if status:
+            statuses[domain] = status
+            continue
+        cell_name = cell_attributes.get(domain)
+        if cell_name is None:
+            statuses[domain] = "not_checked"
+            continue
+        cell_states = [
+            _enum_value(getattr(getattr(row, cell_name), "state", "not_checked"))
+            for row in rows
+        ]
+        if not cell_states:
+            statuses[domain] = "not_checked"
+        elif any(state in {"blocked", "failed"} for state in cell_states):
+            statuses[domain] = "blocked"
+        elif any(state in {"needs_review", "requires_input", "proposed"} for state in cell_states):
+            statuses[domain] = "needs_review"
+        elif all(state == "confirmed" for state in cell_states):
+            statuses[domain] = "ready"
+        else:
+            statuses[domain] = _DOMAIN_STATUS_FROM_CELL.get(cell_states[0], "not_checked")
+    return statuses
+
+
+def _bg415a_workflow_status(*, allowed: bool, blocker_codes: list[str]) -> str:
+    """Keep BG415A state explicit without serializing export messages or metadata."""
+
+    _ = blocker_codes
+    if allowed:
+        return "ready"
+    return "blocked"
+
+
+def _decision_rows(job: BatchJob) -> list[JsonDict]:
+    """Serialize only the four decision cells needed by the workflow release gate."""
+
+    projection = build_customs_decision_table(job)
+    if len(projection.rows) == len(job.normalized_declaration_lines):
+        return [_decision_row_from_table(row) for row in projection.rows]
+    return _decision_rows_from_completed_job(job)
+
+
+def _decision_row_from_table(row: object) -> JsonDict:
+    """Serialize a current authoritative table row without its descriptive fields."""
+
+    return {
+        "line_id": row.line_id,
+        "taric_code": row.taric.code,
+        "classification_state": _enum_value(row.taric.state),
+        "origin_country_code": row.origin.country_code,
+        "origin_state": _enum_value(row.origin.state),
+        "duty_rate_percent": _decimal_text(row.duty.rate_percent),
+        "duty_amount": _decimal_text(row.duty.amount),
+        "duty_currency": row.duty.currency,
+        "duty_state": _enum_value(row.duty.state),
+        "customs_value": _decimal_text(row.customs_value.amount),
+        "customs_value_currency": row.customs_value.currency,
+        "customs_value_state": _enum_value(row.customs_value.state),
+        "declaration_status": row.declaration_status,
+    }
+
+
+def _decision_rows_from_completed_job(job: BatchJob) -> list[JsonDict]:
+    """Bridge completed replay jobs that predate the table-handoff persistence seam.
+
+    The packet runner can replay historical SET fixtures whose completed jobs
+    do not retain the approved extraction handoff required by the UI table
+    projection. This adapter is deliberately local to regression snapshots and
+    uses the same persisted decision-domain outputs; it never creates values,
+    turns missing amounts into zero, or surfaces text/provenance fields.
+    """
+
+    items = {item.line_id: item for item in job.items if item.line_id}
+    workbenches = {
+        item.line_id: item
+        for item in (job.declaration_classification_workbenches or job.classification_workbenches)
+    }
+    origins = {item.line_id: item for item in job.declaration_origin_preferences}
+    valuation_lines = {
+        item.line_id: item
+        for item in tuple(getattr(job.declaration_valuation_worksheet, "lines", ()) or ())
+    }
+    rows: list[JsonDict] = []
+    for line in job.normalized_declaration_lines:
+        item = items.get(line.line_id)
+        workbench = workbenches.get(line.line_id)
+        origin = origins.get(line.line_id)
+        valuation_line = valuation_lines.get(line.line_id)
+        valuation = getattr(valuation_line, "valuation_result", None)
+        duty = getattr(valuation_line, "duty", None)
+        treatment = getattr(origin, "duty_treatment_result", None) or getattr(
+            item,
+            "duty_treatment_result",
+            None,
+        )
+        taric_code = _digits(
+            getattr(getattr(workbench, "decision", None), "selected_taric_code", None)
+            or (_selected_workbench_taric(workbench) if workbench is not None else None)
+            or getattr(item, "taric_code", None)
+            or line.hs_code
+            or ""
+        )
+        origin_country = (
+            getattr(getattr(origin, "country_of_origin_result", None), "country_code", None)
+            or getattr(origin, "non_preferential_origin_country", None)
+            or getattr(item, "origin_country", None)
+        )
+        value_amount = _first_present(
+            getattr(valuation, "customs_value", None),
+            getattr(item, "customs_value", None),
+        )
+        value_currency = (
+            getattr(valuation, "currency", None)
+            or getattr(item, "currency", None)
+            or getattr(line, "currency", None)
+        )
+        rate = _first_present(
+            getattr(treatment, "duty_rate", None),
+            getattr(duty, "duty_rate", None),
+            getattr(item, "duty_rate", None),
+        )
+        amount = _first_present(
+            getattr(treatment, "duty_due_final", None),
+            getattr(treatment, "duty_amount", None),
+            getattr(duty, "duty_amount", None),
+            getattr(item, "duty_amount", None),
+        )
+        if value_amount is None:
+            amount = None
+        rows.append(
+            {
+                "line_id": line.line_id,
+                "taric_code": taric_code if len(taric_code) == 10 else None,
+                "classification_state": _fallback_classification_state(
+                    code=taric_code,
+                    item=item,
+                    workbench=workbench,
+                ),
+                "origin_country_code": str(origin_country).upper() if origin_country else None,
+                "origin_state": _fallback_domain_state(
+                    getattr(origin, "finality", None),
+                    has_value=bool(origin_country),
+                ),
+                "duty_rate_percent": _decimal_text(rate),
+                "duty_amount": _decimal_text(amount),
+                "duty_currency": str(value_currency).upper() if value_currency else None,
+                "duty_state": _fallback_duty_state(rate=rate, amount=amount, treatment=treatment),
+                "customs_value": _decimal_text(value_amount),
+                "customs_value_currency": str(value_currency).upper() if value_currency else None,
+                "customs_value_state": _fallback_domain_state(
+                    getattr(valuation, "finality", None),
+                    has_value=value_amount is not None,
+                ),
+                "declaration_status": _fallback_declaration_status(item),
+            }
+        )
+    return rows
+
+
+def _fallback_classification_state(*, code: str, item: object, workbench: object) -> str:
+    """Map retained classification output to the table's stable cell states."""
+
+    if getattr(item, "classification_failure_code", None):
+        return "blocked"
+    if len(code) != 10:
+        return "not_checked"
+    if bool(getattr(item, "classification_candidate_confirmed", False)):
+        return "confirmed"
+    if _enum_value(getattr(getattr(workbench, "decision", None), "status", "")) == "approved":
+        return "confirmed"
+    return "proposed"
+
+
+def _fallback_domain_state(finality: object, *, has_value: bool) -> str:
+    """Translate retained finality to the table-state vocabulary."""
+
+    if not has_value:
+        return "not_checked"
+    return {
+        "final": "confirmed",
+        "provisional": "proposed",
+        "requires_review": "needs_review",
+        "requires_input": "requires_input",
+        "blocked": "blocked",
+    }.get(_enum_value(finality), "proposed")
+
+
+def _fallback_duty_state(*, rate: object, amount: object, treatment: object) -> str:
+    """Keep unavailable duty distinct from a resolved zero rate or amount."""
+
+    if rate is None:
+        return "not_checked"
+    if amount is None:
+        return "requires_input"
+    if _enum_value(getattr(treatment, "status", "")) == "selected":
+        return "confirmed"
+    if treatment is not None:
+        return "needs_review"
+    return "proposed"
+
+
+def _fallback_declaration_status(item: object) -> str:
+    """Use the retained aggregate readiness without inferring filing success."""
+
+    filing = getattr(item, "filing_readiness", None)
+    if filing is not None:
+        return _enum_value(getattr(filing, "status", "not_checked"))
+    return _enum_value(getattr(item, "status", "not_checked"))
+
+
+def _first_present(*values: object) -> object | None:
+    """Return the first supplied value while preserving a genuine numeric zero."""
+
+    return next((value for value in values if value is not None), None)
 
 
 def _primary_invoice_segments(bundle) -> list[JsonDict]:

@@ -96,6 +96,23 @@
       "selected_candidate": "3401201000"
     }
   ],
+  "decision_rows": [
+    {
+      "classification_state": "proposed",
+      "customs_value": "18581.20",
+      "customs_value_currency": "USD",
+      "customs_value_state": "needs_review",
+      "declaration_status": "not_ready_for_filing",
+      "duty_amount": null,
+      "duty_currency": null,
+      "duty_rate_percent": null,
+      "duty_state": "stale",
+      "line_id": "decl-line-001",
+      "origin_country_code": "TR",
+      "origin_state": "requires_input",
+      "taric_code": "3401201000"
+    }
+  ],
   "document_types_roles": [
     {
       "document_type": "commercial_invoice",
@@ -411,5 +428,39 @@
     "total_duty_amount_eur": "0.00",
     "total_landed_cost_declaration_currency": "36341.67",
     "total_landed_cost_eur": "18581.20"
+  },
+  "workflow": {
+    "allowed_actions": [
+      "confirm_classification"
+    ],
+    "bg415a_status": "blocked",
+    "blocked_actions": {
+      "approve_for_declaration": [
+        "classification.approval",
+        "origin.action.origin:agreement_selection",
+        "origin.evidence",
+        "shipment.valuation",
+        "valuation.action.decl-line-001:cascade_blocker:1",
+        "valuation.approval"
+      ],
+      "confirm_origin": [
+        "origin.not_ready"
+      ],
+      "confirm_valuation": [
+        "valuation.not_ready"
+      ],
+      "create_bg415a_snapshot": [
+        "bg415a.bg415a_mapping_not_checked",
+        "bg415a.xsd_not_checked"
+      ]
+    },
+    "domain_statuses": {
+      "classification": "needs_review",
+      "origin": "needs_review",
+      "regulatory": "not_checked",
+      "valuation": "needs_review"
+    },
+    "manual_review_document_count": 1,
+    "visible_stage": "customs_decisions"
   }
 }
