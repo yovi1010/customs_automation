@@ -4,7 +4,7 @@ from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
 from app.i18n import set_lang
-from app.pages.batch.fasthtml_routes import ProgressiveReviewTable
+from app.pages.batch.fasthtml_routes import PacketBlockerState, ProgressiveReviewTable
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentValidationIssue,
@@ -168,6 +168,41 @@ def test_batch_status_blocked_before_decision_renders_actual_packet_blocker() ->
     assert "vibe-batch-error-icon" not in response.text
 
 
+def test_packet_blocker_uses_clean_resolution_cards_without_source_dump() -> None:
+    """Hard stops route the reviewer to triage without exposing backend detail."""
+
+    set_lang("bg")
+    job = BatchJob(
+        job_id="blocker-resolution",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=DocumentBundle(bundle_id="blocker-resolution-bundle"),
+        document_validation_report=DocumentValidationReport(
+            status=DocumentValidationStatus.BLOCKED,
+            can_process=False,
+            blocking_issue_count=1,
+            issues=[
+                DocumentValidationIssue(
+                    issue_id="bundle_conflict:goods_value",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="invoice.goods_value",
+                    document="commercial_invoice.pdf",
+                    message="Approved evidence conflict: invoice.goods_value",
+                    evidence_snippets=["BULTEM LTD BG:126705405 City Haskovo"],
+                )
+            ],
+        ),
+    )
+
+    html = to_xml(PacketBlockerState(job.job_id, job))
+
+    assert "Одобрените източници си противоречат" in html
+    assert "Разреши проблема" in html
+    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert "commercial_invoice.pdf" not in html
+    assert "invoice.goods_value" not in html
+    assert "BULTEM LTD BG:126705405 City Haskovo" not in html
+
+
 def test_multiple_primary_blocker_renders_issue_and_preserves_candidate_count() -> None:
     """Status, review, and progressive completion show the invoice blocker."""
 
@@ -260,4 +295,5 @@ def test_line_set_blocker_renders_its_review_issue_not_empty_goods() -> None:
     assert "No goods line items extracted" not in html
     assert "The goods rows are incomplete or not verified for declaration use." in html
     assert "Compare the source rows and confirm or correct every affected goods row." in html
-    assert "line_set_review_normalization_unexplained_line_loss_synthetic" in html
+    assert "line_set_review_normalization_unexplained_line_loss_synthetic" not in html
+    assert "Review required before continuing" in html

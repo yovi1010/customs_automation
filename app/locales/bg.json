@@ -1245,6 +1245,9 @@
         "blocked_packet_title": "Пакетът не може да продължи",
         "blocked_packet_body": "Извлечените доказателства са запазени, но блокиращият проблем трябва да бъде отстранен преди митническия анализ.",
         "blocked_packet_candidate_count": "Извлечени кандидат-редове: {count}",
-        "blocked_packet_normalized_count": "Прегледани/нормализирани редове: {count}"
+        "blocked_packet_normalized_count": "Прегледани/нормализирани редове: {count}",
+        "blocked_packet_sources_conflict_title": "Одобрените източници си противоречат",
+        "blocked_packet_review_title": "Нужен е преглед преди продължаване",
+        "blocked_packet_resolve_issue": "Разреши проблема"
     }
 }
