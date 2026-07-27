@@ -65,7 +65,7 @@ def test_zero_row_packet_shows_customs_decision_table_recovery_state() -> None:
     assert 'id="customs-decisions-table"' in html
     assert "Classification rows will appear after approved declaration lines are available." in html
     assert "customs_decisions.snapshot_not_checked" in html
-    assert 'vibe-step-text-active">Goods' in html
+    assert 'vibe-step-label-disabled">Verification' in html
 
 
 def test_customs_decision_projection_route_rejects_cross_owner_access(
