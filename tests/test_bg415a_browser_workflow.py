@@ -80,8 +80,9 @@ def test_blocked_readiness_explains_resolution_and_rejects_snapshot_creation(
     created = client.post(f"/batch/export/{job.job_id}/xml/snapshots")
 
     assert setup.status_code == 200
-    assert "Generate XML unavailable" in setup.text
-    assert "Resolve requirements" in setup.text
+    assert "Има нерешени проблеми в предходни стъпки." in setup.text
+    assert "Върни се към Класификация и Стойност" in setup.text
+    assert "Readiness JSON" not in setup.text
     assert created.status_code == 409
     assert "Declaration snapshot could not be created" in created.text
 
@@ -101,9 +102,9 @@ def test_setup_page_keeps_unsigned_not_submitted_warning_visible(
     response = client.get(f"/batch/export/{job.job_id}/xml/setup")
 
     assert response.status_code == 200
-    assert "Unsigned local draft only" in response.text
-    assert "not submit it to MISV" in response.text
-    assert "Declaration snapshots" in response.text
+    assert "Има нерешени проблеми в предходни стъпки." in response.text
+    assert 'data-bg415a-upstream-gate="true"' in response.text
+    assert "Save BG415A setup" not in response.text
 
 
 def test_browser_acknowledgement_requires_explicit_draft_confirmation(

@@ -124,10 +124,12 @@ def test_bg415a_xml_setup_page_renders_human_readable_guidance(
     response = client.get(f"/batch/export/{job.job_id}/xml/setup")
 
     assert response.status_code == 200
-    assert "Profile and parties" in response.text
-    assert "Declaration setup" in response.text
-    assert "Declaration snapshots" in response.text
-    assert "Generate XML unavailable" in response.text
+    assert "Има нерешени проблеми в предходни стъпки." in response.text
+    assert "Върни се към Класификация и Стойност" in response.text
+    assert f'href="/batch/review/{job.job_id}"' in response.text
+    assert 'data-bg415a-upstream-gate="true"' in response.text
+    assert "Profile and parties" not in response.text
+    assert "Readiness JSON" not in response.text
 
 
 def test_bg415a_xml_route_does_not_export_from_job_state(
@@ -349,8 +351,10 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
 
     setup_page = client.get(f"/batch/export/{job.job_id}/xml/setup")
     assert setup_page.status_code == 200
-    assert 'id="bg415a-domain-readiness"' in setup_page.text
-    assert "TARIC / NTM" in setup_page.text
+    assert 'data-bg415a-upstream-gate="true"' in setup_page.text
+    assert "Има нерешени проблеми в предходни стъпки." in setup_page.text
+    assert 'id="bg415a-domain-readiness"' not in setup_page.text
+    assert "Readiness JSON" not in setup_page.text
     readiness_response = client.get(f"/batch/export/{job.job_id}/xml/readiness")
     assert readiness_response.status_code == 409
     readiness_payload = readiness_response.json()
@@ -483,7 +487,7 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     stale_page = client.get(
         f"/batch/export/{job.job_id}/xml/setup?snapshot_id={draft['snapshot_id']}"
     )
-    assert "This snapshot is stale" in stale_page.text
+    assert "Има нерешени проблеми в предходни стъпки." in stale_page.text
     assert "Download unsigned BG415A draft" not in stale_page.text
     stale_download = client.get(
         f"/batch/export/{job.job_id}/xml?snapshot_id={draft['snapshot_id']}&acknowledgement_id={ack_id}"
