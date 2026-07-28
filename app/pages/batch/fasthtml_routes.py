@@ -7177,7 +7177,6 @@ def ItemDetailPanel(
                     job_id,
                     idx,
                     "valuation",
-                    _domain_confirmation_panel(job_id, idx, domain_actions.get("valuation")),
                     valuation_summary_card,
                     valuation_synthesis_card,
                     valuation_cascade_review,
@@ -8504,24 +8503,10 @@ def _packet_blocker_validation_report(
     )
 
 
-def _extracted_candidate_count(job: BatchJob) -> int:
-    """Return the strongest retained pre-normalization row count."""
-
-    bundle = job.document_bundle
-    if bundle is None:
-        return 0
-    return max(
-        len(bundle.goods_candidates),
-        len(bundle.invoice_line_extraction.candidates),
-    )
-
-
 def PacketBlockerState(job_id: str, job: BatchJob) -> object:
     """Render the actual review blocker for a zero-decision-row packet."""
 
     validation_report = _packet_blocker_validation_report(job)
-    candidate_count = _extracted_candidate_count(job)
-    normalized_count = len(job.normalized_declaration_lines)
     return Div(
         WorkflowHeader("goods", job_id=job_id, job=job),
         Div(
@@ -8535,21 +8520,6 @@ def PacketBlockerState(job_id: str, job: BatchJob) -> object:
                     cls="h5 font-semibold mb-2 text-slate-900",
                 ),
                 P(t("batch.blocked_packet_body"), cls="text-slate-600 mb-3"),
-                Div(
-                    Span(
-                        t("batch.blocked_packet_candidate_count").format(
-                            count=candidate_count
-                        ),
-                        cls="vibe-validation-badge review",
-                    ),
-                    Span(
-                        t("batch.blocked_packet_normalized_count").format(
-                            count=normalized_count
-                        ),
-                        cls="vibe-validation-badge blocked",
-                    ),
-                    cls="d-flex justify-content-center gap-2 flex-wrap mb-4",
-                ),
                 PacketBlockerResolutionCards(job_id, validation_report),
                 Div(
                     A(

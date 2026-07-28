@@ -373,7 +373,6 @@ def test_tab_controls_hide_duplicate_classification_domain_action() -> None:
 
     assert "Confirm classification" not in html
     assert "Confirm origin" in html
-    assert "Confirm valuation" in html
+    assert "Confirm valuation" not in html
     assert "Origin evidence needs review." in html
-    assert "Freight details are required." in html
     assert "Approve for declaration" in html

@@ -204,8 +204,8 @@ def test_packet_blocker_routes_once_to_canonical_review_without_evidence_dump() 
     assert "BULTEM LTD BG:126705405 City Haskovo" not in html
 
 
-def test_multiple_primary_blocker_renders_issue_and_preserves_candidate_count() -> None:
-    """Status, review, and progressive completion show the invoice blocker."""
+def test_multiple_primary_blocker_hides_internal_candidate_metrics() -> None:
+    """The blocker should route to review without exposing pipeline metrics."""
 
     from app.main import app, batch_processor
 
@@ -248,7 +248,8 @@ def test_multiple_primary_blocker_renders_issue_and_preserves_candidate_count() 
     assert "No goods line items extracted" not in html
     assert "Review the required decisions" in html
     assert "Open packet review" in html
-    assert "Extracted candidate rows: 2" in html
+    assert "Extracted candidate rows" not in html
+    assert "Reviewed/normalized rows" not in html
 
     batch_processor.clear_jobs()
     client = TestClient(app)
@@ -263,7 +264,8 @@ def test_multiple_primary_blocker_renders_issue_and_preserves_candidate_count() 
         assert "No goods line items extracted" not in response.text
         assert "Review the required decisions" in response.text
         assert "Open packet review" in response.text
-        assert "Extracted candidate rows: 2" in response.text
+        assert "Extracted candidate rows" not in response.text
+        assert "Reviewed/normalized rows" not in response.text
 
 
 def test_line_set_blocker_renders_its_review_issue_not_empty_goods() -> None:
