@@ -33,6 +33,7 @@ class ReviewCommandType(StrEnum):
     DELETE_GOODS_ROW = "delete_goods_row"
     REORDER_GOODS_ROW = "reorder_goods_row"
     REOPEN_GOODS_ROW = "reopen_goods_row"
+    LINK_GOODS_ROW_SOURCE = "link_goods_row_source"
     PROMOTE_CANDIDATE = "promote_candidate"
     REJECT_CANDIDATE = "reject_candidate"
     ACCEPT_CANDIDATE_FIELD = "accept_candidate_field"
@@ -138,6 +139,12 @@ class PacketReviewCommand(_ReviewModel):
             raise ValueError("goods row command requires structured goods_row")
         if self.goods_row is not None and self.goods_row.line_id != self.target_id:
             raise ValueError("goods_row line_id must match target_id")
+        if self.command_type is ReviewCommandType.LINK_GOODS_ROW_SOURCE and (
+            not self.observation_ids or not self.source_references
+        ):
+            raise ValueError(
+                "goods row source link requires observations and exact source references"
+            )
         candidate_field_commands = {
             ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
             ReviewCommandType.EDIT_CANDIDATE_FIELD,
@@ -270,6 +277,13 @@ class PacketReviewCommandLog(_ReviewModel):
         command_ids: list[str] = []
         for command in self.commands:
             command_ids.append(command.command_id)
+            if command.command_type is ReviewCommandType.LINK_GOODS_ROW_SOURCE:
+                existing_row = goods_rows.get(command.target_id)
+                if existing_row is not None:
+                    goods_rows[command.target_id] = existing_row.model_copy(
+                        update={"observation_ids": tuple(command.observation_ids)}
+                    )
+                continue
             if command.command_type in {
                 ReviewCommandType.ADD_GOODS_ROW,
                 ReviewCommandType.EDIT_GOODS_ROW,

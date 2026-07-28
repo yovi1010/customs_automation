@@ -18,6 +18,10 @@ os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 from app.i18n import set_lang, t
+from app.components.batch_review_surface import (
+    PacketReviewSurface,
+    render_packet_review_surface,
+)
 from app.pages.batch.fasthtml_routes import (
     ItemDetailPanel,
     PacketReviewSummaryPanel,
@@ -59,6 +63,7 @@ from customs_assistant.batch.orchestration import (
     BatchJobRepository,
     DurableStageOrchestrator,
 )
+from app.routes.batch_review_surface import build_packet_review_decisions
 
 
 @pytest.fixture()
@@ -280,7 +285,7 @@ def test_packet_review_partial_hides_extraction_trace_debug_data(
 
 
 def test_packet_review_summary_offers_explicit_approval_handoff() -> None:
-    """A ready reviewed revision exposes the action that starts downstream work."""
+    """A ready revision exposes one compact approval-and-continue action."""
 
     bundle = DocumentBundle(bundle_id="ready-ui-bundle")
     ledger, command_log = initialize_packet_review_state(
@@ -303,10 +308,13 @@ def test_packet_review_summary_offers_explicit_approval_handoff() -> None:
     ):
         html = to_xml(PacketReviewSummaryPanel(job))
 
-    assert 'data-packet-approval-ready="true"' in html
+    assert 'data-packet-approval-action="true"' in html
+    assert 'data-packet-approval-ready="true"' not in html
     assert 'name="command_type" value="approve_domain"' in html
     assert 'name="target_id" value="packet"' in html
     assert "/batch/packet-review/ready-ui-job/commands" in html
+    assert t("batch.packet_approval_ready_title") not in html
+    assert t("batch.packet_approval_continue_action") in html
 
     job.packet_review_queue = ReviewQueue(
         items=[
@@ -326,7 +334,7 @@ def test_packet_review_summary_offers_explicit_approval_handoff() -> None:
         return_value=SimpleNamespace(can_approve=True),
     ):
         blocked_html = to_xml(PacketReviewSummaryPanel(job))
-    assert 'data-packet-approval-ready="true"' not in blocked_html
+    assert 'data-packet-approval-action="true"' not in blocked_html
 
 
 def test_packet_review_partial_renders_blocked_packet_issues(
@@ -738,8 +746,14 @@ def test_packet_review_cards_render_only_sanitized_source_value_pairs(
                 field_keys=["package.rows[656f2bd3598c1706].package_count"],
                 evidence_snippets=[
                     "cmr.pdf",
-                    "package.row.656f2bd3598c1706.package_count from cmr.pdf 18",
-                    "package.row.656f2bd3598c1706.package_type from cmr.pdf BIGBAGS",
+                    (
+                        "package.row.656f2bd3598c1706.package_count "
+                        "from cmr.pdf#pages=1: 18"
+                    ),
+                    (
+                        "package.row.656f2bd3598c1706.package_type "
+                        "from cmr.pdf#pages=1: BIGBAGS"
+                    ),
                 ],
                 source_references=[
                     ReviewQueueSourceReference(
@@ -791,11 +805,90 @@ def test_packet_review_cards_render_only_sanitized_source_value_pairs(
     assert ">18<" in response.text
     assert ">BELGIUM<" in response.text
     assert "package.row.656f2bd3598c1706" not in response.text
+    assert "#pages=" not in response.text
     assert "country.origin_country from" not in response.text
     assert ">cmr.pdf<" not in response.text
     assert ">e_faktura.pdf<" not in response.text
     assert "BIGBAGS" not in response.text
     assert "ÖDEME" not in response.text
+
+
+def test_packet_review_surface_renders_value_before_localized_source_metadata(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Decision choices must not expose backend paths in the visual label."""
+
+    _client, _batch_processor = packet_review_client
+    set_lang("bg")
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="field_verification:cmr.pdf:package_count:1",
+                source_type="field_verification",
+                severity="review_required",
+                section=PacketReviewIssueSection.PACKING,
+                title="Package count review",
+                message="Confirm the package count.",
+                affected_documents=["cmr.pdf"],
+                field_keys=["package.rows[656f2bd3598c1706].package_count"],
+                evidence_snippets=[
+                    (
+                        "package.row.656f2bd3598c1706.package_count "
+                        "from cmr.pdf#pages=1: 18"
+                    )
+                ],
+                source_references=[
+                    ReviewQueueSourceReference(
+                        document="cmr.pdf",
+                        page_range=[1],
+                        field_key="package.rows[656f2bd3598c1706].package_count",
+                    )
+                ],
+            )
+        ],
+        review_required_count=1,
+    )
+    job = BatchJob(
+        job_id="packet-surface-sanitized-hierarchy",
+        status=JobStatus.COMPLETE,
+        packet_review_queue=queue,
+    )
+    html = to_xml(
+        render_packet_review_surface(
+            PacketReviewSurface(
+                packet_id=job.job_id,
+                revision=0,
+                snapshot_id="snapshot-sanitized-hierarchy",
+                snapshot_sha256="a" * 64,
+                readiness="needs_review",
+                decisions=build_packet_review_decisions(job),
+            )
+        )
+    )
+
+    assert '<span class="vibe-packet-decision-value">18</span>' in html
+    assert "Източник: cmr.pdf (Стр. 1)" in html
+    assert "package.row.656f2bd3598c1706" not in html
+
+
+def test_stale_downstream_domains_are_not_rendered_as_user_work() -> None:
+    """Expected post-review reruns must not appear as a developer-log banner."""
+
+    html = to_xml(
+        render_packet_review_surface(
+            PacketReviewSurface(
+                packet_id="packet-stale-audit-only",
+                revision=4,
+                snapshot_id="snapshot-stale-audit-only",
+                snapshot_sha256="a" * 64,
+                readiness="ready",
+                stale_domains=("classification", "valuation"),
+            )
+        )
+    )
+
+    assert "Downstream results are stale." not in html
+    assert "Rerun required:" not in html
 
 
 def test_incomplete_package_row_renders_exact_manual_field_editor(
@@ -889,8 +982,8 @@ def test_packet_review_queue_no_choice_item_reads_as_detail_review(
     response = client.get("/batch/packet-review/packet-no-choice-detail")
 
     assert response.status_code == 200
-    assert "Преглед на ред: Описание на стоката" in response.text
-    assert "Няма алтернативни стойности за избор" in response.text
+    assert "Провери данните: Описание на стоката" in response.text
+    assert "Сравнете данните с документа" in response.text
     assert "Проверка: Описание на стоката" not in response.text
     assert 'data-packet-queue-choice-button="true"' not in response.text
     assert "Кликнете за преглед в детайли" in response.text
@@ -960,7 +1053,11 @@ def test_packet_review_queue_card_targets_single_batch_row(
 
     assert response.status_code == 200
     assert "114 EUR" in response.text
-    assert 'window.openBatchPacketQueueItem("packet-card-target", 0, "valuation", "invoice.tax_amount", 72, false)' in response.text
+    assert (
+        'window.openBatchPacketQueueItem("packet-card-target", 0, '
+        '"valuation", "invoice.tax_amount", 72, 1, false)'
+        in response.text
+    )
     assert (
         "'/batch/packet-review/document/' + encodeURIComponent(fileId)"
         in response.text
@@ -1002,11 +1099,38 @@ def test_packet_review_fallback_prefers_linked_primary_ocr_source(
     assert app_main._packet_review_fallback_document_file_id(job) == 22
 
 
-def test_orphan_packet_action_opens_the_linked_ocr_source(
+def test_packet_review_surface_action_uses_full_page_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opening the review workspace must not swap a full page into its summary."""
+
+    from app.pages.batch import fasthtml_routes as review_routes
+
+    job = BatchJob(job_id="packet-surface-navigation", status=JobStatus.AWAITING_REVIEW)
+    monkeypatch.setattr(
+        review_routes,
+        "_packet_review_surface_available",
+        lambda _job: True,
+    )
+
+    html = to_xml(
+        review_routes._packet_review_source_action(
+            job,
+            fallback_document_file_id=None,
+        )
+    )
+
+    assert 'href="/batch/packet-review/packet-surface-navigation/surface"' in html
+    assert "hx-get=" not in html
+    assert "hx-target=" not in html
+    assert "hx-swap=" not in html
+
+
+def test_orphan_packet_action_opens_linked_document_in_place(
     packet_review_client: tuple[TestClient, object],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A pre-snapshot queue card should open its linked primary OCR source."""
+    """A pre-snapshot queue card should open its linked source without navigation."""
 
     import app.main as app_main
 
@@ -1049,18 +1173,53 @@ def test_orphan_packet_action_opens_the_linked_ocr_source(
     assert response.status_code == 200
     assert t("batch.review_issue_line_extraction_consequence") in response.text
     assert t("batch.packet_queue_open_document") in response.text
-    assert 'href="/batch/ocr/review/72"' in response.text
-    assert 'hx-get="/batch/packet-review/document/72"' in response.text
+    assert 'href="/batch/ocr/review/72' not in response.text
+    assert 'hx-get="/batch/packet-review/document/72?page=1"' in response.text
     assert 'hx-target="#detail-panel-container"' in response.text
     assert 'hx-swap="outerHTML"' in response.text
-    assert (
-        'window.openBatchPacketQueueItem("packet-orphan-action", -1, '
-        '"classification", "", 72, false)'
-        not in response.text
-    )
     assert 'hx-get="/batch/packet-review/packet-orphan-action/surface"' not in response.text
     assert "documentFileId !== null" in response.text
     assert "Отвори работната повърхност за преглед" in response.text
+
+
+def test_pre_job_queue_uses_specific_shipper_and_certificate_labels() -> None:
+    """The immediate post-OCR gate must not fall back to an unnamed field."""
+
+    set_lang("en")
+    job = BatchJob(
+        job_id="specific-pre-job-labels",
+        status=JobStatus.AWAITING_REVIEW,
+        packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, []),
+        packet_review_queue=ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id="bundle_conflict:shipper",
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.PARTIES,
+                    title="Conflict",
+                    message="Conflicting sources.",
+                    field_keys=["party.shipper"],
+                ),
+                ReviewQueueItem(
+                    issue_id="certificate_goods_row_coverage:certificate.pdf",
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.CERTIFICATES,
+                    title="Coverage review",
+                    message="Review certificate coverage.",
+                    field_keys=["certificate.goods_rows"],
+                ),
+            ],
+            review_required_count=2,
+        ),
+    )
+
+    html = to_xml(PacketReviewSummaryPanel(job))
+
+    assert "Shipper" in html
+    assert "Goods covered by certificate" in html
+    assert "Affected field or row" not in html
 
 
 def test_packet_document_action_returns_session_owned_pdf_side_panel(
@@ -1080,14 +1239,14 @@ def test_packet_document_action_returns_session_owned_pdf_side_panel(
         ),
     )
 
-    response = client.get("/batch/packet-review/document/72")
+    response = client.get("/batch/packet-review/document/72?page=3")
 
     assert response.status_code == 200
     assert 'id="detail-panel-container"' in response.text
     assert 'data-packet-document-file-id="72"' in response.text
-    assert 'src="/batch/file/72/stream"' in response.text
+    assert 'src="/batch/file/72/stream#page=3"' in response.text
     assert 'title="cmr.pdf"' in response.text
-    assert 'href="/batch/ocr/review/72"' in response.text
+    assert 'href="/batch/ocr/review/72"' not in response.text
 
     missing_response = client.get("/batch/packet-review/document/73")
     assert missing_response.status_code == 404

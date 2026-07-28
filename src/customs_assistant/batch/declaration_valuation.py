@@ -2165,12 +2165,23 @@ def _freight_mapping_from_bundle(
             notes=((f"freight_currency_review_required={freight.currency}_vs_transaction_{currency}"),)
         )
     if (incoterm or "").strip().upper() == "FCA" and route_context.border_scope not in {"pre_entry", "eu_border"}:
+        policy = apply_unsplit_freight_policy(
+            freight_to_eu_border=None,
+            freight_internal_eu=None,
+            freight_split_detected=False,
+            freight_total=freight.amount,
+        )
         return _FreightMapping(
+            freight_to_eu_border=policy.freight_to_eu_border,
+            freight_internal_eu=policy.freight_internal_eu,
+            freight_split_detected=policy.freight_split_detected,
             notes=(
                 (
                     "freight_route_allocation_required=pre_entry_vs_post_entry; "
                     f"observed={_format_decimal(freight.amount)} {freight.currency}"
                 ),
+                *policy.warnings,
+                *((policy.assumption_code,) if policy.assumption_code else ()),
             )
         )
 

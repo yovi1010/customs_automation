@@ -6,6 +6,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
+from decimal import Decimal
 from types import ModuleType
 
 from fastcore.xml import to_xml
@@ -396,6 +397,7 @@ def test_freight_override_clears_persisted_valuation_approval_blockers() -> None
         currency="EUR",
         status=ItemStatus.SUCCESS,
         classification_candidate_confirmed=True,
+        valuation_review_required_assumptions=["freight_to_eu_border"],
         valuation_cascade_review={
             "selected_method_code": "A",
             "selected_method": "Transaction value",
@@ -432,6 +434,135 @@ def test_freight_override_clears_persisted_valuation_approval_blockers() -> None
     assert changed is True
     assert _valuation_review_blocker_labels_from_data(item.model_dump()) == []
     assert item.customs_value == 1125.0
+    assert item.valuation_method_used == "A"
+    assert item.valuation_review_required_assumptions == []
+
+
+def test_freight_confirmation_replaces_placeholder_method_and_clears_non_applicable_insurance() -> None:
+    """Confirmed FCA inputs must leave a final reviewer-confirmable valuation."""
+
+    from app.main import _apply_valuation_adjustment_overrides
+
+    item = ProcessedLineItem(
+        row_index=0,
+        line_number=1,
+        description="Synthetic goods",
+        invoice_value=20250.0,
+        customs_value=20250.0,
+        currency="EUR",
+        valuation_method_used="Requires More Information",
+        status=ItemStatus.SUCCESS,
+        valuation_review_required_assumptions=[
+            "freight_to_eu_border",
+            "insurance_cost_missing_no_estimate",
+        ],
+        valuation_cascade_review={
+            "selected_method_code": "A",
+            "selected_method": "Transaction value",
+            "blocking_reasons": [
+                "REQUIRES_MORE_INFO: explicit freight_to_eu_border is required.",
+                "insurance_cost_missing_no_estimate",
+            ],
+            "additions": [
+                {
+                    "key": "transport_to_border",
+                    "label": "Transport to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71(1)(e)",
+                    "amount": "1250.00",
+                    "currency": "EUR",
+                    "status": "needs_review",
+                    "source": "document",
+                    "source_state": "document_extracted",
+                },
+                {
+                    "key": "insurance",
+                    "label": "Insurance to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71(1)(e)",
+                    "amount": "0.00",
+                    "currency": "EUR",
+                    "status": "not_applicable",
+                    "source": "not_applicable",
+                    "source_state": "not_applicable",
+                },
+            ],
+        },
+    )
+    form = {"valuation_addition_transport_to_border": "1250.00"}
+
+    changed = _apply_valuation_adjustment_overrides(
+        item,
+        form,
+        reviewer_identity="reviewer-test",
+        target_row_index=0,
+    )
+
+    assert changed is True
+    assert item.customs_value == 21500.0
+    assert item.valuation_method_used == "A"
+    assert item.valuation_review_required_assumptions == []
+    assert item.valuation_cascade_review is not None
+    assert item.valuation_cascade_review.blocking_reasons == []
+
+
+def test_reconfirming_persisted_freight_clears_stale_valuation_residue() -> None:
+    """An unchanged saved freight amount must still reconcile old review markers."""
+
+    from app.main import _apply_valuation_adjustment_overrides
+
+    item = ProcessedLineItem(
+        row_index=0,
+        line_number=1,
+        description="Synthetic goods",
+        invoice_value=20250.0,
+        customs_value=21500.0,
+        currency="EUR",
+        valuation_method_used="Requires More Information",
+        status=ItemStatus.SUCCESS,
+        valuation_review_required_assumptions=["insurance_cost_missing_no_estimate"],
+        valuation_cascade_review={
+            "selected_method_code": "A",
+            "selected_method": "Transaction value",
+            "blocking_reasons": [],
+            "additions": [
+                {
+                    "key": "transport_to_border",
+                    "label": "Transport to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71(1)(e)",
+                    "amount": "1250.00",
+                    "currency": "EUR",
+                    "status": "present",
+                    "source": "reviewer_override",
+                    "source_state": "reviewer_override",
+                },
+                {
+                    "key": "insurance",
+                    "label": "Insurance to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71(1)(e)",
+                    "amount": "0.00",
+                    "currency": "EUR",
+                    "status": "not_applicable",
+                    "source": "not_applicable",
+                    "source_state": "not_applicable",
+                },
+            ],
+        },
+    )
+
+    changed = _apply_valuation_adjustment_overrides(
+        item,
+        {"valuation_addition_transport_to_border": "1250.00"},
+        reviewer_identity="reviewer-test",
+        target_row_index=0,
+    )
+
+    assert changed is True
+    assert item.customs_value == 21500.0
+    assert item.valuation_method_used == "A"
+    assert item.valuation_review_required_assumptions == []
 
 
 def test_approval_endpoint_blocks_until_regulatory_review_complete():
@@ -734,6 +865,10 @@ def test_duty_rate_override_recalculates_manual_duty_amount() -> None:
         assert job.items[0].duty_rate == 6.5
         assert job.items[0].duty_amount == 1345.5
         assert job.items[0].duty_rate_override == 6.5
+        assert job.items[0].duty_treatment_result is not None
+        assert job.items[0].duty_treatment_result.status == "selected"
+        assert job.items[0].duty_treatment_result.review_required is False
+        assert job.items[0].duty_treatment_result.duty_due_final == Decimal("1345.5")
         assert "duty_rate_override" not in job.items[0].missing_information
         assert batch_processor.valuator.calls == []
 

@@ -25,6 +25,11 @@ explicitly requested.
 - Default logs must remain metadata-only. If a task touches logging, include a
   privacy test that proves raw document snippets are absent.
 - Golden snapshots must be sanitized declaration outputs, not document dumps.
+- Workflow snapshot sections may contain only stage/action enum values, stable
+  reason codes, counts, domain statuses, BG415A readiness category, line IDs,
+  TARIC/origin codes, nullable duty/value primitives, currency, and cell
+  states. They must not add OCR, evidence snippets, prompts, names, addresses,
+  or invoice amounts outside the existing declaration-value contract.
 
 ## Golden Snapshot Rules
 
@@ -34,6 +39,10 @@ explicitly requested.
   before/after packet summary.
 - Snapshot failures should show compact diffs. Do not attach raw documents or
   copied OCR pages to explain a failure.
+- When workflow behavior changes, cover the clean path, supporting OCR
+  warning, origin and valuation cross-domain gates, isolated unsafe line,
+  missing declaration metadata, and material-edit/BG415A staleness in the
+  existing packet-regression test module.
 
 ## Required Test Matrix
 

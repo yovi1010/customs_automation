@@ -4,16 +4,45 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from customs_assistant.batch.document_intelligence.snapshots import ReviewedPacketSnapshot
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+)
+from customs_assistant.batch.domain_failures import DecisionDomain, DomainFailureOutcome
+from customs_assistant.batch.line_set_integrity import (
+    LineSetIntegrityIssue,
+    LineSetIntegrityReport,
+    LineSetIntegrityStatus,
+)
+from customs_assistant.batch.models import JobStatus
+from customs_assistant.batch.workflow_navigation import BatchWorkflowStage
+from customs_assistant.misv.bg415a.snapshot_export import (
+    Bg415ASnapshotExportStore,
+    export_approved_bg415a_snapshot,
+)
+from tests.misv.test_bg415a_snapshot_gate import (
+    NOW,
+    _approval_inputs,
+    _current_ledger,
+    _draft,
+)
 from tests.regression.packet_runner import (
+    _decision_rows,
+    _workflow_snapshot,
     assert_packet_snapshot_matches,
     build_packet_comparison_report,
     load_expected_snapshot,
     run_packet_regression,
     run_packet_regression_report,
 )
+from tests.test_batch_action_readiness import _filing
+from tests.test_customs_decision_table_projection import _resolved_job
 
 PACKET_FIXTURE_ROOT = Path(__file__).parents[1] / "fixtures" / "packets"
 
@@ -240,3 +269,250 @@ async def test_set9_perlite_expected_outcome() -> None:
     """SET_9 perlite packet should match the golden declaration snapshot."""
 
     await _assert_packet_expected("SET_9")
+
+
+@pytest.mark.packet_regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("packet_id", ("SET_5", "SET_6", "SET_7", "SET_8", "SET_9"))
+async def test_set_workflow_snapshots_are_compact_and_keep_all_decision_cells(
+    packet_id: str,
+) -> None:
+    """Golden packets retain metadata-only workflow state and four decision cells."""
+
+    snapshot = (await run_packet_regression(PACKET_FIXTURE_ROOT / packet_id)).snapshot
+    workflow = snapshot["workflow"]
+    rows = snapshot["decision_rows"]
+
+    assert set(workflow) == {
+        "visible_stage",
+        "allowed_actions",
+        "blocked_actions",
+        "manual_review_document_count",
+        "domain_statuses",
+        "bg415a_status",
+    }
+    assert workflow["visible_stage"] in {stage.value for stage in BatchWorkflowStage}
+    assert workflow["manual_review_document_count"] >= 0
+    assert set(workflow["domain_statuses"]) == {
+        "classification",
+        "origin",
+        "valuation",
+        "regulatory",
+    }
+    assert workflow["bg415a_status"] in {"ready", "blocked", "not_checked"}
+    assert len(rows) == len(snapshot["normalized_declaration_lines"])
+    assert [row["line_id"] for row in rows] == [
+        line["line_id"] for line in snapshot["normalized_declaration_lines"]
+    ]
+    for row in rows:
+        assert set(row) == {
+            "line_id",
+            "taric_code",
+            "classification_state",
+            "origin_country_code",
+            "origin_state",
+            "duty_rate_percent",
+            "duty_amount",
+            "duty_currency",
+            "duty_state",
+            "customs_value",
+            "customs_value_currency",
+            "customs_value_state",
+            "declaration_status",
+        }
+        if row["duty_rate_percent"] in {"0", "0.0", "0.00"}:
+            assert row["duty_state"] not in {"not_checked", "requires_input", "blocked"}
+        if row["duty_amount"] in {"0", "0.0", "0.00"}:
+            assert row["duty_state"] not in {"not_checked", "requires_input", "blocked"}
+        assert not {
+            "description",
+            "evidence",
+            "ocr",
+            "prompt",
+            "name",
+            "address",
+            "invoice_amount",
+            "invoice_value",
+        } & set(row)
+
+
+@pytest.mark.packet_regression
+def test_workflow_scenarios_keep_independent_gates_and_stale_export_protection(
+    tmp_path: Path,
+) -> None:
+    """Seven synthetic workflow states remain offline release-gate coverage."""
+
+    clean = _resolved_job()
+    clean_workflow = _workflow_snapshot(clean)
+    assert clean_workflow["visible_stage"] == "customs_decisions"
+    assert "confirm_classification" in clean_workflow["allowed_actions"]
+
+    supporting_ocr_failure = _resolved_job()
+    supporting_ocr_failure.packet_review_queue = SimpleNamespace(
+        items=[
+            SimpleNamespace(
+                status="open",
+                severity="review_required",
+                affected_documents=["supporting-atr"],
+            )
+        ]
+    )
+    supporting_ocr_failure.document_validation_report = DocumentValidationReport(
+        issues=[
+            DocumentValidationIssue(
+                issue_id="ocr_quality:synthetic-atr:1",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="ocr.quality",
+                document="synthetic-atr",
+                message="Supporting A.TR OCR is unusable.",
+            )
+        ],
+        blocking_issue_count=1,
+        can_process=False,
+    )
+    supporting_ocr_failure.declaration_origin_preferences = []
+    supporting_ocr_failure.items[0] = supporting_ocr_failure.items[0].model_copy(
+        update={
+            "origin_country": None,
+            "origin_decision_id": None,
+            "filing_readiness": _filing(origin_finality="requires_input"),
+        }
+    )
+    supporting_workflow = _workflow_snapshot(supporting_ocr_failure)
+    assert "confirm_classification" in supporting_workflow["allowed_actions"]
+    assert supporting_workflow["domain_statuses"]["origin"] == "not_checked"
+    assert "confirm_origin" in supporting_workflow["blocked_actions"]
+    assert "approve_for_declaration" in supporting_workflow["blocked_actions"]
+    assert supporting_workflow["manual_review_document_count"] == 1
+    assert supporting_workflow["bg415a_status"] == "blocked"
+
+    origin_conflict = _resolved_job()
+    origin_conflict.items[0].filing_readiness = _filing(origin_finality="requires_input")
+    origin_workflow = _workflow_snapshot(origin_conflict)
+    assert "confirm_classification" in origin_workflow["allowed_actions"]
+    assert "confirm_origin" in origin_workflow["blocked_actions"]
+    assert "approve_for_declaration" in origin_workflow["blocked_actions"]
+
+    valuation_conflict = _resolved_job()
+    valuation_conflict.items[0].filing_readiness = _filing(valuation_finality="requires_input")
+    valuation_workflow = _workflow_snapshot(valuation_conflict)
+    assert "confirm_classification" in valuation_workflow["allowed_actions"]
+    assert "confirm_origin" in valuation_workflow["allowed_actions"]
+    assert "confirm_valuation" in valuation_workflow["blocked_actions"]
+    assert "approve_for_declaration" in valuation_workflow["blocked_actions"]
+
+    isolated_line = _resolved_job()
+    blocked_item = isolated_line.items[0].model_copy(
+        update={
+            "line_id": "line-isolated",
+            "taric_code": None,
+            "classification_failure_code": "classification.timeout",
+        }
+    )
+    isolated_line.items.append(blocked_item)
+    blocked_line = isolated_line.normalized_declaration_lines[0].model_copy(
+        update={"line_id": "line-isolated", "source_line_id": "source-line-isolated"}
+    )
+    isolated_line.normalized_declaration_lines.append(blocked_line)
+    isolated_line.domain_failures = [
+        DomainFailureOutcome(
+            domain=DecisionDomain.CLASSIFICATION,
+            code="classification.timeout",
+            retryable=True,
+            safe_message="Synthetic isolated classification failure.",
+            stage="regression.synthetic",
+            source_snapshot_id=isolated_line.packet_snapshot_ledger.current_snapshot.snapshot_id,
+            source_snapshot_sha256=isolated_line.packet_snapshot_ledger.current_snapshot.content_sha256,
+            affected_line_ids=["line-isolated"],
+        )
+    ]
+    isolated_rows = _decision_rows(isolated_line)
+    assert isolated_line.line_set_integrity.status.value == "ready"
+    assert [row["line_id"] for row in isolated_rows] == [
+        isolated_line.normalized_declaration_lines[0].line_id,
+        "line-isolated",
+    ]
+    assert isolated_rows[0]["taric_code"] == "3901209000"
+    assert isolated_rows[1]["classification_state"] == "blocked"
+
+    global_integrity_failure = _resolved_job()
+    global_integrity_failure.status = JobStatus.BLOCKED_BEFORE_DECISION
+    global_integrity_failure.line_set_integrity = LineSetIntegrityReport(
+        status=LineSetIntegrityStatus.BLOCKED,
+        issues=(
+            LineSetIntegrityIssue(
+                issue_id="line_set.ownership_ambiguous",
+                code="line_set.ownership_ambiguous",
+                severity="blocking",
+                reason="Synthetic global line ownership ambiguity.",
+                reviewer_action="Resolve line ownership before customs decisions.",
+            ),
+        ),
+    )
+    global_workflow = _workflow_snapshot(global_integrity_failure)
+    assert global_workflow["visible_stage"] == "goods"
+    assert "confirm_classification" in global_workflow["blocked_actions"]
+    assert "line_set.ownership_ambiguous" in global_workflow["blocked_actions"][
+        "confirm_classification"
+    ]
+
+    missing_metadata = _resolved_job()
+    metadata_workflow = _workflow_snapshot(missing_metadata)
+    assert metadata_workflow["visible_stage"] == "customs_decisions"
+    assert metadata_workflow["bg415a_status"] == "blocked"
+    assert "create_bg415a_snapshot" in metadata_workflow["blocked_actions"]
+
+    material_edit = _resolved_job()
+    material_edit.items[0].filing_readiness = _filing(
+        classification_finality="requires_input",
+    )
+    material_edit_workflow = _workflow_snapshot(material_edit)
+    assert "confirm_classification" in material_edit_workflow["blocked_actions"]
+    assert material_edit_workflow["bg415a_status"] == "blocked"
+
+    # The BWF-008 export guard must reject an exact old approval when a material
+    # packet revision becomes current; no synthetic approval-state mutation is
+    # used for this release-gate assertion.
+    store = Bg415ASnapshotExportStore(tmp_path / "material-edit.sqlite")
+    draft = _draft()
+    ledger = _current_ledger(draft)
+    store.save_snapshot(draft)
+    store.approve(
+        draft,
+        **_approval_inputs(draft),
+        actor_id="reviewer",
+        reason="checked before material edit",
+        approved_at=NOW,
+    )
+    acknowledgement = store.record_acknowledgement(
+        snapshot=draft,
+        actor_id="reviewer",
+        acknowledgement_id="material-edit-acknowledgement",
+    )
+    prior = ledger.current_snapshot
+    edited_packet = ReviewedPacketSnapshot.build(
+        snapshot_id="packet-after-material-edit",
+        packet_id=prior.packet_id,
+        owner_id=prior.owner_id,
+        revision=prior.revision + 1,
+        base_artifact_hashes=dict(prior.base_artifact_hashes),
+        command_log_position=prior.command_log_position,
+        reviewed_values={
+            **prior.reviewed_values,
+            "goods.line-1.description": "materially edited synthetic goods",
+        },
+        reviewed_links=prior.reviewed_links,
+        actor_id="reviewer",
+        created_at=NOW,
+    )
+    stale_export = export_approved_bg415a_snapshot(
+        store=store,
+        snapshot_id=draft.snapshot_id,
+        owner_id=draft.owner_id,
+        tenant_id=draft.tenant_id,
+        actor_id="reviewer",
+        acknowledgement_id=acknowledgement.acknowledgement_id,
+        current_ledger=ledger.add_snapshot(edited_packet),
+    )
+    assert stale_export.xml_bytes is None
+    assert any("stale" in error.lower() for error in stale_export.errors)

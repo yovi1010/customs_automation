@@ -2133,6 +2133,21 @@ class ShipmentFactExtractorMixin:
                         for fact in candidate.supporting_facts
                         if fact.key not in {"goods.package_count", "package.package_count"}
                     ],
+                    source_candidate_ids=(
+                        [candidate.candidate_id] if candidate.candidate_id else []
+                    ),
+                    observation_ids=list(
+                        dict.fromkeys(
+                            [
+                                *candidate.observation_ids,
+                                *(
+                                    observation_id
+                                    for provenance in candidate.provenance
+                                    for observation_id in provenance.observation_ids
+                                ),
+                            ]
+                        )
+                    ),
                     source_document_type=candidate.source_document_type,
                     confidence=candidate.confidence,
                 )

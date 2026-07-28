@@ -40,6 +40,8 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedOcrDraftProjection,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
+from customs_assistant.batch.domain_confirmation_models import DomainConfirmationRecord
+from customs_assistant.batch.domain_failures import DomainFailureOutcome
 from customs_assistant.batch.domain_readiness import BatchReadinessAggregate
 from customs_assistant.batch.line_set_integrity import (
     LineSetChangeEvent,
@@ -813,6 +815,7 @@ class ProcessedLineItem(BaseModel):
     classification_correlation_id: str | None = None
     classification_semantic_bti_tier: BTIEvidenceTier | None = None
     classification_semantic_bti_confirmed: bool = False
+    classification_failure_code: str | None = None
 
     # Origin
     origin_country: str | None = None
@@ -839,6 +842,7 @@ class ProcessedLineItem(BaseModel):
     origin_proof_acknowledgement: OriginProofAcknowledgement | None = None
     origin_evidence_attachments: list[OriginEvidenceAttachment] = Field(default_factory=list)
     origin_decision_id: str | None = None
+    origin_reviewer_confirmed: bool = False
     origin_model_provider: str | None = None
     origin_model_id: str | None = None
     origin_prompt_sha: str | None = None
@@ -889,6 +893,7 @@ class ProcessedLineItem(BaseModel):
     valuation_confidence: ConfidenceLevel | None = None
     valuation_method_used: str | None = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
     valuation_decision_id: str | None = None
+    valuation_reviewer_confirmed: bool = False
     valuation_model_provider: str | None = None
     valuation_model_id: str | None = None
     valuation_prompt_sha: str | None = None
@@ -1117,6 +1122,8 @@ class BatchJob(BaseModel):
     declaration_valuation_worksheet: DeclarationValuationWorksheet | None = None
     declaration_completeness_resolution: DeclarationCompletenessResolution | None = None
     decision_synthesis: BatchDecisionSynthesis | None = None
+    domain_failures: list[DomainFailureOutcome] = Field(default_factory=list)
+    domain_failure_history: list[DomainFailureOutcome] = Field(default_factory=list)
     packet_decision_trace: PacketDecisionTrace | None = None
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
@@ -1126,6 +1133,7 @@ class BatchJob(BaseModel):
     packet_review_command_log: PacketReviewCommandLog | None = None
     derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
     approved_extraction_handoff: ApprovedExtractionSnapshotHandoff | None = None
+    domain_confirmations: list[DomainConfirmationRecord] = Field(default_factory=list)
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: TransportInvoiceExtraction | None = None

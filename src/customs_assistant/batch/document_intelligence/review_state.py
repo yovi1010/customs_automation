@@ -6,6 +6,7 @@ import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactCategory,
@@ -33,6 +34,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
 from customs_assistant.batch.line_set_integrity import line_set_snapshot_from_reviewed_rows
 from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.observability.document_ai import record_goods_source_relink
 
 if TYPE_CHECKING:
     from customs_assistant.batch.document_intelligence.models import (
@@ -72,9 +74,9 @@ def initialize_packet_review_state(
         else tuple(
             _reviewed_row(
                 line,
-                observation_ids=_line_observation_ids(bundle, line, index),
+                observation_ids=_line_observation_ids(bundle, line),
             )
-            for index, line in enumerate(bundle.declaration_facts.goods.lines)
+            for line in bundle.declaration_facts.goods.lines
         )
     )
     if reviewed_ocr_draft is not None:
@@ -282,23 +284,87 @@ def _reviewed_row(
 def _line_observation_ids(
     bundle: DocumentBundle,
     line: DeclarationGoodsLine,
-    index: int,
 ) -> tuple[str, ...]:
-    """Return immutable observations corresponding to one canonical goods row."""
+    """Return source observations without relying on candidate array position."""
+
+    if line.observation_ids:
+        return tuple(dict.fromkeys(line.observation_ids))
 
     candidates: tuple[GoodsLineCandidate, ...] = tuple(
         bundle.merged_goods_candidates
         or bundle.invoice_line_extraction.candidates
         or bundle.goods_candidates
     )
-    direct = next(
-        (candidate for candidate in candidates if candidate.candidate_id == line.line_id),
-        None,
-    )
-    candidate = direct or (candidates[index] if index < len(candidates) else None)
-    if candidate is None:
+    source_candidate_ids = {item for item in line.source_candidate_ids if item}
+    direct_matches = [
+        candidate
+        for candidate in candidates
+        if candidate.candidate_id
+        and candidate.candidate_id in {*source_candidate_ids, line.line_id}
+    ]
+    if len(direct_matches) == 1:
+        return _candidate_observation_ids(direct_matches[0])
+
+    signature = _line_source_signature(line)
+    relinked = [
+        candidate
+        for candidate in candidates
+        if _candidate_source_signature(candidate) == signature
+    ]
+    if len(relinked) != 1:
+        record_goods_source_relink("failure")
         return ()
-    return tuple(dict.fromkeys(candidate.observation_ids))
+    record_goods_source_relink("success")
+    return _candidate_observation_ids(relinked[0])
+
+
+def _candidate_observation_ids(candidate: GoodsLineCandidate) -> tuple[str, ...]:
+    """Collect candidate and legacy provenance observation identifiers."""
+
+    return tuple(
+        dict.fromkeys(
+            [
+                *candidate.observation_ids,
+                *(
+                    observation_id
+                    for provenance in candidate.provenance
+                    for observation_id in provenance.observation_ids
+                ),
+            ]
+        )
+    )
+
+
+def _line_source_signature(line: DeclarationGoodsLine) -> tuple[str, str, str, str]:
+    """Build a conservative normalized signature for one canonical goods row."""
+
+    return (
+        normalize_conflict_value("goods.description", _fact_value(line.description)).key,
+        _exact_signature(_exact_number(line.quantity)),
+        _exact_signature(_exact_number(line.value, currency=_fact_value(line.currency) or None)),
+        (_fact_value(line.currency) or "").strip().upper(),
+    )
+
+
+def _candidate_source_signature(candidate: GoodsLineCandidate) -> tuple[str, str, str, str]:
+    """Build the comparable signature for one extraction candidate."""
+
+    quantity = candidate.exact_quantity
+    value = candidate.exact_value
+    return (
+        normalize_conflict_value("goods.description", candidate.description).key,
+        _exact_signature(quantity),
+        _exact_signature(value),
+        candidate.currency.strip().upper(),
+    )
+
+
+def _exact_signature(number: ExactCustomsNumber | None) -> str:
+    """Return a stable exact-number signature without binary-float comparison."""
+
+    if number is None or number.value is None:
+        return ""
+    return format(number.value.normalize(), "f")
 
 
 def _project_reviewed_line(
@@ -383,6 +449,10 @@ def _project_reviewed_line(
         hs_code=original.hs_code if original is not None else None,
         package_count=original.package_count if original is not None else None,
         supporting_facts=supporting,
+        source_candidate_ids=(
+            list(original.source_candidate_ids) if original is not None else []
+        ),
+        observation_ids=list(row.observation_ids),
         source_document_type=(
             original.source_document_type
             if original is not None

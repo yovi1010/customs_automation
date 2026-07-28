@@ -51,8 +51,8 @@ def _row(file_id: int, *, primary: bool = False, content: bytes | None = None) -
     }
 
 
-def test_all_ocr_entry_routes_hard_gate_missing_primary(monkeypatch) -> None:
-    """No OCR, triage, LLM, or job reservation may run before explicit selection."""
+def test_ocr_entry_routes_allow_post_triage_primary_resolution(monkeypatch) -> None:
+    """Packet OCR may start before primary selection, without reserving a job."""
 
     monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
     import app.main as app_main
@@ -60,12 +60,12 @@ def test_all_ocr_entry_routes_hard_gate_missing_primary(monkeypatch) -> None:
     files = [_row(99001), _row(99002)]
     calls: list[str] = []
 
-    async def forbidden_ocr(_row_value: object, _session_id: str) -> str:
-        calls.append("ocr")
-        return "forbidden"
-
     monkeypatch.setattr(app_main, "get_session_batch_files", lambda _sid: files)
-    monkeypatch.setattr(app_main, "_ocr_and_triage_batch_file", forbidden_ocr)
+    monkeypatch.setattr(
+        app_main,
+        "_start_ocr_batch_tasks",
+        lambda *_args, **_kwargs: calls.append("start_ocr") or {},
+    )
     monkeypatch.setattr(
         app_main.batch_processor,
         "reserve_job",
@@ -87,13 +87,15 @@ def test_all_ocr_entry_routes_hard_gate_missing_primary(monkeypatch) -> None:
         )
         confirmed = client.post("/batch/process/confirmed", data={})
 
-    assert calls == []
-    assert "primary-invoice-unresolved" in process.text
-    assert run.status_code == 409
-    assert verify.status_code == 409
-    assert evidence_preview.status_code == 409
-    assert draft.status_code == 409
-    assert confirmed.status_code == 409
+    assert "start_ocr" in calls
+    assert "reserve" not in calls
+    assert process.status_code == 200
+    assert run.status_code == 200
+    assert verify.status_code == 425
+    assert "primary-invoice-unresolved" not in process.text
+    assert "primary-invoice-unresolved" not in evidence_preview.text
+    assert "primary-invoice-unresolved" not in draft.text
+    assert "primary-invoice-unresolved" not in confirmed.text
 
 
 def test_final_invoice_builder_never_falls_back_to_first_upload(monkeypatch) -> None:

@@ -204,6 +204,10 @@ class EvidenceIndex(_Model):
             for link in dossier.approved_links
             for observation_id in link.observation_ids
         )
+        effective_setup_commands = {
+            item.field_key: item
+            for item in setup_commands
+        }
         command_evidence = tuple(
             CommandEvidence(
                 command_id=item.command_id,
@@ -219,7 +223,7 @@ class EvidenceIndex(_Model):
                 actor_id=item.actor_id,
                 value_sha256=item.value_sha256,
             )
-            for item in setup_commands
+            for item in sorted(effective_setup_commands.values(), key=lambda item: item.field_key)
         )
         command_ids = {item.command_id for item in command_evidence}
         link_evidence = tuple(
@@ -495,6 +499,19 @@ class DeclarationSnapshotApproval(_Model):
     superseded: bool = False
 
 
+class DeclarationSnapshotAcknowledgement(_Model):
+    """One actor-scoped acknowledgement for an exact approved declaration snapshot."""
+
+    acknowledgement_id: str
+    snapshot_id: str
+    snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval_id: str
+    owner_id: str
+    tenant_id: str
+    actor_id: str
+    created_at: datetime
+
+
 class SnapshotExportStatus(StrEnum):
     BLOCKED = "blocked"
     NEEDS_REVIEW = "needs_review"
@@ -588,6 +605,15 @@ class Bg415ASnapshotExportStore:
             CREATE TABLE IF NOT EXISTS declaration_acknowledgements(acknowledgement_id TEXT PRIMARY KEY,snapshot_id TEXT NOT NULL,snapshot_sha256 TEXT NOT NULL,owner_id TEXT NOT NULL,tenant_id TEXT NOT NULL,actor_id TEXT NOT NULL,created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS bg415a_export_attempts(audit_id TEXT PRIMARY KEY,snapshot_id TEXT NOT NULL,payload TEXT NOT NULL);
             """)
+            acknowledgement_columns = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(declaration_acknowledgements)")
+            }
+            if "approval_id" not in acknowledgement_columns:
+                db.execute(
+                    "ALTER TABLE declaration_acknowledgements "
+                    "ADD COLUMN approval_id TEXT NOT NULL DEFAULT 'legacy_unbound'"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path)
@@ -681,6 +707,24 @@ class Bg415ASnapshotExportStore:
             reason=reason,
         )
         with self._connect() as db:
+            existing = db.execute(
+                "SELECT payload FROM declaration_approvals WHERE approval_id=?",
+                (approval.approval_id,),
+            ).fetchone()
+            if existing is not None:
+                persisted = DeclarationSnapshotApproval.model_validate_json(existing[0])
+                if (
+                    persisted.snapshot_id == approval.snapshot_id
+                    and persisted.snapshot_sha256 == approval.snapshot_sha256
+                    and persisted.packet_snapshot_id == approval.packet_snapshot_id
+                    and persisted.packet_snapshot_sha256 == approval.packet_snapshot_sha256
+                    and persisted.owner_id == approval.owner_id
+                    and persisted.tenant_id == approval.tenant_id
+                    and persisted.actor_id == approval.actor_id
+                    and persisted.reason == approval.reason
+                ):
+                    return persisted
+                raise ValueError("declaration approval ID is immutable")
             # Exactly one declaration approval may be active for a packet.  This
             # transaction prevents an older declaration from remaining exportable
             # after a reviewer accepts a replacement over the same packet revision.
@@ -724,6 +768,23 @@ class Bg415ASnapshotExportStore:
             raise RuntimeError("persisted declaration readiness failed model validation")
         return snapshot
 
+    def snapshots_for_packet(
+        self,
+        packet_id: str,
+        *,
+        owner_id: str,
+        tenant_id: str,
+    ) -> tuple[DraftDeclarationSnapshot, ...]:
+        """Return immutable declaration snapshots visible to one packet owner."""
+
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT payload FROM declaration_snapshots WHERE owner_id=? AND tenant_id=? ORDER BY rowid DESC",
+                (owner_id, tenant_id),
+            ).fetchall()
+        snapshots = tuple(DraftDeclarationSnapshot.model_validate_json(row[0]) for row in rows)
+        return tuple(snapshot for snapshot in snapshots if snapshot.packet_id == packet_id)
+
     def active_approval(self, snapshot: DraftDeclarationSnapshot) -> DeclarationSnapshotApproval | None:
         with self._connect() as db:
             rows = db.execute(
@@ -753,10 +814,54 @@ class Bg415ASnapshotExportStore:
 
     def record_acknowledgement(
         self, *, snapshot: DraftDeclarationSnapshot, actor_id: str, acknowledgement_id: str
-    ) -> None:
+    ) -> DeclarationSnapshotAcknowledgement:
+        """Record an idempotent acknowledgement bound to the active approval."""
+
         with self._connect() as db:
+            approval_rows = db.execute(
+                "SELECT payload FROM declaration_approvals "
+                "WHERE snapshot_id=? AND owner_id=? AND tenant_id=? ORDER BY rowid DESC",
+                (snapshot.snapshot_id, snapshot.owner_id, snapshot.tenant_id),
+            ).fetchall()
+            approval = None
+            for row in approval_rows:
+                candidate = DeclarationSnapshotApproval.model_validate_json(row[0])
+                if not candidate.superseded and candidate.snapshot_sha256 == snapshot.content_sha256:
+                    approval = candidate
+                    break
+            if approval is None:
+                raise ValueError("an exact active declaration approval is required before acknowledgement")
+            created_at = datetime.now(UTC)
+            acknowledgement = DeclarationSnapshotAcknowledgement(
+                acknowledgement_id=acknowledgement_id,
+                snapshot_id=snapshot.snapshot_id,
+                snapshot_sha256=snapshot.content_sha256,
+                approval_id=approval.approval_id,
+                owner_id=snapshot.owner_id,
+                tenant_id=snapshot.tenant_id,
+                actor_id=actor_id,
+                created_at=created_at,
+            )
+            existing = db.execute(
+                "SELECT acknowledgement_id,snapshot_id,snapshot_sha256,approval_id,owner_id,tenant_id,actor_id,created_at "
+                "FROM declaration_acknowledgements WHERE acknowledgement_id=?",
+                (acknowledgement_id,),
+            ).fetchone()
+            if existing is not None:
+                persisted = _acknowledgement_from_row(existing)
+                if (
+                    persisted.snapshot_id == acknowledgement.snapshot_id
+                    and persisted.snapshot_sha256 == acknowledgement.snapshot_sha256
+                    and persisted.approval_id == acknowledgement.approval_id
+                    and persisted.owner_id == acknowledgement.owner_id
+                    and persisted.tenant_id == acknowledgement.tenant_id
+                    and persisted.actor_id == acknowledgement.actor_id
+                ):
+                    return persisted
+                raise ValueError("declaration acknowledgement ID is immutable")
             db.execute(
-                "INSERT INTO declaration_acknowledgements VALUES(?,?,?,?,?,?,?)",
+                "INSERT INTO declaration_acknowledgements(acknowledgement_id,snapshot_id,snapshot_sha256,"
+                "owner_id,tenant_id,actor_id,created_at,approval_id) VALUES(?,?,?,?,?,?,?,?)",
                 (
                     acknowledgement_id,
                     snapshot.snapshot_id,
@@ -764,30 +869,62 @@ class Bg415ASnapshotExportStore:
                     snapshot.owner_id,
                     snapshot.tenant_id,
                     actor_id,
-                    datetime.now(UTC).isoformat(),
+                    created_at.isoformat(),
+                    approval.approval_id,
                 ),
             )
+        return acknowledgement
 
     def has_acknowledgement(
         self, *, snapshot: DraftDeclarationSnapshot, actor_id: str, acknowledgement_id: str | None
     ) -> bool:
         if not acknowledgement_id:
             return False
+        approval = self.active_approval(snapshot)
+        if approval is None:
+            return False
         with self._connect() as db:
-            return (
-                db.execute(
-                    "SELECT 1 FROM declaration_acknowledgements WHERE acknowledgement_id=? AND snapshot_id=? AND snapshot_sha256=? AND owner_id=? AND tenant_id=? AND actor_id=?",
-                    (
-                        acknowledgement_id,
-                        snapshot.snapshot_id,
-                        snapshot.content_sha256,
-                        snapshot.owner_id,
-                        snapshot.tenant_id,
-                        actor_id,
-                    ),
-                ).fetchone()
-                is not None
-            )
+            return db.execute(
+                "SELECT 1 FROM declaration_acknowledgements WHERE acknowledgement_id=? "
+                "AND snapshot_id=? AND snapshot_sha256=? AND approval_id=? "
+                "AND owner_id=? AND tenant_id=? AND actor_id=?",
+                (
+                    acknowledgement_id,
+                    snapshot.snapshot_id,
+                    snapshot.content_sha256,
+                    approval.approval_id,
+                    snapshot.owner_id,
+                    snapshot.tenant_id,
+                    actor_id,
+                ),
+            ).fetchone() is not None
+
+    def latest_acknowledgement(
+        self,
+        *,
+        snapshot: DraftDeclarationSnapshot,
+        actor_id: str,
+    ) -> DeclarationSnapshotAcknowledgement | None:
+        """Return the actor's newest acknowledgement for the active approval."""
+
+        approval = self.active_approval(snapshot)
+        if approval is None:
+            return None
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT acknowledgement_id,snapshot_id,snapshot_sha256,approval_id,owner_id,tenant_id,actor_id,created_at "
+                "FROM declaration_acknowledgements WHERE snapshot_id=? AND snapshot_sha256=? "
+                "AND approval_id=? AND owner_id=? AND tenant_id=? AND actor_id=? ORDER BY rowid DESC LIMIT 1",
+                (
+                    snapshot.snapshot_id,
+                    snapshot.content_sha256,
+                    approval.approval_id,
+                    snapshot.owner_id,
+                    snapshot.tenant_id,
+                    actor_id,
+                ),
+            ).fetchone()
+        return _acknowledgement_from_row(row) if row is not None else None
 
     def save_attempt(self, attempt: Bg415AExportAttempt) -> None:
         with self._connect() as db:
@@ -808,6 +945,21 @@ class Bg415ASnapshotExportStore:
             and attempt.tenant_id == tenant_id
         ]
         return tuple(Bg415AExportAttempt.model_validate_json(row[0]) for row in rows)
+
+
+def _acknowledgement_from_row(row: tuple[object, ...]) -> DeclarationSnapshotAcknowledgement:
+    """Deserialize one acknowledgement storage row without exposing its SQL shape."""
+
+    return DeclarationSnapshotAcknowledgement(
+        acknowledgement_id=str(row[0]),
+        snapshot_id=str(row[1]),
+        snapshot_sha256=str(row[2]),
+        approval_id=str(row[3]),
+        owner_id=str(row[4]),
+        tenant_id=str(row[5]),
+        actor_id=str(row[6]),
+        created_at=str(row[7]),
+    )
 
 
 def export_approved_bg415a_snapshot(
@@ -1265,6 +1417,7 @@ __all__ = [
     "Bg415AFieldSourceMap",
     "Bg415ASnapshotExportStore",
     "DeclarationFieldLineage",
+    "DeclarationSnapshotAcknowledgement",
     "DeclarationSnapshotApproval",
     "DraftDeclarationSnapshot",
     "EvidenceIdentity",

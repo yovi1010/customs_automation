@@ -24,11 +24,21 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
 )
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType, ReviewedGoodsRow
+from customs_assistant.batch.document_intelligence.review_queue import build_review_queue
 from customs_assistant.batch.document_intelligence.snapshots import (
+    DerivedArtifact,
+    DerivedArtifactKind,
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+)
 from customs_assistant.batch.models import BatchJob
+from customs_assistant.core.models import EvidenceConflict
 from customs_assistant.core.observations import ExactCustomsNumber
 
 
@@ -132,17 +142,114 @@ def test_manual_review_row_uses_command_log_provenance_and_allows_reasoning() ->
     )
 
 
-def test_approval_control_names_count_and_first_source_focus() -> None:
-    """The disabled control should expose actionable blocker evidence."""
+def test_stale_downstream_artifact_does_not_create_a_human_review_problem() -> None:
+    """Expected reruns stay audit metadata and do not change the approval gate."""
+
+    job = _zero_row_set8_job()
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.ADD_GOODS_ROW,
+        target_id="manual-row-1",
+        reason="Entered from the visible primary invoice row.",
+        description="Synthetic phosphoric acid",
+        line_value="20250.00",
+        currency="EUR",
+        manual_entry=True,
+    )
+    baseline = build_material_approval_gate(job)
+    snapshot = job.packet_snapshot_ledger.current_snapshot
+    job.derived_snapshot_artifacts = [
+        DerivedArtifact(
+            artifact_id="stale-classification",
+            kind=DerivedArtifactKind.CLASSIFICATION,
+            input_snapshot_id=snapshot.snapshot_id,
+            input_snapshot_sha256=snapshot.content_sha256,
+            dependency_sha256="a" * 64,
+            algorithm_version="test.v1",
+            stale=True,
+            stale_reason="reviewer changed an upstream fact",
+        )
+    ]
+
+    gate = build_material_approval_gate(job)
+
+    assert gate.status is baseline.status
+    assert gate.can_approve is baseline.can_approve
+    assert not any(
+        item.issue_id.startswith("derived_artifact_stale:")
+        for item in gate.blockers
+    )
+
+
+def test_corrected_queue_conflict_does_not_block_decision_resume() -> None:
+    """A reviewer-corrected conflict must not cancel the approved handoff."""
+
+    job = _zero_row_set8_job()
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.ADD_GOODS_ROW,
+        target_id="manual-row-1",
+        reason="Entered from the visible primary invoice row.",
+        description="Synthetic phosphoric acid",
+        line_value="20250.00",
+        currency="EUR",
+        manual_entry=True,
+    )
+    assert job.document_bundle is not None
+    job.document_bundle.conflicts = [
+        EvidenceConflict(
+            field_key="invoice.goods_value",
+            values=["20250.00", "20000.00"],
+            explanation="Choose the authoritative invoice goods value.",
+        )
+    ]
+    validation_report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        review_issue_count=1,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="bundle_conflict:1",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="invoice.goods_value",
+                message="Choose the authoritative invoice goods value.",
+            )
+        ],
+    )
+    review_queue = build_review_queue(validation_report)
+    job.document_validation_report = validation_report
+    job.packet_review_queue = review_queue.model_copy(
+        update={
+            "items": [
+                item.model_copy(update={"status": "corrected"})
+                for item in review_queue.items
+            ]
+        }
+    )
+
+    gate = build_material_approval_gate(job)
+
+    assert gate.can_approve is True
+    assert "bundle_conflict:1" not in {item.issue_id for item in gate.blockers}
+
+
+def test_approval_control_names_canonical_decision_count_and_first_source_focus() -> None:
+    """The disabled control should expose actionable grouped blocker evidence."""
 
     surface = build_packet_review_surface(_zero_row_set8_job())
     html = to_xml(render_packet_review_surface(surface))
 
     assert surface.can_approve is False
     assert surface.approval_blockers
-    assert f'data-approval-blocker-count="{len(surface.approval_blockers)}"' in html
-    assert 'data-approval-blocker="invoice_line_extraction_not_checked"' in html
-    assert '#source-set8-primary-invoice-page-1' in html
+    assert surface.decisions
+    assert f'data-approval-blocker-count="{len(surface.decisions)}"' in html
+    assert 'data-approval-blocker="' not in html
+    assert f'data-packet-decision="{surface.decisions[0].decision_id}"' in html
+    assert f'href="{surface.decisions[0].focus_href}"' in html
     assert 'aria-disabled="true"' in html
 
 

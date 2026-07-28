@@ -20,6 +20,7 @@ from customs_assistant.core.duty_service import (
     TaricDutyService,
 )
 from customs_assistant.core.models import EvidenceProvenance
+from customs_assistant.observability.metrics import metrics_registry
 
 
 class _RecordingDutyProvider:
@@ -195,6 +196,7 @@ async def test_supplemental_failure_preserves_known_rate_but_cannot_be_checked()
 async def test_telemetry_emits_each_lookup_outcome_as_safe_low_cardinality_metadata() -> None:
     """Operational telemetry distinguishes successful and unresolved duty outcomes."""
 
+    metrics_registry.reset()
     provider = _RecordingDutyProvider(DutyResult(rate=5.5))
 
     with patch(
@@ -215,6 +217,9 @@ async def test_telemetry_emits_each_lookup_outcome_as_safe_low_cardinality_metad
         "rate_available": True,
         "blocking_action_count": 0,
     }
+    assert metrics_registry.snapshot().counters[
+        "taric.lookup.outcome.successful_determination"
+    ] == 1
 
 
 @pytest.mark.asyncio

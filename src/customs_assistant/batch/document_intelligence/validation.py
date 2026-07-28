@@ -33,6 +33,7 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencySeverity,
 )
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.models import CustomsMetadataValue  # noqa: TC001 - Pydantic field
 from customs_assistant.core.money import (
     MoneyReconciliationInput,
     reconcile_money_equations,
@@ -95,6 +96,19 @@ class DocumentValidationSeverity(StrEnum):
     BLOCKING = "blocking"
 
 
+class DocumentValidationEvidenceOption(BaseModel):
+    """Structured source-bound option for one human review decision."""
+
+    option_id: str
+    value: CustomsMetadataValue = None
+    document: str = ""
+    page_range: list[int] = Field(default_factory=list)
+    field_key: str = ""
+    line_id: str = ""
+    observation_ids: list[str] = Field(default_factory=list)
+    safe_excerpt: str = ""
+
+
 class DocumentValidationIssue(BaseModel):
     """One validation issue in a batch document bundle.
 
@@ -116,6 +130,7 @@ class DocumentValidationIssue(BaseModel):
     page_range: list[int] = Field(default_factory=list)
     message: str
     evidence_snippets: list[str] = Field(default_factory=list)
+    evidence_options: list[DocumentValidationEvidenceOption] = Field(default_factory=list)
     suggested_action: str = ""
 
 
@@ -687,6 +702,28 @@ class DocumentValidationEngine:
                         suggested_action="Change the segment role or document type before processing.",
                     )
                 )
+        for record in bundle.documents:
+            if record.primary_invoice_selection_decision != "rejected_explicit_primary_ineligible":
+                continue
+            stable_id = record.document_id or record.segment_id or record.filename
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id=f"invalid_primary_selection:{stable_id}",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="document.primary_goods_document",
+                    document=record.filename,
+                    page_range=list(record.page_range),
+                    message=(
+                        "The selected upload is not an eligible seller-to-buyer "
+                        "goods commercial invoice."
+                    ),
+                    evidence_snippets=list(record.primary_invoice_selection_reasons),
+                    suggested_action=(
+                        "Select exactly one eligible commercial invoice segment "
+                        "or clear the upload-level primary selection."
+                    ),
+                )
+            )
         return issues
 
     @staticmethod
@@ -1478,6 +1515,8 @@ class DocumentValidationEngine:
                 )
             )
         for index, missing in enumerate(bundle.missing_information, 1):
+            if not self._is_stable_missing_field_key(missing):
+                continue
             issues.append(
                 DocumentValidationIssue(
                     issue_id=f"missing_information:{index}",
@@ -1487,7 +1526,11 @@ class DocumentValidationEngine:
                     suggested_action="Fill or confirm this field in the review panel where available.",
                 )
             )
-        for index, request in enumerate(bundle.confirmation_requests, 1):
+        pending_requests = [
+            request for request in bundle.confirmation_requests if request.status == "pending"
+        ]
+        for index, request in enumerate(pending_requests, 1):
+            evidence_options = self._confirmation_evidence_options(request)
             source_document, source_pages = self._confirmation_request_source(
                 bundle,
                 field_key=request.field_key,
@@ -1510,10 +1553,49 @@ class DocumentValidationEngine:
                     page_range=source_pages,
                     message=request.question,
                     evidence_snippets=[str(request.proposed_value)] if request.proposed_value not in (None, "") else [],
+                    evidence_options=evidence_options,
                     suggested_action="Confirm or reject the proposed value before processing.",
                 )
             )
         return issues
+
+    @staticmethod
+    def _is_stable_missing_field_key(value: str) -> bool:
+        """Return whether a legacy missing-information value is a machine field key."""
+
+        return bool(re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*", value.strip()))
+
+    @staticmethod
+    def _confirmation_evidence_options(request: object) -> list[DocumentValidationEvidenceOption]:
+        """Build selectable choices only from structured source-bound evidence."""
+
+        options: list[DocumentValidationEvidenceOption] = []
+        for evidence_index, evidence in enumerate(getattr(request, "evidence", []), 1):
+            for provenance_index, provenance in enumerate(evidence.provenance, 1):
+                document = provenance.source_document or provenance.source_document_id
+                observation_ids = sorted(
+                    {*evidence.observation_ids, *provenance.observation_ids}
+                )
+                if not document or not observation_ids:
+                    continue
+                options.append(
+                    DocumentValidationEvidenceOption(
+                        option_id=(
+                            f"{request.confirmation_id}:e{evidence_index}:p{provenance_index}"
+                        ),
+                        value=evidence.value,
+                        document=document,
+                        page_range=(
+                            [provenance.page_number]
+                            if provenance.page_number is not None
+                            else []
+                        ),
+                        field_key=evidence.key or request.field_key,
+                        observation_ids=observation_ids,
+                        safe_excerpt=provenance.excerpt[:500],
+                    )
+                )
+        return options
 
     @staticmethod
     def _confirmation_request_source(
@@ -1969,6 +2051,7 @@ class DocumentValidationEngine:
             requires_primary_invoice_confirmation=any(
                 issue.issue_id in {"missing_primary_goods_invoice", "multiple_primary_goods_invoices"}
                 or issue.issue_id.startswith("invalid_primary_type:")
+                or issue.issue_id.startswith("invalid_primary_selection:")
                 for issue in issues
             ),
             document_checklist=document_checklist or PacketDocumentChecklist(),

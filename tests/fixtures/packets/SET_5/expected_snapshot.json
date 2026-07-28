@@ -85,6 +85,23 @@
       "selected_candidate": "3904100080"
     }
   ],
+  "decision_rows": [
+    {
+      "classification_state": "proposed",
+      "customs_value": "21500.00",
+      "customs_value_currency": "EUR",
+      "customs_value_state": "confirmed",
+      "declaration_status": "not_ready_for_filing",
+      "duty_amount": "0.00",
+      "duty_currency": "EUR",
+      "duty_rate_percent": "0",
+      "duty_state": "needs_review",
+      "line_id": "decl-line-001",
+      "origin_country_code": "BE",
+      "origin_state": "requires_input",
+      "taric_code": "3904100080"
+    }
+  ],
   "document_types_roles": [
     {
       "document_type": "commercial_invoice",
@@ -389,5 +406,50 @@
     "total_duty_amount_eur": "0.00",
     "total_landed_cost_declaration_currency": "42050.35",
     "total_landed_cost_eur": "21500.00"
+  },
+  "workflow": {
+    "allowed_actions": [],
+    "bg415a_status": "blocked",
+    "blocked_actions": {
+      "approve_for_declaration": [
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "classification.approval",
+        "origin.action.origin:agreement_selection",
+        "origin.evidence",
+        "shipment.valuation"
+      ],
+      "confirm_classification": [
+        "approved_handoff.line_not_in_snapshot",
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved"
+      ],
+      "confirm_origin": [
+        "approved_handoff.line_not_in_snapshot",
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "origin.not_ready"
+      ],
+      "confirm_valuation": [
+        "approved_handoff.line_not_in_snapshot",
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "valuation.not_ready"
+      ],
+      "create_bg415a_snapshot": [
+        "approved_handoff.not_available",
+        "approved_handoff.snapshot_not_approved",
+        "bg415a.bg415a_mapping_not_checked",
+        "bg415a.xsd_not_checked"
+      ]
+    },
+    "domain_statuses": {
+      "classification": "needs_review",
+      "origin": "needs_review",
+      "regulatory": "not_checked",
+      "valuation": "needs_review"
+    },
+    "manual_review_document_count": 1,
+    "visible_stage": "customs_decisions"
   }
 }

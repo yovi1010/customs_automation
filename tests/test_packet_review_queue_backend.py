@@ -852,11 +852,11 @@ def test_revalidation_preserves_a_nonblocking_reviewer_correction() -> None:
     assert rebuilt.items[0].status == "corrected"
 
 
-def test_last_relevant_queue_action_auto_approves_and_redirects_to_results(
+def test_last_relevant_queue_action_requires_explicit_packet_approval(
     packet_review_action_client: tuple[TestClient, object],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The final answered question should hand off to reasoning without another gate."""
+    """Resolving the final question must not silently approve the packet."""
 
     import app.main as main
     import app.routes.batch_review_surface as review_route
@@ -932,13 +932,12 @@ def test_last_relevant_queue_action_auto_approves_and_redirects_to_results(
     )
 
     assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == "/batch/status/auto-handoff"
+    assert "HX-Redirect" not in response.headers
     assert saves == [0]
-    assert scheduled == [("auto-handoff", "owner-1", "default")]
+    assert scheduled == []
     assert job.status is JobStatus.AWAITING_REVIEW
-    assert job.packet_snapshot_ledger.active_approval is not None
+    assert job.packet_snapshot_ledger.active_approval is None
     assert job.packet_review_command_log is not None
     assert [command.command_type for command in job.packet_review_command_log.commands] == [
         ReviewCommandType.CORRECT_FACT,
-        ReviewCommandType.APPROVE_DOMAIN,
     ]

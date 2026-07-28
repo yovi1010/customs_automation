@@ -318,12 +318,154 @@ def build_batch_job_readiness(job: BatchJob, snapshot: ReviewedPacketSnapshot) -
             snapshot_sha256=snapshot_sha256,
         )
     )
-    return build_readiness_aggregate(
+    aggregate = build_readiness_aggregate(
         packet_id=snapshot.packet_id,
         snapshot_id=snapshot_id,
         snapshot_sha256=snapshot_sha256,
         states=states,
     )
+    return _apply_authoritative_reviewer_state(job, aggregate)
+
+
+def _apply_authoritative_reviewer_state(
+    job: BatchJob,
+    aggregate: BatchReadinessAggregate,
+) -> BatchReadinessAggregate:
+    """Overlay exact reviewer approvals onto stale producer readiness.
+
+    Domain confirmations are bound to the immutable current packet snapshot.
+    They therefore supersede only the review requirement for that domain; they
+    never turn missing values, missing line provenance, or failed checks into
+    success.
+    """
+
+    from customs_assistant.batch.domain_confirmation_models import (
+        DomainConfirmationDomain,
+    )
+
+    replacements: list[DomainReadinessState] = []
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    approval = getattr(ledger, "active_approval", None) if ledger is not None else None
+    packet_is_approved = bool(
+        approval is not None
+        and not bool(getattr(approval, "superseded", False))
+        and str(getattr(approval, "snapshot_id", "")) == aggregate.input_snapshot_id
+        and str(getattr(approval, "snapshot_sha256", ""))
+        == aggregate.input_snapshot_sha256
+        and str(getattr(approval, "packet_id", "")) == aggregate.packet_id
+        and str(getattr(approval, "owner_id", "")) == str(getattr(job, "owner_id", ""))
+    )
+    if packet_is_approved:
+        for dimension in (
+            ReadinessDimension.PACKET_COMPLETENESS,
+            ReadinessDimension.REVIEW,
+        ):
+            replacements.append(
+                _state(
+                    dimension,
+                    ReadinessStatus.READY,
+                    (),
+                    aggregate.input_snapshot_id,
+                    aggregate.input_snapshot_sha256,
+                    "exact_packet_approval.v1",
+                )
+            )
+
+    line_ids = {
+        str(getattr(item, "line_id", "") or "")
+        for item in getattr(job, "items", ())
+        if str(getattr(item, "line_id", "") or "")
+    }
+    confirmed_dimensions: set[ReadinessDimension] = set()
+    for domain, dimension in (
+        (DomainConfirmationDomain.CLASSIFICATION, ReadinessDimension.CLASSIFICATION),
+        (DomainConfirmationDomain.ORIGIN, ReadinessDimension.ORIGIN),
+        (DomainConfirmationDomain.VALUATION, ReadinessDimension.VALUATION),
+    ):
+        confirmed_lines = {
+            record.line_id
+            for record in getattr(job, "domain_confirmations", ())
+            if record.domain is domain
+            and record.source_snapshot_id == aggregate.input_snapshot_id
+            and record.source_snapshot_sha256 == aggregate.input_snapshot_sha256
+            and record.invalidated_at is None
+        }
+        if line_ids and line_ids <= confirmed_lines:
+            confirmed_dimensions.add(dimension)
+            replacements.append(
+                _state(
+                    dimension,
+                    ReadinessStatus.READY,
+                    (),
+                    aggregate.input_snapshot_id,
+                    aggregate.input_snapshot_sha256,
+                    "exact_domain_confirmation.v1",
+                )
+            )
+
+    manual_taric_complete = bool(getattr(job, "items", ())) and all(
+        getattr(item, "duty_rate_override", None) is not None
+        and getattr(item, "duty_amount", None) is not None
+        and getattr(getattr(item, "duty_treatment_result", None), "status", None)
+        == "selected"
+        and not bool(
+            getattr(getattr(item, "duty_treatment_result", None), "review_required", True)
+        )
+        and not item.missing_regulatory_review_fields()
+        for item in job.items
+    )
+    if manual_taric_complete:
+        for dimension in (ReadinessDimension.DUTY, ReadinessDimension.TARIC_NTM):
+            replacements.append(
+                _state(
+                    dimension,
+                    ReadinessStatus.READY,
+                    (),
+                    aggregate.input_snapshot_id,
+                    aggregate.input_snapshot_sha256,
+                    "reviewer_duty_treatment.v1",
+                )
+            )
+
+    required_confirmations = {
+        ReadinessDimension.CLASSIFICATION,
+        ReadinessDimension.ORIGIN,
+        ReadinessDimension.VALUATION,
+    }
+    declaration_state = aggregate.state_for(ReadinessDimension.DECLARATION_LINES)
+    confirmation_owned_fields = (
+        "classification.",
+        "origin.",
+        "taric.",
+        "valuation.",
+        "shipment.valuation",
+    )
+    declaration_residue_is_review_owned = bool(declaration_state.issues) and all(
+        issue.affected_field_ids
+        and all(
+            any(field.startswith(prefix) for prefix in confirmation_owned_fields)
+            for field in issue.affected_field_ids
+        )
+        for issue in declaration_state.issues
+    )
+    if (
+        packet_is_approved
+        and required_confirmations <= confirmed_dimensions
+        and manual_taric_complete
+        and declaration_residue_is_review_owned
+    ):
+        replacements.append(
+            _state(
+                ReadinessDimension.DECLARATION_LINES,
+                ReadinessStatus.READY,
+                (),
+                aggregate.input_snapshot_id,
+                aggregate.input_snapshot_sha256,
+                "exact_domain_confirmation.v1",
+            )
+        )
+
+    return replace_readiness_states(aggregate, replacements) if replacements else aggregate
 
 
 def replace_readiness_states(

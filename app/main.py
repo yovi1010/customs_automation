@@ -52,7 +52,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from html import escape
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 
 def _configure_windows_event_loop_policy() -> None:
@@ -108,11 +108,14 @@ from app.factory import create_app
 from app.i18n import get_lang, set_lang, t
 from app.routes.batch_review_surface import (
     append_packet_review_command,
+    build_packet_review_decision_history,
+    build_packet_review_decisions,
     build_packet_review_surface,
 )
 from app.pages.batch.fasthtml_routes import (
     BATCH_OCR_REVIEW_RUNTIME_VERSION,
     BatchSubmitButton,
+    DeclarationWorkflowStage,
     DocumentEvidencePanel,
     FileQueueItemsList,
     FileQueueList,
@@ -121,6 +124,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrLoadingContainer,
     OcrTextPanel,
     OcrVerificationPanel,
+    PacketConfirmationPanel,
     OriginBulkApplyBanner,
     PacketReviewDocumentPanel,
     PacketReviewSummaryPanel,
@@ -200,11 +204,13 @@ from customs_assistant.batch.document_intelligence.approval_gate import (
     build_material_approval_gate,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandSourceReference,
     ReviewCommandType,
     ReviewRevisionConflict,
     ReviewedGoodsRow,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
+    HumanCorrectionEvent,
     ReviewFieldCorrection,
     append_human_correction_event,
     apply_review_corrections,
@@ -217,6 +223,9 @@ from customs_assistant.batch.document_intelligence.review_queue import (
     rebuild_review_queue_after_validation,
 )
 from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
 )
@@ -224,9 +233,27 @@ from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
 )
+from customs_assistant.batch.customs_decision_table import build_customs_decision_table
+from customs_assistant.batch.domain_confirmation_models import (
+    DomainConfirmationDomain,
+    DomainConfirmationRequest,
+)
+from customs_assistant.batch.domain_confirmations import (
+    build_domain_confirmation_panel_state,
+    current_domain_confirmation,
+    invalidate_domain_confirmations,
+    record_domain_confirmation,
+)
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
-from customs_assistant.batch.domain_readiness import DeclarationDownloadMode
+from customs_assistant.batch.document_intelligence.snapshots import (
+    DerivedArtifact,
+    DerivedArtifactKind,
+)
+from customs_assistant.batch.domain_readiness import (
+    DeclarationDownloadMode,
+    build_batch_job_readiness,
+)
 from customs_assistant.batch.models import (
     BatchReviewerOverrideRecord,
     BatchJob,
@@ -241,6 +268,7 @@ from customs_assistant.batch.models import (
     SupportingDocContext,
     UploadedInvoice,
 )
+from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_artifacts import (
     OcrArtifactReference,
@@ -2575,15 +2603,47 @@ def _persist_review_state(
         pending_updates[file_id] = values
         changed_ids.add(file_id)
 
-    _ocr_review_draft_store.save_many(tuple(pending_drafts))
-    for file_id, values in pending_updates.items():
-        scoped_update = getattr(batch_files, "update_for_owner", None)
-        if callable(scoped_update):
-            updated = scoped_update(session_id, file_id, values)
-        else:
-            updated = batch_files.update(values, file_id)
-        if updated is False:
-            raise RuntimeError("OCR review state could not be linked to batch file")
+    rollback_updates = {
+        file_id: {
+            key: _batch_row_value(rows_by_id[file_id], key)
+            for key in values
+        }
+        for file_id, values in pending_updates.items()
+    }
+
+    def apply_file_updates(updates: Mapping[int, Mapping[str, object]]) -> None:
+        """Persist all file-row changes as one owner-scoped operation when possible."""
+
+        bulk_update = getattr(batch_files, "update_many_for_owner", None)
+        if callable(bulk_update) and updates:
+            if bulk_update(session_id, updates) is False:
+                raise RuntimeError("OCR review state could not be linked to batch files")
+            return
+        for file_id, values in updates.items():
+            scoped_update = getattr(batch_files, "update_for_owner", None)
+            if callable(scoped_update):
+                updated = scoped_update(session_id, file_id, values)
+            else:
+                updated = batch_files.update(values, file_id)
+            if updated is False:
+                raise RuntimeError("OCR review state could not be linked to batch file")
+
+    def rollback_file_updates() -> None:
+        """Best-effort compensation when the paired OCR-draft write fails."""
+
+        if not rollback_updates:
+            return
+        try:
+            apply_file_updates(rollback_updates)
+        except Exception:
+            logger.error("Could not roll back OCR review-state persistence")
+
+    try:
+        apply_file_updates(pending_updates)
+        _ocr_review_draft_store.save_many(tuple(pending_drafts))
+    except Exception:
+        rollback_file_updates()
+        raise
 
     for file_id in changed_ids:
         _document_bundle_cache.pop(file_id, None)
@@ -3221,6 +3281,321 @@ def _batch_confirmable_supporting_file_ids(
     }
 
 
+@dataclass(frozen=True)
+class _PacketConfirmationPlan:
+    """Classify the current OCR packet for the one-click confirmation path."""
+
+    request_key: str
+    source_key: str
+    safe_file_ids: tuple[int, ...]
+    manual_review_file_ids: tuple[int, ...]
+    failed_or_unusable_file_ids: tuple[int, ...]
+    primary_file_id: int | None
+    role_counts: tuple[tuple[str, int], ...]
+    goods_row_count: int
+    warning_domains: tuple[str, ...]
+    draft_revisions: tuple[tuple[int, int | None], ...]
+
+    @property
+    def can_confirm_packet(self) -> bool:
+        """Return whether no document needs individual inspection."""
+
+        return (
+            self.primary_file_id is not None
+            and bool(self.safe_file_ids)
+            and not self.manual_review_file_ids
+        )
+
+
+def _packet_confirmation_source_key(files: list[object]) -> str:
+    """Hash the immutable document references required for confirmation."""
+
+    references = []
+    for row in sorted(files, key=lambda item: _batch_row_id(item) or -1):
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        artifact = _ocr_artifact_reference_from_row(row)
+        execution = _ocr_execution_state.get(file_id)
+        decisions = _packet_confirmation_decisions(row)
+        references.append(
+            {
+                "file_id": file_id,
+                "content_sha256": (
+                    str(_batch_row_value(row, "checksum_sha256", "") or "")
+                    or _content_checksum(_batch_file_content(row))
+                ),
+                "evidence_id": str(_batch_row_value(row, "evidence_id", "") or ""),
+                "artifact_id": artifact.artifact_id if artifact is not None else "",
+                "artifact_sha256": artifact.source_sha256 if artifact is not None else "",
+                "ocr_status": execution.status.value if execution is not None else "",
+                "ocr_failure_recorded": file_id in _ocr_failure_text_cache,
+                "triage": [
+                    {
+                        "document_type": getattr(
+                            decision, "document_type", DocumentType.UNKNOWN
+                        ).value,
+                        "role": getattr(decision, "role", DocumentRole.UNKNOWN).value,
+                        "confidence": getattr(decision, "confidence", 0.0),
+                        "needs_human_review": getattr(
+                            decision, "needs_human_review", True
+                        ),
+                        "candidate_margin": getattr(
+                            decision, "candidate_margin", None
+                        ),
+                        "disagreement_scope": sorted(
+                            getattr(decision, "triage_disagreement_scope", ())
+                        ),
+                    }
+                    for decision in decisions
+                ],
+            }
+        )
+    encoded = json.dumps(references, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _packet_confirmation_request_key(files: list[object]) -> str:
+    """Bind a confirmation request to exact documents and draft revisions."""
+
+    revisions = [
+        (_batch_row_id(row), _bound_review_draft_revision_from_row(row))
+        for row in sorted(files, key=lambda item: _batch_row_id(item) or -1)
+        if _batch_row_id(row) is not None
+    ]
+    encoded = json.dumps(
+        {
+            "source_key": _packet_confirmation_source_key(files),
+            "draft_revisions": revisions,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _packet_confirmation_decisions(row: object) -> list[object]:
+    """Return cached triage decisions for one uploaded file."""
+
+    file_id = _batch_row_id(row)
+    triage = _triage_cache.get(file_id) if file_id is not None else None
+    if triage is None:
+        return []
+    return list(triage.groups or triage.page_decisions)
+
+
+def _packet_confirmation_has_material_edit(fields: Mapping[str, object]) -> bool:
+    """Return whether a packet confirmation would conceal an invoice correction."""
+
+    editable_prefixes = (
+        "field_goods_candidate_",
+        "field_currency",
+        "field_invoice_",
+        "field_segment_",
+    )
+    return any(
+        key.startswith(editable_prefixes)
+        and key
+        not in {
+            "field_goods_candidates_reviewed",
+            "field_goods_candidates_removed_all",
+        }
+        and str(value or "").strip()
+        for key, value in fields.items()
+    )
+
+
+def _packet_confirmation_plan(
+    files: list[object],
+    review_state: Mapping[int, Mapping[str, object]],
+) -> _PacketConfirmationPlan:
+    """Partition the packet without changing OCR, triage, or review state.
+
+    The compact surface is deliberately conservative: the selected primary and
+    every non-failed supporting document must already be safe under the
+    existing per-document checks. Failed supporting evidence stays visible but
+    is left unconfirmed for BWF-001 readiness to assess.
+    """
+
+    primary_ids = tuple(
+        file_id
+        for row in files
+        if bool(_batch_row_value(row, "is_primary", False))
+        and (file_id := _batch_row_id(row)) is not None
+    )
+    safe_ids: list[int] = []
+    manual_ids: list[int] = []
+    failed_ids: list[int] = []
+    role_counts: dict[str, int] = {}
+    warning_domains: set[str] = set()
+    goods_row_count = 0
+    confidence_threshold = get_settings().ocr_safe_supporting_confidence_threshold
+
+    for row in sorted(files, key=lambda item: _batch_row_id(item) or -1):
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        state = _ocr_execution_state.get(file_id)
+        decisions = _packet_confirmation_decisions(row)
+        bundle = _document_bundle_cache.get(file_id)
+        fields = review_state.get(file_id, {})
+        if (
+            (
+                state is not None
+                and state.status
+                in {OcrExecutionStatus.FAILED, OcrExecutionStatus.TIMED_OUT}
+            )
+            or file_id in _ocr_failure_text_cache
+            or not _batch_file_is_ocr_supported(row)
+        ):
+            failed_ids.append(file_id)
+            if file_id in primary_ids:
+                manual_ids.append(file_id)
+                warning_domains.add("classification")
+            else:
+                warning_domains.update({"origin", "valuation", "transport"})
+            continue
+        if bundle is not None:
+            if file_id in primary_ids:
+                goods_row_count += len(bundle.goods_candidates)
+            if bundle.conflicts or bundle.confirmation_requests:
+                manual_ids.append(file_id)
+                warning_domains.add("packet")
+                continue
+        for decision in decisions:
+            role = getattr(decision, "role", DocumentRole.UNKNOWN)
+            role_counts[role.value] = role_counts.get(role.value, 0) + 1
+
+        is_primary = file_id in primary_ids
+        if is_primary:
+            primary_unsafe = (
+                len(primary_ids) != 1
+                or not decisions
+                or _packet_confirmation_has_material_edit(fields)
+                or any(
+                    getattr(decision, "needs_human_review", False)
+                    or getattr(decision, "document_type", DocumentType.UNKNOWN)
+                    != DocumentType.COMMERCIAL_INVOICE
+                    or getattr(decision, "role", DocumentRole.UNKNOWN)
+                    != DocumentRole.PRIMARY_GOODS_INVOICE
+                    or getattr(decision, "confidence", 0.0) < confidence_threshold
+                    or bool(getattr(decision, "missing_signals", ()))
+                    or bool(
+                        {"family", "role", "legal_use"}
+                        & set(getattr(decision, "triage_disagreement_scope", ()))
+                    )
+                    or getattr(decision, "candidate_margin", 1.0) in (None, 0.0)
+                    for decision in decisions
+                )
+            )
+            if primary_unsafe:
+                manual_ids.append(file_id)
+                warning_domains.add("classification")
+            else:
+                safe_ids.append(file_id)
+            continue
+
+        if _safe_supporting_document_for_batch_confirmation(row):
+            safe_ids.append(file_id)
+        else:
+            # A completed but unsafe support source needs reviewer inspection;
+            # an OCR failure is handled above and remains only a warning.
+            manual_ids.append(file_id)
+            warning_domains.add("origin")
+
+    if len(primary_ids) != 1:
+        manual_ids.extend(file_id for file_id in primary_ids if file_id not in manual_ids)
+        warning_domains.add("classification")
+    revisions = tuple(
+        (file_id, _bound_review_draft_revision_from_row(row))
+        for row in sorted(files, key=lambda item: _batch_row_id(item) or -1)
+        if (file_id := _batch_row_id(row)) is not None
+    )
+    return _PacketConfirmationPlan(
+        request_key=_packet_confirmation_request_key(files),
+        source_key=_packet_confirmation_source_key(files),
+        safe_file_ids=tuple(sorted(set(safe_ids))),
+        manual_review_file_ids=tuple(sorted(set(manual_ids))),
+        failed_or_unusable_file_ids=tuple(sorted(set(failed_ids))),
+        primary_file_id=primary_ids[0] if len(primary_ids) == 1 else None,
+        role_counts=tuple(sorted(role_counts.items())),
+        goods_row_count=goods_row_count,
+        warning_domains=tuple(sorted(warning_domains)),
+        draft_revisions=revisions,
+    )
+
+
+def _apply_packet_confirmation(
+    review_state: dict[int, dict[str, object]],
+    plan: _PacketConfirmationPlan,
+) -> None:
+    """Apply the existing per-document confirmation fields in stable order."""
+
+    confirmed_at = datetime.datetime.now(datetime.UTC).isoformat()
+    for file_id in plan.failed_or_unusable_file_ids:
+        fields = dict(review_state.get(file_id, {}))
+        for key in (
+            "field_document_review_confirmed",
+            "field_document_review_confirmation_mode",
+            "field_document_review_confirmation_actor",
+            "field_document_review_confirmation_at",
+            "field_packet_confirmation_request_key",
+            "field_packet_confirmation_source_key",
+        ):
+            fields.pop(key, None)
+        if fields:
+            review_state[file_id] = fields
+        else:
+            # Keep an explicit empty entry so the durable draft and row state
+            # are replaced rather than allowing an old confirmation to return
+            # on the next owner-scoped refresh.
+            review_state[file_id] = {}
+    for file_id in plan.safe_file_ids:
+        fields = dict(review_state.get(file_id, {}))
+        if (
+            _review_confirmation_truthy(
+                fields.get("field_document_review_confirmed")
+            )
+            and fields.get("field_packet_confirmation_request_key")
+            == plan.request_key
+            and fields.get("field_packet_confirmation_source_key") == plan.source_key
+        ):
+            review_state[file_id] = fields
+            continue
+        fields.update(
+            {
+                "field_document_review_confirmed": "true",
+                "field_document_review_confirmation_mode": "packet",
+                "field_document_review_confirmation_actor": "reviewer",
+                "field_document_review_confirmation_at": confirmed_at,
+                "field_packet_confirmation_request_key": plan.request_key,
+                "field_packet_confirmation_source_key": plan.source_key,
+            }
+        )
+        review_state[file_id] = fields
+
+
+def _is_current_packet_confirmation_replay(
+    review_state: Mapping[int, Mapping[str, object]],
+    plan: _PacketConfirmationPlan,
+    submitted_request_key: str | None,
+) -> bool:
+    """Return whether a retry targets the already-confirmed unchanged packet."""
+
+    if not submitted_request_key or not plan.safe_file_ids:
+        return False
+    fields_by_file = [review_state.get(file_id, {}) for file_id in plan.safe_file_ids]
+    return all(
+        _review_confirmation_truthy(
+            fields.get("field_document_review_confirmed")
+        )
+        and fields.get("field_packet_confirmation_request_key")
+        == submitted_request_key
+        and fields.get("field_packet_confirmation_source_key") == plan.source_key
+        for fields in fields_by_file
+    )
+
+
 def _segment_review_fields_for_file(
     file_id: int,
     form,
@@ -3420,6 +3795,14 @@ def _segment_inputs_from_verified_context(
             for segment in segments:
                 segment_text_by_filename[segment.filename] = segment.text
             segment_inputs = document_inputs_from_page_segments(segments)
+            source_content_sha256 = (
+                str(file_record.get("checksum_sha256") or "")
+                or _content_checksum(_batch_file_content(file_record))
+            )
+            source_revision = _bound_review_draft_revision_from_row(file_record)
+            for segment_input in segment_inputs:
+                segment_input.source_content_sha256 = source_content_sha256
+                segment_input.source_revision = source_revision
             inputs.extend(
                 _inputs_with_reviewed_goods(segment_inputs, file_review_fields)
             )
@@ -3430,7 +3813,13 @@ def _segment_inputs_from_verified_context(
             file_id=file_id,
             is_primary=False,
             tentative_primary=bool(file_record.get("is_primary")),
+            primary_selection_intent=bool(file_record.get("is_primary")),
             source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+            source_content_sha256=(
+                str(file_record.get("checksum_sha256") or "")
+                or _content_checksum(_batch_file_content(file_record))
+            ),
+            source_revision=_bound_review_draft_revision_from_row(file_record),
         )
         inputs.extend(
             _inputs_with_reviewed_goods([document_input], file_review_fields)
@@ -3618,12 +4007,21 @@ def _document_inputs_from_verified_context(
             filename=str(file_record["filename"]),
             text=normalized_text,
             file_id=file_id,
-            is_primary=confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE,
+            is_primary=(
+                confirmed_document_type == DocumentType.COMMERCIAL_INVOICE
+                and confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ),
             tentative_primary=bool(file_record.get("is_primary")),
+            primary_selection_intent=bool(file_record.get("is_primary")),
             source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
             confirmed_document_type=confirmed_document_type,
             confirmed_role=confirmed_role,
             reviewer_confirmed=bool(confirmed_document_type or confirmed_role),
+            source_content_sha256=(
+                str(file_record.get("checksum_sha256") or "")
+                or _content_checksum(_batch_file_content(file_record))
+            ),
+            source_revision=_bound_review_draft_revision_from_row(file_record),
         )
         inputs.extend(
             _inputs_with_reviewed_goods([document_input], fields)
@@ -3787,7 +4185,10 @@ def _build_verified_documents_context(
     _validate_review_role_state(
         files,
         review_state,
-        require_exactly_one_primary=True,
+        # The reconciler resolves an eligible primary only after all packet
+        # OCR/triage evidence is available. Review-state conflicts still fail
+        # here, but an absent upload-level selection must not block triage.
+        require_exactly_one_primary=False,
     )
     if ocr_page_text_cache is not None and triage_cache is not None:
         document_inputs, _segment_text_by_filename = _segment_inputs_from_verified_context(
@@ -6085,6 +6486,36 @@ def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | Non
     return batch_processor.get_job(job_id, owner_id=owner_id, tenant_id="default")
 
 
+def _initialize_completed_pre_snapshot_packet_review(job: BatchJob) -> bool:
+    """Create an immutable snapshot for a fully reviewed pre-snapshot job.
+
+    Initial validation can stop a packet before its review snapshot is created.
+    Queue actions retain the human-correction audit. This recovery occurs only
+    after the reviewer explicitly requests final approval and no visible review
+    actions remain.
+    """
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is not None and ledger.snapshots:
+        return True
+    if job.document_bundle is None or packet_review_has_unresolved_actions(job):
+        return False
+    ledger, command_log = initialize_packet_review_state(
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        bundle=job.document_bundle,
+        validation_report=job.document_validation_report,
+        actor_id="pre-snapshot-review-recovery",
+    )
+    job.packet_snapshot_ledger = ledger
+    job.packet_review_command_log = command_log
+    if build_material_approval_gate(job).can_approve:
+        return True
+    job.packet_snapshot_ledger = None
+    job.packet_review_command_log = None
+    return False
+
+
 def _packet_review_fallback_document_file_id(job: BatchJob) -> int | None:
     """Return the primary linked OCR source when no packet snapshot exists."""
 
@@ -6144,6 +6575,19 @@ def _save_authorized_batch_item(job: BatchJob, *, item_index: int) -> None:
         save(job, item_index=item_index)
     else:
         _save_authorized_batch_job(job)
+
+
+def _domain_confirmation_state(job: BatchJob, *, item_index: int):
+    """Return current confirmation controls for one authorized batch line."""
+
+    if item_index < 0 or item_index >= len(job.items):
+        return None
+    line_id = str(job.items[item_index].line_id or "")
+    return (
+        build_domain_confirmation_panel_state(job, line_id=line_id)
+        if line_id
+        else None
+    )
 
 
 def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
@@ -6602,6 +7046,19 @@ async def _finalize_confirmed_batch_job(
             DocumentValidationEngine().validate, shipment_bundle
         ),
     )
+    if not validation_report.can_process:
+        batch_processor.mark_packet_finalization_blocked(
+            request.job_id,
+            stage=PacketFinalizationStage.VALIDATION,
+            status=PacketFinalizationStatus.FAILED,
+            safe_message=(
+                "Packet validation needs reviewer confirmation before customs "
+                "decisions can start."
+            ),
+            document_bundle=shipment_bundle,
+            validation_report=validation_report,
+        )
+        raise _PacketFinalizationStopped
     invoice = await _run_packet_finalization_stage(
         request,
         stage=PacketFinalizationStage.INVOICE_BUILD,
@@ -7293,6 +7750,16 @@ async def post(request, session):
         if not files:
             return t("batch.empty_queue")
 
+        origin_config = _batch_origin_config_from_form(form)
+        regulatory_context = _batch_regulatory_context_from_form(form)
+        session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
+        session[_BATCH_REGULATORY_CONTEXT_SESSION_KEY] = regulatory_context.model_dump(
+            mode="json"
+        )
+        if _ordered_ocr_batch_files(files):
+            _start_ocr_batch_tasks(files, session_id)
+            return _ocr_loading_container_for_files(files)
+
         primary_file = _explicit_primary_batch_file(files)
         if primary_file is None:
             return ErrorState(
@@ -7301,16 +7768,6 @@ async def post(request, session):
             )
 
         ext = primary_file["filename"].split(".")[-1].lower()
-        needs_ocr = _batch_file_is_ocr_supported(primary_file)
-        origin_config = _batch_origin_config_from_form(form)
-        regulatory_context = _batch_regulatory_context_from_form(form)
-        session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
-        session[_BATCH_REGULATORY_CONTEXT_SESSION_KEY] = regulatory_context.model_dump(
-            mode="json"
-        )
-        if needs_ocr:
-            _start_ocr_batch_tasks(files, session_id)
-            return _ocr_loading_container_for_files(files)
 
         invoice = UploadedInvoice(
             filename=primary_file["filename"],
@@ -7346,6 +7803,9 @@ def _ocr_verification_panel_for_file(
     file_id: int,
     files: list[object],
     session_id: str,
+    *,
+    force_workspace: bool = False,
+    review_scope: Literal["packet", "document"] = "packet",
 ) -> object:
     """Return the complete OCR verification panel for one session-owned file."""
 
@@ -7360,6 +7820,36 @@ def _ocr_verification_panel_for_file(
         t("ocr.manual_review_fallback"),
     )
     review_state = _stored_review_state(files)
+    plan = _packet_confirmation_plan(files, review_state)
+    if plan.can_confirm_packet and not force_workspace:
+        primary_file = next(
+            (
+                row
+                for row in files
+                if _batch_row_id(row) == plan.primary_file_id
+            ),
+            active_file,
+        )
+        return PacketConfirmationPanel(
+            request_key=plan.request_key,
+            review_state_json=json.dumps(
+                review_state,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            draft_revisions_json=json.dumps(
+                {str(item_id): revision for item_id, revision in plan.draft_revisions},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            primary_filename=str(_batch_row_value(primary_file, "filename", "") or ""),
+            role_counts=plan.role_counts,
+            goods_row_count=plan.goods_row_count,
+            warning_domains=plan.warning_domains,
+            safe_file_ids=plan.safe_file_ids,
+            failed_file_ids=plan.failed_or_unusable_file_ids,
+            sources_url=f"/batch/ocr/review/{file_id}?sources=true",
+        )
     return OcrVerificationPanel(
         file_id,
         extracted_text=text_data,
@@ -7374,6 +7864,7 @@ def _ocr_verification_panel_for_file(
             files,
             review_state,
         ),
+        review_scope=review_scope,
     )
 
 
@@ -7384,11 +7875,6 @@ async def get(session):
     if not files:
         return t("batch.empty_queue")
     primary_file = _explicit_primary_batch_file(files)
-    if primary_file is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     ordered_ocr_files = _ordered_ocr_batch_files(files)
     if not ordered_ocr_files:
         return t("batch.empty_queue")
@@ -7397,14 +7883,17 @@ async def get(session):
     if not _ocr_packet_is_terminal(files):
         return _ocr_loading_container_for_files(files)
 
-    primary_id = _batch_row_id(primary_file)
-    if primary_id is None:
+    # This is a review-panel starting point only; it does not confer primary
+    # invoice authority. The reconciler resolves that after packet triage.
+    review_file = primary_file or ordered_ocr_files[0]
+    review_file_id = _batch_row_id(review_file)
+    if review_file_id is None:
         return PlainTextResponse("File not found", status_code=404)
-    return _ocr_verification_panel_for_file(primary_id, files, session_id)
+    return _ocr_verification_panel_for_file(review_file_id, files, session_id)
 
 
 @rt("/batch/ocr/review/{file_id}")
-async def get(file_id: int, session):
+async def get(file_id: int, session, sources: str = "", scope: str = ""):
     """Open a specific uploaded document from packet-review triage."""
 
     session_id = session.get("session_id") or ""
@@ -7433,21 +7922,31 @@ async def get(file_id: int, session):
         _start_ocr_batch_tasks(files, session_id)
         return _ocr_loading_container_for_files(files), Template(WorkflowHeader("verify"))
     return (
-        _ocr_verification_panel_for_file(file_id, files, session_id),
+        _ocr_verification_panel_for_file(
+            file_id,
+            files,
+            session_id,
+            force_workspace=sources.strip().casefold() in {"1", "true", "yes"},
+            review_scope=(
+                "document"
+                if scope.strip().casefold() in {"document", "single"}
+                else "packet"
+            ),
+        ),
         Template(WorkflowHeader("verify")),
     )
 
 
 @rt("/batch/packet-review/document/{file_id}")
-async def get(file_id: int, session):
+async def get(file_id: int, page: int = 1, session=None):
     """Open a session-owned packet document in the batch detail side sheet."""
 
-    session_id = session.get("session_id") or ""
+    session_id = (session or {}).get("session_id") or ""
     active_file = _get_session_batch_file(session_id, file_id)
     if active_file is None:
         return PlainTextResponse("File not found", status_code=404)
     filename = str(_batch_row_value(active_file, "filename", "") or "")
-    return PacketReviewDocumentPanel(file_id, filename)
+    return PacketReviewDocumentPanel(file_id, filename, page_number=max(1, page))
 
 
 @rt("/batch/ocr/retry")
@@ -7456,11 +7955,6 @@ async def post(session):
 
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     _start_ocr_batch_tasks(files, session_id, retry_failed=True)
     return _ocr_loading_container_for_files(files)
 
@@ -7472,11 +7966,6 @@ async def post(request, session):
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
     primary_file = _explicit_primary_batch_file(files)
-    if primary_file is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     form = await request.form()
     review_state = _review_state_from_form(form, files)
     eligible_ids = _batch_confirmable_supporting_file_ids(files, review_state)
@@ -7502,38 +7991,12 @@ async def post(request, session):
     active_file_id = _active_document_id_from_form(form)
     active_file = next(
         (row for row in files if _batch_row_id(row) == active_file_id),
-        primary_file,
+        primary_file or (files[0] if files else None),
     )
     resolved_active_id = _batch_row_id(active_file)
     if resolved_active_id is None:
         return PlainTextResponse("File not found", status_code=404)
-    text_data = _ocr_cache.get(
-        resolved_active_id,
-        _ocr_failure_text_cache.get(
-            resolved_active_id,
-            t("ocr.manual_review_fallback"),
-        ),
-    )
-    return OcrVerificationPanel(
-        resolved_active_id,
-        extracted_text=text_data,
-        session_id=session_id,
-        evidence_bundle=_document_bundle_cache.get(resolved_active_id),
-        triage_result=_triage_cache.get(resolved_active_id),
-        page_results=_ocr_page_result_cache.get(resolved_active_id),
-        confirmed_file_ids=_confirmed_ocr_review_file_ids(
-            files,
-            form,
-            review_state,
-        ),
-        review_state=review_state,
-        draft_revision=_bound_review_draft_revision_from_row(active_file),
-        draft_revisions=_bound_review_draft_revisions(files),
-        batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
-            files,
-            review_state,
-        ),
-    )
+    return _ocr_verification_panel_for_file(resolved_active_id, files, session_id)
 
 
 def _ocr_progress_event(files: list[object]) -> OcrProgressSseEvent:
@@ -7575,11 +8038,6 @@ async def get(request, session):
 
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
 
     async def event_stream():
         last_sequence = -1
@@ -7615,12 +8073,6 @@ async def post(request, session):
     files = list(get_session_batch_files(session_id))
     if not files:
         return PlainTextResponse(t("batch.empty_queue"), status_code=400)
-    primary_file = _explicit_primary_batch_file(files)
-    if primary_file is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     ocr_text = normalize_ocr_review_text(str(form.get("ocr_text", "")))
     stored_origin_config = session.get(_BATCH_ORIGIN_CONFIG_SESSION_KEY)
     stored_regulatory_context = session.get(_BATCH_REGULATORY_CONTEXT_SESSION_KEY)
@@ -7639,23 +8091,10 @@ async def post(request, session):
 
     active_file_id = _active_document_id_from_form(form)
     review_state = _review_state_from_form(form, files)
-    _confirm_goods_for_confirmed_documents(review_state)
-    pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
-    try:
-        reviewed_primary_file_id = _validate_review_role_state(
-            files,
-            review_state,
-            require_exactly_one_primary=not pending_review_ids,
-        )
-    except _ReviewRoleStateConflict as exc:
-        return JSONResponse(
-            {
-                "status": "conflict",
-                "code": "review_role_state_conflict",
-                "conflicts": list(exc.conflicts),
-            },
-            status_code=409,
-        )
+    packet_confirmation_requested = _review_confirmation_truthy(
+        _form_text(form, "packet_confirmation_requested")
+    )
+    is_packet_confirmation_replay = False
     try:
         expected_draft_revisions = _review_draft_revisions_from_form(
             form,
@@ -7664,6 +8103,64 @@ async def post(request, session):
     except ValueError:
         return JSONResponse(
             {"status": "conflict", "code": "invalid_ocr_review_draft_revisions"},
+            status_code=409,
+        )
+    packet_plan = _packet_confirmation_plan(files, review_state)
+    if packet_confirmation_requested:
+        submitted_request_key = _form_text(form, "packet_confirmation_request_key")
+        is_packet_confirmation_replay = _is_current_packet_confirmation_replay(
+            review_state,
+            packet_plan,
+            submitted_request_key,
+        )
+        if (
+            submitted_request_key != packet_plan.request_key
+            and not is_packet_confirmation_replay
+        ):
+            return JSONResponse(
+                {"status": "conflict", "code": "packet_confirmation_snapshot_conflict"},
+                status_code=409,
+            )
+        if not packet_plan.can_confirm_packet:
+            return JSONResponse(
+                {
+                    "status": "conflict",
+                    "code": "packet_confirmation_manual_review_required",
+                    "file_ids": list(packet_plan.manual_review_file_ids),
+                },
+                status_code=409,
+            )
+        if not is_packet_confirmation_replay:
+            current_revisions = dict(packet_plan.draft_revisions)
+            if any(
+                expected_draft_revisions.get(file_id, object()) != revision
+                for file_id, revision in current_revisions.items()
+            ):
+                return JSONResponse(
+                    {"status": "conflict", "code": "ocr_review_draft_revision_conflict"},
+                    status_code=409,
+                )
+            _apply_packet_confirmation(review_state, packet_plan)
+    _confirm_goods_for_confirmed_documents(review_state)
+    pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
+    if packet_confirmation_requested:
+        failed_file_ids = set(packet_plan.failed_or_unusable_file_ids)
+        pending_review_ids = [
+            file_id for file_id in pending_review_ids if file_id not in failed_file_ids
+        ]
+    try:
+        reviewed_primary_file_id = _validate_review_role_state(
+            files,
+            review_state,
+            require_exactly_one_primary=False,
+        )
+    except _ReviewRoleStateConflict as exc:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "code": "review_role_state_conflict",
+                "conflicts": list(exc.conflicts),
+            },
             status_code=409,
         )
     required_revision_ids = {
@@ -7683,30 +8180,31 @@ async def post(request, session):
             },
             status_code=409,
         )
-    try:
-        _persist_review_state(
-            session_id,
-            files,
-            review_state,
-            expected_draft_revisions=expected_draft_revisions,
-        )
-    except OcrReviewDraftRevisionConflict as exc:
-        return JSONResponse(
-            {
-                "status": "conflict",
-                "code": "ocr_review_draft_revision_conflict",
-                "current_revision": exc.current_revision,
-            },
-            status_code=409,
-        )
-    except OcrReviewDraftBindingError:
-        return JSONResponse(
-            {
-                "status": "conflict",
-                "code": "ocr_review_draft_binding_unavailable",
-            },
-            status_code=409,
-        )
+    if not is_packet_confirmation_replay:
+        try:
+            _persist_review_state(
+                session_id,
+                files,
+                review_state,
+                expected_draft_revisions=expected_draft_revisions,
+            )
+        except OcrReviewDraftRevisionConflict as exc:
+            return JSONResponse(
+                {
+                    "status": "conflict",
+                    "code": "ocr_review_draft_revision_conflict",
+                    "current_revision": exc.current_revision,
+                },
+                status_code=409,
+            )
+        except OcrReviewDraftBindingError:
+            return JSONResponse(
+                {
+                    "status": "conflict",
+                    "code": "ocr_review_draft_binding_unavailable",
+                },
+                status_code=409,
+            )
     _synchronize_review_primary_upload(
         session_id,
         files,
@@ -7723,6 +8221,11 @@ async def post(request, session):
         _session_file_map[active_file_id] = session_id
     files = list(get_session_batch_files(session_id))
     pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
+    if packet_confirmation_requested:
+        failed_file_ids = set(packet_plan.failed_or_unusable_file_ids)
+        pending_review_ids = [
+            file_id for file_id in pending_review_ids if file_id not in failed_file_ids
+        ]
     confirmed_review_ids = _confirmed_ocr_review_file_ids(files, form, review_state)
     if pending_review_ids:
         target_file_id = (
@@ -7825,11 +8328,6 @@ async def post(request, session):
 
     session_id = session.get("session_id") or ""
     session_files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(session_files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     form = await request.form()
     ocr_text = normalize_ocr_review_text(
         _form_text(form, "ocr_text")
@@ -7904,11 +8402,6 @@ async def post(request, session):
 
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     form = await request.form()
     file_id = _active_document_id_from_form(form)
     if file_id is None:
@@ -8005,11 +8498,6 @@ async def get(file_id: int, session):
     """Tab-switch: return only the OCR text panel for the requested file."""
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
-    if _explicit_primary_batch_file(files) is None:
-        return PlainTextResponse(
-            t("batch.main_commercial_invoice_required"),
-            status_code=409,
-        )
     active_file = next((f for f in files if f["id"] == file_id), None)
     if not active_file:
         return PlainTextResponse("File not found", status_code=404)
@@ -8161,6 +8649,26 @@ def get(job_id: str, session=None):
     return ProgressiveReviewTable(job_id, job)
 
 
+@rt("/batch/workflow/{job_id}/declaration")
+def get_declaration_workflow_stage(job_id: str, session=None):
+    """Return the owner-scoped business declaration preparation stage."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    return DeclarationWorkflowStage(job_id, job)
+
+
+@rt("/batch/customs-decisions/{job_id}")
+def get(job_id: str, session=None):
+    """Return the owner-scoped, snapshot-bound Customs Decisions projection."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    return JSONResponse(build_customs_decision_table(job).model_dump(mode="json"))
+
+
 @rt("/batch/packet-review/{job_id}")
 def get(job_id: str, session=None):
     """Return the packet review summary partial for a batch job."""
@@ -8193,11 +8701,14 @@ def get(
         )
     except (ValueError, PermissionError) as exc:
         return PlainTextResponse(str(exc), status_code=404)
-    return render_packet_review_surface(
-        surface,
-        row_page=row_page,
-        document_page=document_page,
-        candidate_page=candidate_page,
+    return Div(
+        WorkflowHeader("goods", job_id=job_id, job=job),
+        render_packet_review_surface(
+            surface,
+            row_page=row_page,
+            document_page=document_page,
+            candidate_page=candidate_page,
+        ),
     )
 
 
@@ -8240,6 +8751,14 @@ async def post(request, job_id: str, session=None):
     reason = _form_text(form, "reason") or ""
     if not target_id or not reason:
         return PlainTextResponse("Review target and reason are required.", status_code=400)
+    is_packet_approval = (
+        command_type == ReviewCommandType.APPROVE_DOMAIN and target_id == "packet"
+    )
+    if is_packet_approval and not _initialize_completed_pre_snapshot_packet_review(job):
+        return PlainTextResponse(
+            "Resolve the remaining packet review actions before approval.",
+            status_code=409,
+        )
     field_key = _form_text(form, "field_key")
     after_value = _form_text(form, "after_value")
     if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD:
@@ -8295,9 +8814,6 @@ async def post(request, job_id: str, session=None):
     current_surface = build_packet_review_surface(
         job, artifact_loader=_ocr_layout_artifact_store.load
     )
-    is_packet_approval = (
-        command_type == ReviewCommandType.APPROVE_DOMAIN and target_id == "packet"
-    )
     if is_packet_approval and current_surface.is_approved:
         if job.status in {
             JobStatus.AWAITING_REVIEW,
@@ -8321,7 +8837,7 @@ async def post(request, job_id: str, session=None):
         return Response(
             content="",
             media_type="text/html",
-            headers={"HX-Redirect": f"/batch/status/{job_id}"},
+            headers={"HX-Redirect": f"/batch/review/{job_id}"},
         )
     if (
         is_packet_approval
@@ -8409,12 +8925,349 @@ async def post(request, job_id: str, session=None):
         return Response(
             content="",
             media_type="text/html",
-            headers={"HX-Redirect": f"/batch/status/{job_id}"},
+            headers={"HX-Redirect": f"/batch/review/{job_id}"},
         )
     return render_packet_review_surface(
         build_packet_review_surface(
             job, artifact_loader=_ocr_layout_artifact_store.load
         )
+    )
+
+
+@rt("/batch/packet-review/{job_id}/confirm-facts")
+async def post(request, job_id: str, session=None):
+    """Confirm every currently visible reviewable fact in one persistence step."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    form = await request.form()
+    try:
+        expected_revision = int(_form_text(form, "expected_revision") or "")
+    except ValueError:
+        return PlainTextResponse(
+            t("batch.packet_decision_revision_required"),
+            status_code=400,
+        )
+    current_revision = (
+        job.packet_review_command_log.revision
+        if job.packet_review_command_log is not None
+        else job.packet_snapshot_ledger.current_snapshot.command_log_position
+        if job.packet_snapshot_ledger is not None
+        and job.packet_snapshot_ledger.snapshots
+        else -1
+    )
+    if expected_revision != current_revision:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        job,
+                        artifact_loader=_ocr_layout_artifact_store.load,
+                    ),
+                    stale_expected_revision=expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    surface = build_packet_review_surface(
+        job,
+        artifact_loader=_ocr_layout_artifact_store.load,
+    )
+    confirmable = tuple(
+        fact
+        for fact in surface.header_facts
+        if fact.state != "confirmed" and bool(fact.value)
+    )
+    if not confirmable:
+        return render_packet_review_surface(surface)
+
+    reviewed_job = job.model_copy(deep=True)
+    reviewer_id = _reviewer_identity(session)
+    revision = expected_revision
+    try:
+        for fact in confirmable:
+            append_packet_review_command(
+                reviewed_job,
+                actor_id=reviewer_id,
+                expected_revision=revision,
+                command_type=ReviewCommandType.CORRECT_FACT,
+                target_id=fact.field_key,
+                field_key=fact.field_key,
+                reason="Reviewer confirmed the extracted value.",
+                after_value=fact.value,
+                idempotency_key=(
+                    f"confirm-visible-fact:{surface.snapshot_id}:{fact.field_key}"
+                ),
+            )
+            revision += 1
+        if reviewed_job.status in {
+            JobStatus.COMPLETE,
+            JobStatus.PROCESSING,
+            JobStatus.BLOCKED_BEFORE_DECISION,
+        }:
+            reviewed_job.status = JobStatus.AWAITING_REVIEW
+        batch_processor.save_reviewed_job(
+            reviewed_job,
+            expected_revision=expected_revision,
+        )
+    except ReviewRevisionConflict as exc:
+        latest = _authorized_batch_job(job_id, session) or job
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        latest,
+                        artifact_loader=_ocr_layout_artifact_store.load,
+                    ),
+                    stale_expected_revision=exc.expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    except (RuntimeError, ValueError, PermissionError) as exc:
+        return Response(
+            content=to_xml(render_packet_review_surface(surface, error=str(exc))),
+            media_type="text/html",
+            status_code=409,
+        )
+    return render_packet_review_surface(
+        build_packet_review_surface(
+            reviewed_job,
+            artifact_loader=_ocr_layout_artifact_store.load,
+        )
+    )
+
+
+@rt("/batch/packet-review/{job_id}/decision-action")
+async def post(request, job_id: str, session=None):
+    """Resolve one server-derived source-grounded packet review decision."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots or job.packet_review_queue is None:
+        return PlainTextResponse(t("batch.packet_decision_workspace_unavailable"), status_code=409)
+    form = await request.form()
+    try:
+        expected_revision = int(_form_text(form, "expected_revision") or "")
+    except ValueError:
+        return PlainTextResponse(t("batch.packet_decision_revision_required"), status_code=400)
+    decision_id = _form_text(form, "decision_id") or ""
+    action = _form_text(form, "action") or ""
+    decisions = build_packet_review_decisions(job)
+    decision = next((item for item in decisions if item.decision_id == decision_id), None)
+    if decision is None:
+        history = build_packet_review_decision_history(job)
+        if any(item.decision_id == decision_id for item in history):
+            return render_packet_review_surface(
+                build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
+            )
+        return PlainTextResponse(t("batch.packet_decision_not_found"), status_code=404)
+    current_revision = (
+        job.packet_review_command_log.revision
+        if job.packet_review_command_log is not None
+        else ledger.current_snapshot.command_log_position
+    )
+    if expected_revision != current_revision:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        job, artifact_loader=_ocr_layout_artifact_store.load
+                    ),
+                    stale_expected_revision=expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    selected_option = None
+    link_source = False
+    if action == "select":
+        option_id = _form_text(form, "option_id") or ""
+        option = next((item for item in decision.evidence if item.option_id == option_id), None)
+        if decision.kind != "choose_value" or option is None:
+            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
+        corrected_value = option.value
+        action_token = option.option_id
+        selected_option = option
+    elif action == "manual":
+        corrected_value = (_form_text(form, "corrected_value") or "").strip()
+        if not decision.supports_manual_correction or not corrected_value:
+            return PlainTextResponse(t("batch.packet_decision_correction_required"), status_code=400)
+        action_token = hashlib.sha256(corrected_value.encode()).hexdigest()[:16]
+    elif action == "link_source":
+        option_id = _form_text(form, "option_id") or ""
+        option = next((item for item in decision.evidence if item.option_id == option_id), None)
+        if (
+            decision.kind != "repair_provenance"
+            or option is None
+            or not option.source.observation_ids
+            or option.source.page_number is None
+            or not any(
+                (
+                    option.source.row_number is not None,
+                    option.source.line_number is not None,
+                    option.source.character_span is not None,
+                )
+            )
+        ):
+            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
+        corrected_value = option.value
+        action_token = option.option_id
+        selected_option = option
+        link_source = True
+    else:
+        return PlainTextResponse(t("batch.packet_decision_action_unsupported"), status_code=400)
+    if not decision.field_key:
+        return PlainTextResponse(
+            t("batch.packet_decision_document_control_required"),
+            status_code=409,
+        )
+
+    reviewer_id = _reviewer_identity(session)
+    idempotency_key = (
+        f"packet-decision:{decision.decision_id}:{action}:{action_token}:{expected_revision}"
+    )
+    updated_queue = job.packet_review_queue
+    correction_events = []
+    try:
+        if link_source:
+            source = selected_option.source
+            source_reference = ReviewCommandSourceReference(
+                document_id=source.document_id,
+                page_number=source.page_number,
+                table_id=source.table_id,
+                row_number=source.row_number,
+                line_number=source.line_number,
+                character_span=source.character_span,
+                observation_ids=source.observation_ids,
+            )
+            append_packet_review_command(
+                job,
+                actor_id=reviewer_id,
+                expected_revision=expected_revision,
+                command_type=ReviewCommandType.LINK_GOODS_ROW_SOURCE,
+                target_id=decision.target_id,
+                field_key=decision.field_key,
+                reason=t("batch.packet_decision_audit_reason"),
+                observation_ids=source.observation_ids,
+                explicit_source_references=(source_reference,),
+                idempotency_key=idempotency_key,
+            )
+            correction_events.append(
+                HumanCorrectionEvent(
+                    correction_id=idempotency_key,
+                    packet_id=job.job_id,
+                    document_id=source.document_id,
+                    filename=selected_option.document_label,
+                    source_page_number=source.page_number,
+                    field_key=decision.field_key,
+                    old_value="source link missing",
+                    new_value="source linked",
+                    correction_type="edit",
+                    issue_id=decision.issue_ids[0],
+                    source_excerpt=source.excerpt,
+                    user_id=reviewer_id,
+                )
+            )
+        else:
+            for index, issue_id in enumerate(decision.issue_ids, start=1):
+                updated_queue, event = apply_review_queue_action(
+                    updated_queue,
+                    issue_id=issue_id,
+                    action="edit",
+                    correction_id=f"{idempotency_key}:{index}",
+                    packet_id=job.job_id,
+                    corrected_value=corrected_value,
+                    user_id=reviewer_id,
+                )
+                correction_events.append(event)
+        if selected_option is not None:
+            correction_events = [
+                event.model_copy(
+                    update={
+                        "document_id": selected_option.source.document_id,
+                        "filename": selected_option.document_label,
+                        "source_page_number": selected_option.source.page_number,
+                    }
+                )
+                for event in correction_events
+            ]
+        job.packet_review_queue = updated_queue
+        if not link_source:
+            append_packet_review_command(
+                job,
+                actor_id=reviewer_id,
+                expected_revision=expected_revision,
+                command_type=ReviewCommandType.CORRECT_FACT,
+                target_id=decision.target_id or decision.field_key,
+                field_key=decision.field_key,
+                reason=t("batch.packet_decision_audit_reason"),
+                after_value=corrected_value,
+                observation_ids=(
+                    selected_option.source.observation_ids
+                    if selected_option is not None
+                    else ()
+                ),
+                idempotency_key=idempotency_key,
+            )
+    except ReviewRevisionConflict as exc:
+        latest = _authorized_batch_job(job_id, session) or job
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(
+                        latest, artifact_loader=_ocr_layout_artifact_store.load
+                    ),
+                    stale_expected_revision=exc.expected_revision,
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    except (ValueError, PermissionError) as exc:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
+                    error=str(exc),
+                )
+            ),
+            media_type="text/html",
+            status_code=400,
+        )
+
+    for event in correction_events:
+        job.human_correction_events = append_human_correction_event(
+            job.human_correction_events,
+            event,
+        )
+    if job.status in {
+        JobStatus.COMPLETE,
+        JobStatus.PROCESSING,
+        JobStatus.BLOCKED_BEFORE_DECISION,
+    }:
+        job.status = JobStatus.AWAITING_REVIEW
+    try:
+        batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
+    except RuntimeError as exc:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
+                    error=str(exc),
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    return render_packet_review_surface(
+        build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
     )
 
 
@@ -8542,48 +9395,10 @@ async def post(request, job_id: str, session=None):
             JobStatus.BLOCKED_BEFORE_DECISION,
         }:
             job.status = JobStatus.AWAITING_REVIEW
-        auto_handoff = False
-        if not packet_review_has_unresolved_actions(job):
-            approval_gate = build_material_approval_gate(job)
-            if approval_gate.can_approve:
-                approval_revision = (
-                    job.packet_review_command_log.revision
-                    if job.packet_review_command_log is not None
-                    else job.packet_snapshot_ledger.current_snapshot.command_log_position
-                )
-                append_packet_review_command(
-                    job,
-                    actor_id=reviewer_id,
-                    expected_revision=approval_revision,
-                    command_type=ReviewCommandType.APPROVE_DOMAIN,
-                    target_id="packet",
-                    reason="Reviewer completed all relevant packet review actions.",
-                    idempotency_key=f"{correction_id}:auto-approve",
-                )
-                job.error = None
-                auto_handoff = True
         batch_processor.save_reviewed_job(
             job,
             expected_revision=modern_expected_revision,
         )
-        if auto_handoff:
-            try:
-                batch_processor.schedule_approved_job_resume(
-                    job.job_id,
-                    owner_id=job.owner_id,
-                    tenant_id=job.tenant_id,
-                )
-            except RuntimeError as exc:
-                return Response(
-                    content=to_xml(PacketReviewSummaryPanel(job, error=str(exc))),
-                    media_type="text/html",
-                    status_code=409,
-                )
-            return Response(
-                content="",
-                media_type="text/html",
-                headers={"HX-Redirect": f"/batch/status/{job_id}"},
-            )
     else:
         _save_authorized_batch_job(job)
     logger.info(
@@ -8793,16 +9608,28 @@ def get(job_id: str, session=None):
     )
 
 
-@rt("/batch/export/{job_id}/xml")
-def get(request, job_id: str, session=None):
+def _bg415a_xml_export_enabled() -> bool:
+    """Return whether the guarded local BG415A draft flow is enabled."""
+
     from customs_assistant.core.config import get_config
 
-    if not getattr(get_config(), "feature_xml_export", False):
-        return PlainTextResponse(
-            content="XML export is not available in this build. Planned for Q3 2026.",
-            media_type="text/plain",
-            status_code=404,
-        )
+    return bool(getattr(get_config(), "feature_xml_export", False))
+
+
+def _bg415a_xml_export_unavailable() -> PlainTextResponse:
+    """Return the shared feature-flag response for every BG415A route."""
+
+    return PlainTextResponse(
+        content="XML export is not available in this build. Planned for Q3 2026.",
+        media_type="text/plain",
+        status_code=404,
+    )
+
+
+@rt("/batch/export/{job_id}/xml")
+def get(request, job_id: str, session=None):
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     job = _authorized_batch_job(job_id, session)
     if not job:
@@ -8826,6 +9653,11 @@ def get(request, job_id: str, session=None):
             owner_id=job.owner_id,
             tenant_id=job.tenant_id,
         )
+        if _bg415a_snapshot_is_stale(job, declaration_snapshot):
+            return PlainTextResponse(
+                "Declaration snapshot is stale. Create and approve a new snapshot.",
+                status_code=409,
+            )
         result = export_approved_bg415a_snapshot(
             store=snapshot_store, snapshot_id=snapshot_id,
             owner_id=job.owner_id, tenant_id=job.tenant_id,
@@ -8860,81 +9692,130 @@ def get(request, job_id: str, session=None):
 
 
 @rt("/batch/export/{job_id}/xml/setup")
-def get(job_id: str, session=None):
+def get(request, job_id: str, session=None):
     """Render the guided BG415A XML setup and readiness review screen."""
 
-    from customs_assistant.core.config import get_config
-
-    if not getattr(get_config(), "feature_xml_export", False):
-        return PlainTextResponse(
-            content="XML export is not available in this build. Planned for Q3 2026.",
-            media_type="text/plain",
-            status_code=404,
-        )
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 
     readiness_check = _bg415a_export_readiness_for_job(job)
-    return _bg415a_xml_setup_page(job, readiness_check)
+    return _bg415a_xml_setup_page(
+        job,
+        readiness_check,
+        actor_id=_session_id_from_mapping(session),
+        selected_snapshot_id=request.query_params.get("snapshot_id"),
+    )
 
 
 @rt("/batch/export/{job_id}/xml/acknowledgements")
 async def post(request, job_id: str, session=None):
     """Durably acknowledge review warnings for one exact approved snapshot."""
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
     job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
     form = await request.form()
+    return_to_setup = _parse_review_bool(form.get("return_to_setup"))
+    if return_to_setup and not _parse_review_bool(form.get("acknowledge_draft")):
+        return PlainTextResponse("Draft acknowledgement confirmation is required", status_code=422)
     snapshot_id = str(form.get("snapshot_id", "")).strip()
     snapshot_sha256 = str(form.get("snapshot_sha256", "")).strip()
     if not snapshot_id or not snapshot_sha256:
-        return PlainTextResponse("snapshot_id and snapshot_sha256 are required", status_code=422)
+        return PlainTextResponse(
+            "snapshot_id and snapshot_sha256 are required",
+            status_code=422,
+        )
     store = _bg415a_snapshot_export_store()
     try:
         snapshot = store.get_snapshot(snapshot_id, owner_id=job.owner_id, tenant_id=job.tenant_id)
         if snapshot.packet_id != job_id:
             raise PermissionError
-        acknowledgement_id = f"bg415a-ack:{snapshot_id}:{uuid.uuid4().hex}"
+        acknowledgement_id = str(form.get("acknowledgement_id", "")).strip() or (
+            f"bg415a-ack:{snapshot_id}:{uuid.uuid4().hex}"
+        )
         if snapshot.content_sha256 != snapshot_sha256:
             raise ValueError("snapshot hash changed")
-        store.record_acknowledgement(
+        if _bg415a_snapshot_is_stale(job, snapshot):
+            raise ValueError("snapshot is stale")
+        acknowledgement = store.record_acknowledgement(
             snapshot=snapshot, actor_id=_session_id_from_mapping(session),
             acknowledgement_id=acknowledgement_id,
         )
     except (KeyError, PermissionError, ValueError):
         return PlainTextResponse("Approved declaration snapshot not found or changed", status_code=409)
+    if return_to_setup:
+        return RedirectResponse(
+            url=(
+                f"/batch/export/{job_id}/xml/setup?snapshot_id={snapshot_id}"
+                f"&acknowledgement_id={acknowledgement.acknowledgement_id}"
+            ),
+            status_code=303,
+        )
     return Response(
-        content=json.dumps({"acknowledgement_id": acknowledgement_id, "snapshot_id": snapshot_id}),
+        content=json.dumps(
+            {
+                "acknowledgement_id": acknowledgement.acknowledgement_id,
+                "snapshot_id": snapshot_id,
+                "approval_id": acknowledgement.approval_id,
+            }
+        ),
         media_type="application/json", status_code=201,
     )
 
 
 @rt("/batch/export/{job_id}/xml/snapshots")
-async def post(job_id: str, session=None):
+async def post(request, job_id: str, session=None):
     """Create and persist an unapproved declaration draft from authoritative reviewed state."""
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
     job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
+    form = await request.form()
     try:
-        draft = _build_bg415a_declaration_draft(job)
+        requested_snapshot_id = str(form.get("snapshot_id", "")).strip() or None
         store = _bg415a_snapshot_export_store()
-        store.save_snapshot(draft)
+        if requested_snapshot_id:
+            try:
+                draft = store.get_snapshot(
+                    requested_snapshot_id,
+                    owner_id=job.owner_id,
+                    tenant_id=job.tenant_id,
+                )
+                if draft.packet_id != job_id:
+                    raise PermissionError("declaration snapshot belongs to another packet")
+            except KeyError:
+                draft = _build_bg415a_declaration_draft(job, snapshot_id=requested_snapshot_id)
+                store.save_snapshot(draft)
+        else:
+            draft = _build_bg415a_declaration_draft(job)
+            store.save_snapshot(draft)
         persisted = store.get_snapshot(
             draft.snapshot_id, owner_id=draft.owner_id, tenant_id=draft.tenant_id
         )
         if persisted.content_sha256 != draft.content_sha256 or persisted.domain_readiness != draft.domain_readiness:
             raise RuntimeError("declaration snapshot did not round-trip exactly")
         draft = persisted
-    except (RuntimeError, ValueError, TypeError) as exc:
+    except (KeyError, PermissionError, RuntimeError, ValueError, TypeError) as exc:
         return PlainTextResponse(f"Declaration snapshot could not be created: {exc}", status_code=409)
+    if _parse_review_bool(form.get("return_to_setup")):
+        return RedirectResponse(
+            url=f"/batch/export/{job_id}/xml/setup?snapshot_id={draft.snapshot_id}",
+            status_code=303,
+        )
     return Response(content=draft.model_dump_json(), media_type="application/json", status_code=201)
 
 
 @rt("/batch/export/{job_id}/xml/snapshots/{snapshot_id}/approve")
 async def post(request, job_id: str, snapshot_id: str, session=None):
     """Approve one exact declaration draft hash against the current packet ledger."""
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
     job = _authorized_batch_job(job_id, session)
     if not job or job.packet_snapshot_ledger is None:
         return PlainTextResponse("Approved packet snapshot not found", status_code=404)
@@ -8966,10 +9847,19 @@ async def post(request, job_id: str, snapshot_id: str, session=None):
         )
     except (KeyError, PermissionError, ValueError) as exc:
         return PlainTextResponse(f"Declaration approval rejected: {exc}", status_code=409)
+    if _parse_review_bool(form.get("return_to_setup")):
+        return RedirectResponse(
+            url=f"/batch/export/{job_id}/xml/setup?snapshot_id={snapshot_id}",
+            status_code=303,
+        )
     return Response(content=approval.model_dump_json(), media_type="application/json", status_code=201)
 
 
-def _build_bg415a_declaration_draft(job: BatchJob):
+def _build_bg415a_declaration_draft(
+    job: BatchJob,
+    *,
+    snapshot_id: str | None = None,
+):
     """Project one immutable declaration draft from current reviewed job contracts."""
     from customs_assistant.batch.domain_dossiers import build_snapshot_bound_domain_dossiers
     from customs_assistant.batch.domain_readiness import (
@@ -9045,7 +9935,7 @@ def _build_bg415a_declaration_draft(job: BatchJob):
     )
     required = ("bg415a_mapping", "xsd")
     return DraftDeclarationSnapshot.build(
-        snapshot_id=f"declaration:{job.job_id}:{uuid.uuid4().hex}", packet_id=job.job_id,
+        snapshot_id=snapshot_id or f"declaration:{job.job_id}:{uuid.uuid4().hex}", packet_id=job.job_id,
         owner_id=job.owner_id, tenant_id=job.tenant_id,
         packet_snapshot_id=packet.snapshot_id, packet_snapshot_sha256=packet.content_sha256,
         normalized_lines=lines,
@@ -9097,6 +9987,9 @@ def _bg415a_duty_result_binding(job: BatchJob):
 @rt("/batch/export/{job_id}/xml/setup")
 async def post(request, job_id: str, session=None):
     """Save reviewer-entered BG415A setup values for a batch job."""
+
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     from pydantic import ValidationError
 
@@ -9175,14 +10068,8 @@ async def post(request, job_id: str, session=None):
 def get(job_id: str, session=None):
     """Return BG415A draft XML readiness JSON without generating XML bytes."""
 
-    from customs_assistant.core.config import get_config
-
-    if not getattr(get_config(), "feature_xml_export", False):
-        return PlainTextResponse(
-            content="XML export is not available in this build. Planned for Q3 2026.",
-            media_type="text/plain",
-            status_code=404,
-        )
+    if not _bg415a_xml_export_enabled():
+        return _bg415a_xml_export_unavailable()
 
     job = _authorized_batch_job(job_id, session)
     if not job:
@@ -9219,18 +10106,17 @@ def _bg415a_export_readiness_for_job(job: BatchJob):
 def _canonical_bg415a_readiness_for_job(job: BatchJob, readiness_check, *, xsd_validation=None):
     """Merge BG415A mapper/XSD checks into the one packet readiness response."""
 
-    from customs_assistant.batch.domain_readiness import (
-        adapt_bg415a,
-        build_batch_job_readiness,
-        replace_readiness_states,
-    )
+    from customs_assistant.batch.domain_readiness import adapt_bg415a, replace_readiness_states
 
     aggregate = job.domain_readiness
     ledger = job.packet_snapshot_ledger
     if ledger is not None:
         snapshot = ledger.current_snapshot
-        if aggregate is None or aggregate.input_snapshot_sha256 != snapshot.content_sha256:
-            aggregate = build_batch_job_readiness(job, snapshot)
+        # Reviewer approvals can change while the immutable packet snapshot
+        # remains the same.  Always rebuild so XML gating consumes the latest
+        # exact, snapshot-bound approvals instead of a cached producer state.
+        aggregate = build_batch_job_readiness(job, snapshot)
+        job.domain_readiness = aggregate
     if aggregate is None:
         return None
     if xsd_validation is None:
@@ -9305,7 +10191,83 @@ def _bg415a_saved_acknowledgement_for_job(job: BatchJob) -> bool:
     return bool(getattr(state, "acknowledgement_recorded", False))
 
 
-def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
+def _bg415a_upstream_domains_are_ready(canonical_readiness) -> bool:
+    """Return whether every workflow domain owned by steps 1-3 is ready."""
+
+    if canonical_readiness is None:
+        return False
+    from customs_assistant.batch.domain_readiness import (
+        ReadinessDimension,
+        ReadinessStatus,
+    )
+
+    required = (
+        ReadinessDimension.EXTRACTION,
+        ReadinessDimension.TRIAGE_SEGMENTATION,
+        ReadinessDimension.PACKET_COMPLETENESS,
+        ReadinessDimension.REVIEW,
+        ReadinessDimension.DECLARATION_LINES,
+        ReadinessDimension.CLASSIFICATION,
+        ReadinessDimension.ORIGIN,
+        ReadinessDimension.VALUATION,
+        ReadinessDimension.DUTY,
+        ReadinessDimension.TARIC_NTM,
+    )
+    try:
+        return all(
+            canonical_readiness.state_for(dimension).status is ReadinessStatus.READY
+            for dimension in required
+        )
+    except (AttributeError, StopIteration):
+        return False
+
+
+def _bg415a_upstream_gate_page(job: BatchJob) -> object:
+    """Render a single safe return path when earlier workflow work remains."""
+
+    return Div(
+        WorkflowHeader("declaration", job_id=job.job_id, job=job),
+        Div(
+            Div(
+                I(
+                    cls="bi bi-exclamation-triangle-fill",
+                    style="font-size:28px; color:#B45309;",
+                    aria_hidden="true",
+                ),
+                H2(
+                    "Има нерешени проблеми в предходни стъпки.",
+                    style="font-size:20px; color:#0F172A; margin:16px 0 8px;",
+                ),
+                P(
+                    "Върнете се към класификацията и стойността, за да ги разрешите преди генериране на XML.",
+                    style="font-size:14px; color:#475569; margin:0 0 20px;",
+                ),
+                A(
+                    I(cls="bi bi-arrow-left me-2", aria_hidden="true"),
+                    "Върни се към Класификация и Стойност",
+                    href=f"/batch/review/{job.job_id}",
+                    cls="btn btn-primary",
+                ),
+                style=(
+                    "max-width:640px; margin:64px auto; padding:32px; text-align:center; "
+                    "background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; "
+                    "box-shadow:0 1px 2px rgba(0,0,0,.05);"
+                ),
+                data_bg415a_upstream_gate="true",
+            ),
+            cls="workflow-content",
+        ),
+        cls="batch-container animate-in",
+    )
+
+
+def _bg415a_xml_setup_page(
+    job: BatchJob,
+    readiness_check,
+    *,
+    actor_id: str,
+    selected_snapshot_id: str | None = None,
+) -> object:
     """Render the BG415A setup work surface."""
 
     from customs_assistant.misv.bg415a.job_adapter import (
@@ -9322,79 +10284,67 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
         readiness_check.readiness,
         field_sources=field_sources,
     )
+    invalid_input_names = _bg415a_invalid_input_names(readiness_view)
     canonical_readiness = _canonical_bg415a_readiness_for_job(job, readiness_check)
-    status_style = _bg415a_status_style(readiness_view.status.value)
-    can_download = readiness_view.can_download and (
-        canonical_readiness is None
-        or canonical_readiness.download_readiness(
+    can_create_snapshot = readiness_view.can_download and canonical_readiness is not None and (
+        canonical_readiness.download_readiness(
             DeclarationDownloadMode.REVIEW_DRAFT,
-            acknowledged=_bg415a_saved_acknowledgement_for_job(job),
+            acknowledged=True,
         ).can_download
     )
-    # This surface does not yet carry immutable snapshot/approval IDs. Keep the
-    # link unavailable instead of constructing the obsolete mutable-job query.
-    download_href = "#"
-    can_download = False
+    if not _bg415a_upstream_domains_are_ready(canonical_readiness):
+        return _bg415a_upstream_gate_page(job)
 
     return Div(
-        WorkflowHeader("review"),
+        WorkflowHeader("declaration", job_id=job.job_id, job=job),
         Div(
             Div(
                 Div(
                     Div(
-                        Span(readiness_view.title, style=status_style, cls="me-2"),
                         Span(
-                            readiness_view.summary,
+                            "Всички данни от предходните стъпки са потвърдени",
+                            style=_bg415a_status_style("ready_for_draft_export"),
+                            cls="me-2",
+                        ),
+                        Span(
+                            "Попълнете липсващите данни за декларацията и запазете настройките.",
                             style="color:#334155; font-size:14px;",
                         ),
                         cls="d-flex align-items-center gap-2 flex-wrap",
                     ),
-                    Div(
-                        A(
-                            I(cls="bi bi-braces me-2"),
-                            "Readiness JSON",
-                            href=f"/batch/export/{job.job_id}/xml/readiness",
-                            cls="btn btn-outline-secondary btn-sm",
-                        ),
-                        A(
-                            I(cls="bi bi-download me-2"),
-                            "Download XML draft",
-                            href=download_href if can_download else "#",
-                            cls=(
-                                "btn btn-primary btn-sm"
-                                if can_download
-                                else "btn btn-primary btn-sm disabled"
-                            ),
-                            aria_disabled="false" if can_download else "true",
-                        ),
-                        cls="d-flex gap-2",
-                    ),
                     cls="d-flex justify-content-between align-items-start gap-3 mb-3",
+                ),
+                A(
+                    I(cls="bi bi-arrow-left me-2", aria_hidden="true"),
+                    "Върни се към Класификация и Стойност",
+                    href=f"/batch/review/{job.job_id}",
+                    cls="btn btn-outline-secondary btn-sm mb-3",
+                ),
+                _bg415a_declaration_snapshot_panel(
+                    job,
+                    actor_id=actor_id,
+                    selected_snapshot_id=selected_snapshot_id,
+                    can_create_snapshot=can_create_snapshot,
+                    blocking_count=readiness_view.blocking_count,
                 ),
                 Form(
                     Div(
-                        Div(
-                            *(
-                                [_bg415a_domain_readiness_panel(canonical_readiness)]
-                                if canonical_readiness is not None
-                                else []
-                            ),
-                            _bg415a_readiness_panel(readiness_view),
-                            cls="d-flex flex-column gap-3",
+                        _bg415a_profile_panel(
+                            state,
+                            _bg415a_stored_profiles(job.owner_id),
+                            invalid_input_names=invalid_input_names,
                         ),
-                        Div(
-                            _bg415a_profile_panel(
-                                state, _bg415a_stored_profiles(job.owner_id)
-                            ),
-                            _bg415a_declaration_panel(job, state),
-                            _bg415a_procedure_panel(state),
-                            _bg415a_line_items_panel(job),
-                            cls="d-flex flex-column gap-3",
+                        _bg415a_declaration_panel(
+                            job,
+                            state,
+                            invalid_input_names=invalid_input_names,
                         ),
-                        style=(
-                            "display:grid; grid-template-columns:minmax(300px, 420px) "
-                            "minmax(0, 1fr); gap:24px; align-items:start;"
+                        _bg415a_procedure_panel(
+                            state,
+                            invalid_input_names=invalid_input_names,
                         ),
+                        _bg415a_line_items_panel(job),
+                        cls="d-flex flex-column gap-3",
                     ),
                     Div(
                         Label(
@@ -9405,17 +10355,31 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
                                 checked=state.acknowledgement_recorded,
                                 cls="form-check-input me-2",
                             ),
-                            "I understand this is an unsigned local draft and not a customs submission.",
+                            "Разбирам, че това е неподписана локална чернова, а не митническо подаване.",
                             cls="form-check-label",
                         ),
                         Button(
                             I(cls="bi bi-save me-2"),
-                            "Save BG415A setup",
+                            "Запази настройките",
                             type="submit",
-                            cls="btn btn-primary",
+                            id="bg415a-save-setup",
+                            disabled=bool(invalid_input_names),
+                            aria_disabled="true" if invalid_input_names else "false",
+                            cls=(
+                                "btn btn-primary opacity-50"
+                                if invalid_input_names
+                                else "btn btn-primary"
+                            ),
+                            style=(
+                                "cursor:not-allowed;"
+                                if invalid_input_names
+                                else ""
+                            ),
                         ),
                         cls="d-flex justify-content-between align-items-center mt-3",
                     ),
+                    _bg415a_inline_validation_script(),
+                    id="bg415a-setup-form",
                     method="post",
                     action=f"/batch/export/{job.job_id}/xml/setup",
                 ),
@@ -9428,6 +10392,232 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
         ),
         cls="batch-container animate-in",
     )
+
+
+def _bg415a_declaration_snapshot_panel(
+    job: BatchJob,
+    *,
+    actor_id: str,
+    selected_snapshot_id: str | None,
+    can_create_snapshot: bool,
+    blocking_count: int,
+) -> object:
+    """Render the immutable BG415A snapshot, approval, and download sequence."""
+
+    try:
+        store = _bg415a_snapshot_export_store()
+        snapshots = store.snapshots_for_packet(
+            job.job_id,
+            owner_id=job.owner_id,
+            tenant_id=job.tenant_id,
+        )
+    except (OSError, RuntimeError, ValueError):
+        snapshots = ()
+        store = None
+    selected = next(
+        (snapshot for snapshot in snapshots if snapshot.snapshot_id == selected_snapshot_id),
+        snapshots[0] if snapshots else None,
+    )
+    history = [
+        Li(
+            A(
+                snapshot.snapshot_id,
+                href=(
+                    f"/batch/export/{job.job_id}/xml/setup?snapshot_id="
+                    f"{snapshot.snapshot_id}"
+                ),
+            ),
+            Span(
+                " текуща" if not _bg415a_snapshot_is_stale(job, snapshot) else " остаряла",
+                cls="text-muted ms-2",
+            ),
+            cls="small",
+        )
+        for snapshot in snapshots
+    ]
+    new_snapshot_id = f"declaration:{job.job_id}:{uuid.uuid4().hex}"
+    creation_action = (
+        Form(
+            Input(type="hidden", name="snapshot_id", value=new_snapshot_id),
+            Input(type="hidden", name="return_to_setup", value="true"),
+            Button(
+                I(cls="bi bi-plus-circle me-2"),
+                "Създай XML чернова",
+                type="submit",
+                cls="btn btn-primary btn-sm",
+            ),
+            method="post",
+            action=f"/batch/export/{job.job_id}/xml/snapshots",
+            cls="d-inline",
+        )
+        if can_create_snapshot
+        else Div(
+            Strong(
+                f"XML черновата е недостъпна — остават {blocking_count} задължителни полета"
+            ),
+            A("Попълни полетата", href="#bg415a-profile", cls="small ms-2"),
+            cls="alert alert-warning py-2 mb-3",
+            role="status",
+        )
+    )
+    details: list[object] = [
+        H3("XML чернови на декларацията", cls="h6 mb-2"),
+        P(
+            "Само неподписана локална чернова. Създаването, одобряването или изтеглянето не я подава към МИСВ.",
+            cls="small text-muted mb-3",
+        ),
+        creation_action,
+    ]
+    if history:
+        details.append(Ul(*history, cls="mb-3 ps-3"))
+    if selected is not None and store is not None:
+        stale = _bg415a_snapshot_is_stale(job, selected)
+        header = selected.metadata_profile_data.get("message_header", {})
+        created_at = header.get("preparation_date_and_time") if isinstance(header, dict) else None
+        details.extend(
+            [
+                Div(
+                    Strong("Избрана чернова"),
+                    P(selected.snapshot_id, cls="font-monospace small mb-1"),
+                    P(selected.content_sha256, cls="font-monospace small mb-1"),
+                    P(
+                        f"Създадена: {created_at or 'записана в неизменна чернова'} · "
+                        f"Изходен пакет: {selected.packet_snapshot_id} · "
+                        f"Редове: {len(selected.normalized_lines)}",
+                        cls="small text-muted mb-2",
+                    ),
+                    cls="border rounded p-3 mb-3",
+                )
+            ]
+        )
+        if stale:
+            details.append(
+                Div(
+                    "Тази чернова е остаряла спрямо текущия прегледан пакет. Създайте и одобрете нова.",
+                    cls="alert alert-warning py-2",
+                    role="status",
+                )
+            )
+        else:
+            approval = store.active_approval(selected)
+            if approval is None:
+                details.append(
+                    Form(
+                        Input(type="hidden", name="snapshot_sha256", value=selected.content_sha256),
+                        Input(type="hidden", name="reason", value="Reviewer approved declaration draft"),
+                        Input(type="hidden", name="return_to_setup", value="true"),
+                        Button("Одобри тази XML чернова", type="submit", cls="btn btn-outline-primary btn-sm"),
+                        method="post",
+                        action=(
+                            f"/batch/export/{job.job_id}/xml/snapshots/"
+                            f"{selected.snapshot_id}/approve"
+                        ),
+                        cls="mb-3",
+                    )
+                )
+            else:
+                details.append(
+                    P(
+                        f"Одобрена от {approval.actor_id} на {approval.approved_at.isoformat()}",
+                        cls="small text-success",
+                    )
+                )
+                acknowledgement = store.latest_acknowledgement(
+                    snapshot=selected,
+                    actor_id=actor_id,
+                )
+                if acknowledgement is None:
+                    details.append(
+                        Form(
+                            Input(type="hidden", name="snapshot_id", value=selected.snapshot_id),
+                            Input(type="hidden", name="snapshot_sha256", value=selected.content_sha256),
+                            Input(
+                                type="hidden",
+                                name="acknowledgement_id",
+                                value=f"bg415a-ack:{selected.snapshot_id}:{uuid.uuid4().hex}",
+                            ),
+                            Input(type="hidden", name="return_to_setup", value="true"),
+                            Label(
+                                Input(
+                                    type="checkbox",
+                                    name="acknowledge_draft",
+                                    value="true",
+                                    required=True,
+                                    cls="form-check-input me-2",
+                                ),
+                                "Потвърждавам, че това е неподписана локална чернова, а не митническо подаване.",
+                                cls="form-check-label small",
+                            ),
+                            Button("Потвърди статуса на черновата", type="submit", cls="btn btn-outline-primary btn-sm ms-2"),
+                            method="post",
+                            action=f"/batch/export/{job.job_id}/xml/acknowledgements",
+                            cls="mb-3",
+                        )
+                    )
+                else:
+                    details.extend(
+                        [
+                            P(
+                                f"Потвърдена от {acknowledgement.actor_id} на {acknowledgement.created_at.isoformat()}",
+                                cls="small text-success",
+                            ),
+                            A(
+                                "Изтегли неподписаната BG415A чернова",
+                                href=(
+                                    f"/batch/export/{job.job_id}/xml?snapshot_id={selected.snapshot_id}"
+                                    f"&acknowledgement_id={acknowledgement.acknowledgement_id}"
+                                ),
+                                cls="btn btn-primary btn-sm",
+                            ),
+                        ]
+                    )
+    return Div(*details, id="bg415a-snapshot-workflow", cls="border rounded p-3 mb-4")
+
+
+def _bg415a_snapshot_is_stale(job: BatchJob, snapshot: object) -> bool:
+    """Return whether a snapshot differs from current packet or declaration setup state."""
+
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    if ledger is None or getattr(ledger, "active_approval", None) is None:
+        return True
+    try:
+        current = ledger.current_snapshot
+    except (AttributeError, ValueError):
+        return True
+    if (
+        getattr(snapshot, "packet_snapshot_id", None) != current.snapshot_id
+        or getattr(snapshot, "packet_snapshot_sha256", None) != current.content_sha256
+    ):
+        return True
+    try:
+        snapshot_metadata = snapshot.metadata_profile_data
+        message_header = snapshot_metadata.get("message_header", {})
+        generated_at = datetime.datetime.fromisoformat(
+            str(message_header["preparation_date_and_time"])
+        )
+        snapshot_mapping = snapshot.mapping_context
+        current_metadata = _bg415a_metadata_profile_payload_for_job(
+            job,
+            generated_at=generated_at,
+        )
+        current_mapping = _bg415a_mapping_context_for_job(job)
+        if current_metadata is None:
+            return True
+        current_inputs = {
+            "metadata": current_metadata,
+            "mapping_context": current_mapping.model_dump(mode="json"),
+        }
+        snapshot_inputs = {
+            "metadata": snapshot_metadata,
+            "mapping_context": snapshot_mapping.model_dump(mode="json"),
+        }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return True
+    return hashlib.sha256(
+        json.dumps(current_inputs, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest() != hashlib.sha256(
+        json.dumps(snapshot_inputs, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
 
 
 def _bg415a_stored_profiles(owner_id: str) -> list[object]:
@@ -9570,21 +10760,61 @@ def _bg415a_issue_row(issue) -> object:
     )
 
 
-def _bg415a_profile_panel(state, stored_profiles: list[object]) -> object:
+def _bg415a_invalid_input_names(readiness_view) -> set[str]:
+    """Map blocking BG415A paths to the exact editable setup inputs."""
+
+    path_to_input = {
+        "BG415A/Sender": "sender",
+        "BG415A/SenderCode": "sender_code",
+        "BG415A/Recipient": "recipient",
+        "BG415A/RecipientCode": "recipient_code",
+        "BG415A/IntConRef": "message_id",
+        "BG415A/DECHEA/Lrn": "lrn",
+        "BG415A/DECHEA/InvoiceCurrency": "invoice_currency",
+        "BG415A/DECHEA/DeclarationCode": "declaration_code",
+        "BG415A/DECHEA/DeclarationType": "declaration_type",
+        "BG415A/CUSDEC/DECLARANT": "declarant_tin",
+        "BG415A/CUSDEC/DECLARANT/TIN": "declarant_tin",
+        "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER": "importer_tin",
+        "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN": "importer_tin",
+        "BG415A/CUSDEC/EXPORTER/TIN": "exporter_tin",
+        "party_metadata.exporter_tin": "exporter_tin",
+        "BG415A/CUSDEC/LODGINGOFFICE": "lodging_office_code",
+        "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode": "lodging_office_code",
+        "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure": "requested_procedure",
+        "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure/AdditionalProcedure": "additional_procedures",
+    }
+    return {
+        input_name
+        for section in readiness_view.sections
+        for issue in section.issues
+        if issue.severity == "blocking"
+        for input_name in [path_to_input.get(issue.field_path)]
+        if input_name is not None
+    }
+
+
+def _bg415a_profile_panel(
+    state,
+    stored_profiles: list[object],
+    *,
+    invalid_input_names: set[str] | None = None,
+) -> object:
     profile = state.reviewer_profile
+    invalid = invalid_input_names or set()
     return Div(
-        H3("Profile and parties", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Профил и страни", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Div(
             Label(
-                "Reusable profile",
+                "Запазен профил",
                 cls="form-label",
                 style="font-size:12px; color:#64748B; font-weight:600;",
             ),
             Select(
-                Option("Current job values", value=""),
+                Option("Текущи стойности за пакета", value=""),
                 *[
                     Option(
-                        getattr(stored_profile, "label", "Stored profile"),
+                        getattr(stored_profile, "label", "Запазен профил"),
                         value=getattr(stored_profile, "profile_id", ""),
                         selected=(
                             getattr(stored_profile, "profile_id", "")
@@ -9598,29 +10828,29 @@ def _bg415a_profile_panel(state, stored_profiles: list[object]) -> object:
                 style="border-radius:6px;",
             ),
             P(
-                "Select a stored profile and save once to apply it to this job.",
+                "Изберете запазен профил и запазете настройките, за да го приложите към пакета.",
                 style="font-size:12px; color:#64748B; margin:6px 0 12px;",
             ),
         ),
         Input(type="hidden", name="profile_id", value=profile.profile_id),
         Div(
-            _bg415a_input("Profile label", "profile_label", profile.label),
-            _bg415a_input("Sender", "sender", profile.sender),
-            _bg415a_input("Sender code", "sender_code", profile.sender_code),
-            _bg415a_input("Recipient", "recipient", profile.recipient),
-            _bg415a_input("Recipient code", "recipient_code", profile.recipient_code),
-            _bg415a_input("Declarant name", "declarant_name", profile.declarant.name),
-            _bg415a_input("Declarant TIN/EORI", "declarant_tin", profile.declarant.tin),
-            _bg415a_input("Importer name", "importer_name", profile.importer.name),
-            _bg415a_input("Importer TIN/EORI", "importer_tin", profile.importer.tin),
-            _bg415a_input("Exporter name", "exporter_name", profile.exporter.name),
-            _bg415a_input("Exporter TIN/EORI", "exporter_tin", profile.exporter.tin),
-            _bg415a_input("Representative TIN/EORI", "representative_tin", profile.representative.tin),
+            _bg415a_input("Име на профила", "profile_label", profile.label),
+            _bg415a_input("Изпращач", "sender", profile.sender, invalid="sender" in invalid),
+            _bg415a_input("Код на изпращача", "sender_code", profile.sender_code, invalid="sender_code" in invalid),
+            _bg415a_input("Получател", "recipient", profile.recipient, invalid="recipient" in invalid),
+            _bg415a_input("Код на получателя", "recipient_code", profile.recipient_code, invalid="recipient_code" in invalid),
+            _bg415a_input("Име на декларатора", "declarant_name", profile.declarant.name),
+            _bg415a_input("TIN/EORI на декларатора", "declarant_tin", profile.declarant.tin, invalid="declarant_tin" in invalid),
+            _bg415a_input("Име на вносителя", "importer_name", profile.importer.name),
+            _bg415a_input("TIN/EORI на вносителя", "importer_tin", profile.importer.tin, invalid="importer_tin" in invalid),
+            _bg415a_input("Име на износителя", "exporter_name", profile.exporter.name),
+            _bg415a_input("TIN/EORI на износителя", "exporter_tin", profile.exporter.tin, invalid="exporter_tin" in invalid),
+            _bg415a_input("TIN/EORI на представителя", "representative_tin", profile.representative.tin),
             style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px;",
         ),
         Label(
             Input(type="checkbox", name="save_profile", value="true", cls="form-check-input me-2"),
-            "Save as reusable local profile",
+            "Запази като локален профил за повторна употреба",
             cls="form-check-label mt-3",
         ),
         id="bg415a-profile",
@@ -9628,20 +10858,26 @@ def _bg415a_profile_panel(state, stored_profiles: list[object]) -> object:
     )
 
 
-def _bg415a_declaration_panel(job: BatchJob, state) -> object:
+def _bg415a_declaration_panel(
+    job: BatchJob,
+    state,
+    *,
+    invalid_input_names: set[str] | None = None,
+) -> object:
     currency = state.invoice_currency or _first_line_currency(job)
+    invalid = invalid_input_names or set()
     return Div(
-        H3("Declaration setup", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Настройки на декларацията", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Div(
-            _bg415a_input("LRN (reviewed RBG007 reference)", "lrn", state.lrn),
-            _bg415a_input("Message ID (unique, max 14 characters)", "message_id", state.message_id),
-            _bg415a_input("Invoice currency", "invoice_currency", currency),
-            _bg415a_input("Lodging office code", "lodging_office_code", state.lodging_office_code or state.reviewer_profile.lodging_office_code),
-            _bg415a_input("Lodging office country", "lodging_office_country", state.lodging_office_country or state.reviewer_profile.lodging_office_country),
-            _bg415a_input("Incoterm", "delivery_incoterm", state.delivery_incoterm),
-            _bg415a_input("Incoterm place", "delivery_place", state.delivery_place),
-            _bg415a_input("Transport mode", "transport_mode", state.transport_mode),
-            _bg415a_input("Transport reference", "transport_reference", state.transport_reference),
+            _bg415a_input("LRN (потвърдена RBG007 референция)", "lrn", state.lrn, invalid="lrn" in invalid),
+            _bg415a_input("Идентификатор на съобщението", "message_id", state.message_id, invalid="message_id" in invalid),
+            _bg415a_input("Валута на фактурата", "invoice_currency", currency, invalid="invoice_currency" in invalid),
+            _bg415a_input("Код на митническото учреждение", "lodging_office_code", state.lodging_office_code or state.reviewer_profile.lodging_office_code, invalid="lodging_office_code" in invalid),
+            _bg415a_input("Държава на митническото учреждение", "lodging_office_country", state.lodging_office_country or state.reviewer_profile.lodging_office_country),
+            _bg415a_input("Инкотерм", "delivery_incoterm", state.delivery_incoterm),
+            _bg415a_input("Място по Инкотерм", "delivery_place", state.delivery_place),
+            _bg415a_input("Вид транспорт", "transport_mode", state.transport_mode),
+            _bg415a_input("Транспортна референция", "transport_reference", state.transport_reference),
             style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px;",
         ),
         id="bg415a-declaration",
@@ -9649,17 +10885,22 @@ def _bg415a_declaration_panel(job: BatchJob, state) -> object:
     )
 
 
-def _bg415a_procedure_panel(state) -> object:
+def _bg415a_procedure_panel(
+    state,
+    *,
+    invalid_input_names: set[str] | None = None,
+) -> object:
     template = state.procedure_template
+    invalid = invalid_input_names or set()
     return Div(
-        H3("Procedure", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Процедура", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Div(
-            _bg415a_input("Declaration code", "declaration_code", template.declaration_code),
-            _bg415a_input("Declaration type", "declaration_type", template.declaration_type),
-            _bg415a_input("Additional declaration type", "additional_declaration_type", template.additional_declaration_type),
-            _bg415a_input("Requested procedure", "requested_procedure", template.requested_procedure),
-            _bg415a_input("Previous procedure", "previous_procedure", template.previous_procedure),
-            _bg415a_input("Additional procedures", "additional_procedures", ", ".join(template.additional_procedures)),
+            _bg415a_input("Код на декларацията", "declaration_code", template.declaration_code, invalid="declaration_code" in invalid),
+            _bg415a_input("Тип на декларацията", "declaration_type", template.declaration_type, invalid="declaration_type" in invalid),
+            _bg415a_input("Допълнителен тип", "additional_declaration_type", template.additional_declaration_type),
+            _bg415a_input("Заявена процедура", "requested_procedure", template.requested_procedure, invalid="requested_procedure" in invalid),
+            _bg415a_input("Предходна процедура", "previous_procedure", template.previous_procedure),
+            _bg415a_input("Допълнителни процедури", "additional_procedures", ", ".join(template.additional_procedures), invalid="additional_procedures" in invalid),
             style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px;",
         ),
         id="bg415a-procedure",
@@ -9670,13 +10911,13 @@ def _bg415a_procedure_panel(state) -> object:
 def _bg415a_line_items_panel(job: BatchJob) -> object:
     lines = _packet_review_declaration_lines(job)
     return Div(
-        H3("Line items", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Стокови редове", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Table(
             Thead(
                 Tr(
                     *[
                         Th(label, style="font-size:12px; color:#64748B; padding:8px;")
-                        for label in ("Line", "Description", "TARIC", "Gross", "Packages", "Value", "Origin")
+                        for label in ("Ред", "Описание", "ТАРИК", "Бруто", "Опаковки", "Стойност", "Произход")
                     ]
                 )
             ),
@@ -9685,14 +10926,14 @@ def _bg415a_line_items_panel(job: BatchJob) -> object:
                     Tr(
                         Td(line.line_id, style="padding:8px; font-family:monospace;"),
                         Td(line.description, style="padding:8px;"),
-                        Td(line.hs_code or "Missing", style=_bg415a_cell_style(bool(line.hs_code))),
-                        Td(line.gross_mass or "Missing", style=_bg415a_cell_style(bool(line.gross_mass))),
+                        Td(line.hs_code or "Липсва", style=_bg415a_cell_style(bool(line.hs_code))),
+                        Td(line.gross_mass or "Липсва", style=_bg415a_cell_style(bool(line.gross_mass))),
                         Td(
-                            " ".join(part for part in (line.package_count, line.package_type) if part) or "Missing",
+                            " ".join(part for part in (line.package_count, line.package_type) if part) or "Липсва",
                             style=_bg415a_cell_style(bool(line.package_type)),
                         ),
-                        Td(f"{line.value or 'Missing'} {line.currency or ''}".strip(), style=_bg415a_cell_style(bool(line.value))),
-                        Td(line.origin_country or "Missing", style=_bg415a_cell_style(bool(line.origin_country))),
+                        Td(f"{line.value or 'Липсва'} {line.currency or ''}".strip(), style=_bg415a_cell_style(bool(line.value))),
+                        Td(line.origin_country or "Липсва", style=_bg415a_cell_style(bool(line.origin_country))),
                     )
                     for line in lines
                 ]
@@ -9704,16 +10945,78 @@ def _bg415a_line_items_panel(job: BatchJob) -> object:
     )
 
 
-def _bg415a_input(label: str, name: str, value: object | None) -> object:
+def _bg415a_input(
+    label: str,
+    name: str,
+    value: object | None,
+    *,
+    invalid: bool = False,
+) -> object:
     return Div(
         Label(label, cls="form-label", style="font-size:12px; color:#64748B; font-weight:600;"),
         Input(
             type="text",
             name=name,
             value="" if value is None else str(value),
-            cls="form-control form-control-sm",
-            style="border-radius:6px;",
+            required=invalid,
+            aria_invalid="true" if invalid else "false",
+            aria_describedby=f"bg415a-error-{name}" if invalid else None,
+            data_bg415a_required="true" if invalid else None,
+            cls=(
+                "form-control form-control-sm border-2 border-danger bg-danger-subtle"
+                if invalid
+                else "form-control form-control-sm"
+            ),
+            style=(
+                "border-radius:6px; border:2px solid #DC2626; background:#FEF2F2;"
+                if invalid
+                else "border-radius:6px;"
+            ),
         ),
+        Div(
+            "Задължително поле",
+            id=f"bg415a-error-{name}",
+            data_bg415a_error_for=name,
+            style="color:#DC2626; font-size:12px; margin-top:4px;",
+        )
+        if invalid
+        else None,
+    )
+
+
+def _bg415a_inline_validation_script() -> object:
+    """Keep the submit state synchronized with visible required inputs."""
+
+    return Script(
+        """
+        (() => {
+          const form = document.getElementById('bg415a-setup-form');
+          const submit = document.getElementById('bg415a-save-setup');
+          if (!form || !submit) return;
+          const required = Array.from(form.querySelectorAll('[data-bg415a-required="true"]'));
+          const refresh = () => {
+            let complete = true;
+            required.forEach((input) => {
+              const filled = input.value.trim().length > 0;
+              complete = complete && filled;
+              input.setAttribute('aria-invalid', filled ? 'false' : 'true');
+              input.style.border = filled ? '' : '2px solid #DC2626';
+              input.style.background = filled ? '' : '#FEF2F2';
+              const error = form.querySelector(`[data-bg415a-error-for="${input.name}"]`);
+              if (error) error.hidden = filled;
+            });
+            submit.disabled = !complete;
+            submit.setAttribute('aria-disabled', complete ? 'false' : 'true');
+            submit.classList.toggle('opacity-50', !complete);
+            submit.style.cursor = complete ? '' : 'not-allowed';
+          };
+          required.forEach((input) => {
+            input.addEventListener('input', refresh);
+            input.addEventListener('change', refresh);
+          });
+          refresh();
+        })();
+        """
     )
 
 
@@ -10027,6 +11330,88 @@ def _recalculate_override_dependencies(item: ProcessedLineItem) -> None:
         duty_base = item.invoice_value
     if duty_base is not None:
         item.duty_amount = round(float(duty_base) * float(item.duty_rate) / 100, 2)
+
+
+def _bind_reviewer_domain_artifacts(
+    job: BatchJob,
+    *,
+    kinds: set[DerivedArtifactKind],
+) -> None:
+    """Bind reviewer-produced domain results to the approved packet snapshot."""
+
+    ledger = job.packet_snapshot_ledger
+    handoff = job.approved_extraction_handoff
+    if (
+        ledger is None
+        or not ledger.snapshots
+        or handoff is None
+        or handoff.line_set_sha256 is None
+    ):
+        return
+    snapshot = ledger.current_snapshot
+    if (
+        handoff.snapshot_id != snapshot.snapshot_id
+        or handoff.snapshot_sha256 != snapshot.content_sha256
+    ):
+        return
+    retained = [artifact for artifact in job.derived_snapshot_artifacts if artifact.kind not in kinds]
+    for kind in sorted(kinds, key=lambda value: value.value):
+        retained.append(
+            DerivedArtifact(
+                artifact_id=(
+                    f"{snapshot.snapshot_id}:{handoff.line_set_sha256}:"
+                    f"reviewer:{kind.value}"
+                ),
+                kind=kind,
+                input_snapshot_id=snapshot.snapshot_id,
+                input_snapshot_sha256=snapshot.content_sha256,
+                dependency_sha256=handoff.line_set_sha256,
+                algorithm_version="reviewer_override.v1",
+            )
+        )
+    job.derived_snapshot_artifacts = sorted(
+        retained,
+        key=lambda artifact: (artifact.input_snapshot_id, artifact.kind.value, artifact.artifact_id),
+    )
+
+
+def _reviewer_decision_id(job: BatchJob, *, line_id: str, domain: str) -> str:
+    """Return a stable decision identity for a manual value on this snapshot."""
+
+    ledger = job.packet_snapshot_ledger
+    snapshot_id = ledger.current_snapshot.snapshot_id if ledger and ledger.snapshots else job.job_id
+    return f"reviewer:{snapshot_id}:{line_id}:{domain}"
+
+
+def _finalize_reviewer_duty_treatment(item: ProcessedLineItem) -> None:
+    """Make an explicitly entered rate an auditable final treatment decision."""
+
+    if item.duty_rate_override is None:
+        return
+    _recalculate_override_dependencies(item)
+    movement_document = getattr(item.duty_treatment_result, "movement_free_circulation_document", None)
+    duty_rate = Decimal(str(item.duty_rate_override))
+    duty_amount = (
+        Decimal(str(item.duty_amount)) if item.duty_amount is not None else None
+    )
+    item.duty_treatment_result = DutyTreatmentResult(
+        line_id=str(item.line_id or ""),
+        route="manual_review",
+        status="selected",
+        treatment_name="Reviewer-entered duty treatment",
+        duty_rate=duty_rate,
+        duty_amount=duty_amount,
+        treatment_basis="Reviewer-entered duty rate",
+        measure_source="reviewer_override",
+        evidence_used=["reviewer_entered_rate"],
+        review_required=False,
+        non_preferential_origin_country=item.origin_country or None,
+        movement_free_circulation_document=movement_document,
+        preference_needs_review=False,
+        duty_due_final=duty_amount,
+    )
+    item.duty_rate = float(duty_rate)
+    item.duty_amount = float(duty_amount) if duty_amount is not None else None
 
 
 def _grid_row_update_script(idx: int, item: ProcessedLineItem) -> object:
@@ -10823,6 +12208,17 @@ def _apply_valuation_adjustment_overrides(
     changed = False
     resolved_blocker_markers: set[str] = set()
     for collection_name in ("additions", "deductions"):
+        for adjustment in review.get(collection_name, []) or []:
+            if not isinstance(adjustment, dict):
+                continue
+            status = str(adjustment.get("status") or "").strip().lower()
+            source_state = str(adjustment.get("source_state") or "").strip().lower()
+            if status != "not_applicable" and source_state != "not_applicable":
+                continue
+            adjustment_key = str(adjustment.get("key") or "").strip().lower()
+            if adjustment_key:
+                resolved_blocker_markers.add(adjustment_key)
+    for collection_name in ("additions", "deductions"):
         adjustments = review.get(collection_name)
         if not isinstance(adjustments, list):
             continue
@@ -10888,9 +12284,6 @@ def _apply_valuation_adjustment_overrides(
             item.valuation_override_records.append(record)
             changed = True
 
-    if not changed:
-        return False
-
     if resolved_blocker_markers:
         def still_unresolved(value: object) -> bool:
             """Return whether text does not name a resolved adjustment."""
@@ -10904,18 +12297,53 @@ def _apply_valuation_adjustment_overrides(
                 marker in normalized for marker in resolved_blocker_markers
             )
 
+        prior_blocking_reasons = list(review.get("blocking_reasons", []) or [])
+        prior_missing_information = list(item.missing_information)
+        prior_assumptions = list(item.valuation_review_required_assumptions)
         review["blocking_reasons"] = [
             reason
-            for reason in review.get("blocking_reasons", []) or []
+            for reason in prior_blocking_reasons
             if still_unresolved(reason)
         ]
         item.missing_information = [
             value for value in item.missing_information if still_unresolved(value)
         ]
+        item.valuation_review_required_assumptions = [
+            value
+            for value in item.valuation_review_required_assumptions
+            if still_unresolved(value)
+        ]
+        changed = changed or any(
+            (
+                prior_blocking_reasons != review["blocking_reasons"],
+                prior_missing_information != item.missing_information,
+                prior_assumptions != item.valuation_review_required_assumptions,
+            )
+        )
+
+    current_method = str(item.valuation_method_used or "").strip().casefold()
+    placeholder_methods = {
+        "",
+        "not checked",
+        "not_checked",
+        "requires input",
+        "requires_input",
+        "requires more information",
+        "requires_more_information",
+    }
+    normalize_method = (
+        current_method in placeholder_methods
+        and (item.customs_value is not None or item.invoice_value is not None)
+    )
+    if not changed and not normalize_method:
+        return False
 
     try:
         item.valuation_cascade_review = ValuationCascadeReview.model_validate(review)
         _recalculate_customs_value_from_review(item)
+        if normalize_method:
+            item.valuation_method_used = str(review.get("selected_method_code") or "A")
+            changed = True
         for record in item.valuation_override_records:
             if record.recalculation_status == "pending":
                 record.recalculation_status = "completed"
@@ -11111,6 +12539,7 @@ async def post(request, job_id: str, idx: int, session=None):
     duty_rate = _parse_optional_float(_form_text(form, "duty_rate"))
     duty_amount = _parse_optional_float(_form_text(form, "duty_amount"))
     currency = _clean_optional_text(_form_text(form, "currency"))
+    currency_changed = bool(currency) and currency.upper() != original_currency
     new_origin_country = origin_country or ""
     origin_changed = new_origin_country != original_origin_country
     duty_rate_changed = not _same_optional_float(duty_rate, original_duty_rate)
@@ -11178,6 +12607,15 @@ async def post(request, job_id: str, idx: int, session=None):
         )
         item = await recompute_batch_item_after_origin_change(item, job, language)
         job.items[idx] = item
+        # Recalculation may reproduce the machine decision.  The explicit
+        # reviewer override remains authoritative and must survive it.
+        item.origin_country = new_origin_country
+        item.origin_decision_id = _reviewer_decision_id(
+            job,
+            line_id=str(item.line_id or idx),
+            domain="origin",
+        )
+        _clear_origin_country_missing_markers(item)
         valuation_adjustment_changed = _apply_valuation_adjustment_overrides(
             item,
             form,
@@ -11231,8 +12669,77 @@ async def post(request, job_id: str, idx: int, session=None):
             _recalculate_override_dependencies(item)
             _mark_packet_conflicts_resolved(item, resolved_packet_fields)
 
+    # Domain services may replace submitted scalar fields during their
+    # recomputation. Reapply the reviewer values before exposing confirmation.
+    item.taric_code = taric_code
+    item.classification_decision_id = item.classification_decision_id or _reviewer_decision_id(
+        job,
+        line_id=str(item.line_id or idx),
+        domain="classification",
+    )
+    if new_origin_country:
+        item.origin_country = new_origin_country
+        item.origin_decision_id = item.origin_decision_id or _reviewer_decision_id(
+            job,
+            line_id=str(item.line_id or idx),
+            domain="origin",
+        )
+        _clear_origin_country_missing_markers(item)
+    if invoice_value is not None:
+        item.invoice_value = invoice_value
+    if currency:
+        item.currency = currency.upper()
+    if duty_rate_changed:
+        item.duty_rate_override = duty_rate
+    if duty_amount_changed:
+        item.duty_amount_override = duty_amount
+    _recalculate_override_dependencies(item)
+    if item.customs_value is not None:
+        item.valuation_method_used = item.valuation_method_used or "A"
+        item.valuation_decision_id = item.valuation_decision_id or _reviewer_decision_id(
+            job,
+            line_id=str(item.line_id or idx),
+            domain="valuation",
+        )
+    _finalize_reviewer_duty_treatment(item)
+
     if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
         item.status = ItemStatus.SUCCESS
+
+    if (
+        taric_code != original_taric_code
+        or origin_changed
+        or invoice_value_changed
+        or duty_rate_changed
+        or duty_amount_changed
+        or currency_changed
+        or valuation_adjustment_changed
+    ):
+        line_id = str(item.line_id or "")
+        if line_id:
+            invalidate_domain_confirmations(
+                job,
+                affected_line_ids={line_id},
+                reason="material_line_edit",
+            )
+        _mark_classification_confirmed(
+            item,
+            "Reviewer saved the current 10-digit TARIC selection.",
+        )
+
+    current_kinds = {DerivedArtifactKind.CLASSIFICATION}
+    if item.origin_country:
+        current_kinds.add(DerivedArtifactKind.ORIGIN)
+    if item.customs_value is not None and item.valuation_method_used:
+        current_kinds.add(DerivedArtifactKind.VALUATION)
+    if item.duty_treatment_result is not None and item.duty_rate is not None:
+        current_kinds.update({DerivedArtifactKind.DUTY, DerivedArtifactKind.TARIC_NTM})
+    _bind_reviewer_domain_artifacts(job, kinds=current_kinds)
+    if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots:
+        job.domain_readiness = build_batch_job_readiness(
+            job,
+            job.packet_snapshot_ledger.current_snapshot,
+        )
 
     _save_authorized_batch_job(job)
 
@@ -11256,6 +12763,7 @@ async def post(request, job_id: str, idx: int, session=None):
             item,
             active_tab=active_tab,
             packet_review_summary=result_review_packet_summary(job),
+            domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
         ),
         _grid_row_update_script(idx, item),
         OriginBulkApplyBanner(job_id, idx, origin_country or "", len(other_origin_targets)),
@@ -11592,6 +13100,7 @@ def get(job_id: str, idx: int, active_tab: str = "", session=None):
             job.items[idx],
             active_tab=detail_tab,
             packet_review_summary=result_review_packet_summary(job),
+            domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
         ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -11599,6 +13108,90 @@ def get(job_id: str, idx: int, active_tab: str = "", session=None):
             hx_swap_oob="outerHTML:#review-table-body",
         ),
     )
+
+
+@rt("/batch/item/{job_id}/{idx}/confirm-domain/{domain}")
+async def post(request, job_id: str, idx: int, domain: str, session=None):
+    """Record one reviewer confirmation against its displayed snapshot lineage."""
+    from fasthtml.common import Div
+
+    job = _authorized_batch_job(job_id, session)
+    if not job or idx < 0 or idx >= len(job.items):
+        return ""
+    try:
+        confirmation_domain = DomainConfirmationDomain(domain)
+    except ValueError:
+        return ""
+
+    form = await request.form()
+    line_id = str(job.items[idx].line_id or "")
+    try:
+        confirmation_request = DomainConfirmationRequest(
+            domain=confirmation_domain,
+            line_id=line_id,
+            source_snapshot_id=_form_text(form, "source_snapshot_id") or "",
+            source_snapshot_sha256=_form_text(form, "source_snapshot_sha256") or "",
+            decision_id=_form_text(form, "decision_id") or "",
+            reviewer_comment=_clean_optional_text(_form_text(form, "reviewer_comment")),
+        )
+    except ValueError:
+        return Div(
+            ItemDetailPanel(
+                job_id,
+                idx,
+                job.items[idx],
+                active_tab=confirmation_domain.value,
+                packet_review_summary=result_review_packet_summary(job),
+                domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
+            )
+        )
+
+    result = record_domain_confirmation(
+        job,
+        request=confirmation_request,
+        actor_id=_reviewer_identity(session),
+    )
+    if (
+        result.accepted
+        and not result.idempotent
+        and confirmation_domain
+        in {DomainConfirmationDomain.CLASSIFICATION, DomainConfirmationDomain.ORIGIN}
+    ):
+        try:
+            await batch_processor.decision_pipeline.refresh_approved_taric_for_line(
+                job=job,
+                line_id=line_id,
+            )
+        except Exception as exc:
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "batch.taric_refresh_after_classification_failed",
+                error=exc,
+            )
+    if result.accepted and not result.idempotent:
+        if confirmation_domain is DomainConfirmationDomain.VALUATION:
+            _recalculate_override_dependencies(job.items[idx])
+        if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots:
+            job.domain_readiness = build_batch_job_readiness(
+                job,
+                job.packet_snapshot_ledger.current_snapshot,
+            )
+    if result.accepted and not result.idempotent:
+        _save_authorized_batch_job(job)
+
+    panel = ItemDetailPanel(
+        job_id,
+        idx,
+        job.items[idx],
+        active_tab=confirmation_domain.value,
+        packet_review_summary=result_review_packet_summary(job),
+        domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
+    )
+    if result.accepted:
+        return panel
+    messages = " ".join(blocker.message for blocker in result.blockers)
+    return Div(panel, Script(f"alert({json.dumps(messages, ensure_ascii=False)});"))
 
 
 @rt("/batch/item/{job_id}/{idx}/review")
@@ -11765,15 +13358,47 @@ def _packet_review_declaration_lines(job: BatchJob) -> list[NormalizedDeclaratio
     """Return declaration lines for workbook export, falling back to group members."""
 
     if job.normalized_declaration_lines:
-        return list(job.normalized_declaration_lines)
-    lines = []
-    seen: set[str] = set()
-    for group in job.declaration_line_groups:
-        for line in group.lines:
-            if line.line_id in seen:
-                continue
-            seen.add(line.line_id)
-            lines.append(line)
+        lines = [line.model_copy(deep=True) for line in job.normalized_declaration_lines]
+    else:
+        lines = []
+        seen: set[str] = set()
+        for group in job.declaration_line_groups:
+            for line in group.lines:
+                if line.line_id in seen:
+                    continue
+                seen.add(line.line_id)
+                lines.append(line.model_copy(deep=True))
+
+    items_by_line = {
+        str(item.line_id): item for item in job.items if str(item.line_id or "")
+    }
+    for index, line in enumerate(lines):
+        item = items_by_line.get(line.line_id)
+        if item is None:
+            continue
+        update: dict[str, object] = {}
+        if current_domain_confirmation(
+            job,
+            domain=DomainConfirmationDomain.CLASSIFICATION,
+            line_id=line.line_id,
+        ) is not None:
+            update["hs_code"] = item.taric_code
+        if current_domain_confirmation(
+            job,
+            domain=DomainConfirmationDomain.ORIGIN,
+            line_id=line.line_id,
+        ) is not None:
+            update["origin_country"] = item.origin_country
+        if current_domain_confirmation(
+            job,
+            domain=DomainConfirmationDomain.VALUATION,
+            line_id=line.line_id,
+        ) is not None:
+            update["currency"] = item.currency or line.currency
+            if item.invoice_value is not None:
+                update["value"] = str(item.invoice_value)
+        if update:
+            lines[index] = line.model_copy(update=update)
     return lines
 
 
@@ -11832,6 +13457,7 @@ def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
         review_queue=job.packet_review_queue,
         packet_readiness=job.packet_readiness,
         human_correction_events=job.human_correction_events,
+        domain_confirmations=job.domain_confirmations,
         export_warnings=_packet_review_export_warnings(job),
         audit_metadata=DeclarationPacketReviewAuditMetadata(
             source="batch_job_state",

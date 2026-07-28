@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from customs_assistant.batch.document_intelligence import (
-    DocumentType,
     DocumentRole,
+    DocumentType,
     ExtractionRunStatus,
     ExtractionRunTrace,
     FieldVerificationVerdict,
@@ -45,6 +45,7 @@ from customs_assistant.observability.broker_workflow import (
     emit_broker_workflow_event,
 )
 from customs_assistant.observability.document_ai import (
+    EFFECTIVE_CONFIRMATIONS_RESOLVED,
     EXTRACTION_RUN_COMPLETED,
     MATERIAL_FIELD_VERIFICATION_COMPLETED,
     MATERIAL_FIELD_VERIFICATION_REVIEW_REQUIRED,
@@ -52,11 +53,13 @@ from customs_assistant.observability.document_ai import (
     PACKET_CONSISTENCY_REVIEW_COMPLETED,
     PACKET_READINESS_RESOLVED,
     PACKET_REVIEW_QUEUE_BUILT,
-    emit_packet_consistency_review_completed,
+    emit_effective_confirmations_resolved,
     emit_extraction_run_completed,
+    emit_packet_consistency_review_completed,
     emit_packet_readiness_resolved,
     emit_packet_review_queue_built,
 )
+from customs_assistant.observability.metrics import metrics_registry
 from customs_assistant.observability.models import TelemetryStatus
 from customs_assistant.observability.redaction import REDACTED, redact_mapping
 
@@ -321,6 +324,7 @@ def test_review_queue_and_readiness_events_emit_severity_counts(
     queue.review_required_count = 1
     readiness = build_packet_readiness_state(queue, required_documents_present=False)
 
+    metrics_registry.reset()
     emit_packet_review_queue_built(queue)
     emit_packet_readiness_resolved(readiness)
 
@@ -339,6 +343,48 @@ def test_review_queue_and_readiness_events_emit_severity_counts(
     assert readiness_event["metadata"]["open_blocking_issue_count"] == 1
     assert readiness_event["metadata"]["open_review_issue_count"] == 1
     assert readiness_event["metadata"]["unresolved_issue_count"] == 2
+    assert (
+        metrics_registry.snapshot().counters[
+            "document_ai.packet_review.genuine_decisions"
+        ]
+        == 2
+    )
+
+
+def test_effective_confirmation_telemetry_is_count_only(
+    captured_document_ai_events: list[dict[str, object]],
+) -> None:
+    """Confirmation disposition counters never expose values or documents."""
+
+    metrics_registry.reset()
+    requests = [
+        {
+            "status": "superseded",
+            "question": "Sensitive company and invoice value",
+            "proposed_value": "1250 EUR",
+        },
+        {
+            "status": "pending",
+            "question": "Sensitive freight amount",
+            "proposed_value": "500 EUR",
+        },
+    ]
+
+    emit_effective_confirmations_resolved(requests)
+
+    event = captured_document_ai_events[0]
+    assert event["event_name"] == EFFECTIVE_CONFIRMATIONS_RESOLVED
+    assert event["metadata"] == {
+        "confirmation_count": 2,
+        "superseded_count": 1,
+        "genuine_decision_count": 1,
+        "confirmed_count": 0,
+        "rejected_count": 0,
+    }
+    assert "Sensitive" not in json.dumps(event)
+    counters = metrics_registry.snapshot().counters
+    assert counters["document_ai.confirmations.superseded"] == 1
+    assert counters["document_ai.confirmations.genuine_decisions"] == 1
 
 
 def test_broker_events_flatten_safe_scalar_summaries(
