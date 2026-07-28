@@ -877,6 +877,8 @@
         "packet_workspace_value": "Стойност",
         "packet_workspace_status": "Статус",
         "packet_workspace_source": "Източник",
+        "packet_workspace_source_reference": "{document}, Стр. {page}",
+        "packet_workspace_source_document_number": "Документ {number}",
         "packet_workspace_action": "Действие",
         "packet_workspace_edit": "Редактирай",
         "packet_workspace_confirm_value": "Потвърди стойността",

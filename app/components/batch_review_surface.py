@@ -60,6 +60,7 @@ class SourceLink(_SurfaceModel):
     """Exact reviewer navigation target for a promoted value."""
 
     document_id: str
+    document_label: str = ""
     page_number: int | None = Field(default=None, ge=1)
     field_key: str
     excerpt: str = ""
@@ -941,7 +942,10 @@ def _fact_source_anchor(source: SourceLink) -> object:
     """Render a compact source link retaining exact navigation metadata."""
 
     return A(
-        f"{source.document_id}, p.{source.page_number or 1}",
+        t("batch.packet_workspace_source_reference").format(
+            document=_source_document_label(source),
+            page=source.page_number or 1,
+        ),
         href=source.href,
         cls="vibe-packet-source-link",
         data_document_id=source.document_id,
@@ -961,6 +965,17 @@ def _fact_source_anchor(source: SourceLink) -> object:
         data_source_focus_target=f"source-{_fragment(source.document_id)}-page-{source.page_number or 1}",
         onclick="return window.focusPacketReviewSource ? window.focusPacketReviewSource(this) : true",
     )
+
+
+def _source_document_label(source: SourceLink) -> str:
+    """Return a human label without exposing generated document identifiers."""
+
+    if source.document_label.strip():
+        return source.document_label.strip()
+    parts = source.document_id.split("-")
+    if len(parts) >= 2 and parts[0].casefold() == "file" and parts[1].isdigit():
+        return t("batch.packet_workspace_source_document_number").format(number=parts[1])
+    return source.document_id
 
 
 def _line_review_panel(
@@ -1170,7 +1185,10 @@ def _fact_card(fact: ReviewFact):
     badge = {"confirmed": "success", "ambiguous": "warning", "missing": "secondary"}[fact.state]
     links = tuple(
         A(
-            f"{source.document_id}, page {source.page_number or 'unknown'}",
+            t("batch.packet_workspace_source_reference").format(
+                document=_source_document_label(source),
+                page=source.page_number or 1,
+            ),
             href=source.href,
             cls="source-link me-2",
             data_document_id=source.document_id,
