@@ -202,6 +202,7 @@
         "primary_invoice": "Primary Invoice",
         "supporting_doc": "Supporting Doc",
         "set_primary": "Set as Primary",
+        "select_primary_invoice": "Use {filename} as the primary invoice",
         "uploaded_files": "Uploaded Files",
         "context_placeholder": "Add any specific instructions or context for these documents...",
         "size_pending": "Size pending",
