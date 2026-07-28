@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+from pydantic import ValidationError
+
 from customs_assistant.batch.document_intelligence.review_commands import (
     PacketReviewCommand,
     PacketReviewCommandLog,
+    ReviewCommandSourceReference,
     ReviewCommandType,
     ReviewedGoodsRow,
 )
@@ -107,3 +111,36 @@ def test_fact_correction_and_domain_reopen_keep_audit_payload() -> None:
         "valuation": "needs_review",
     }
     assert projection.source_command_ids == ["cmd-1", "cmd-2"]
+
+
+def test_source_link_command_requires_and_projects_exact_evidence() -> None:
+    """A provenance repair is auditable and updates only the selected row link."""
+
+    log = PacketReviewCommandLog(base_artifact_sha256="c" * 64)
+    log = log.append(_command("cmd-1", ReviewCommandType.ADD_GOODS_ROW, revision=0, row=_row()))
+
+    with pytest.raises(ValidationError, match="observations and exact source references"):
+        _command("cmd-2", ReviewCommandType.LINK_GOODS_ROW_SOURCE, revision=1)
+
+    link = PacketReviewCommand(
+        command_id="cmd-2",
+        idempotency_key="idem-cmd-2",
+        command_type=ReviewCommandType.LINK_GOODS_ROW_SOURCE,
+        actor_id="reviewer-1",
+        occurred_at=datetime(2026, 7, 11, tzinfo=UTC),
+        expected_revision=1,
+        reason="Linked the reviewed row to the exact invoice source.",
+        target_id="line-1",
+        observation_ids=("obs-linked",),
+        source_references=(
+            ReviewCommandSourceReference(
+                document_id="invoice-1",
+                page_number=1,
+                row_number=2,
+                observation_ids=("obs-linked",),
+            ),
+        ),
+    )
+    projection = log.append(link).materialize()
+
+    assert projection.goods_rows["line-1"].observation_ids == ("obs-linked",)

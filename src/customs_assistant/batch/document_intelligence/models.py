@@ -5657,6 +5657,8 @@ class DeclarationGoodsLine(BaseModel):
         package_count: Package count fact linked to the goods row.
         supporting_facts: Additional classification or packing facts scoped to
             the row.
+        source_candidate_ids: Stable extraction candidates used to build the row.
+        observation_ids: Immutable source observations supporting the row.
         source_document_type: Document type where the row was found.
         confidence: Aggregate goods-row confidence.
         missing_source_warnings: Row-level missing-source warnings.
@@ -5672,6 +5674,8 @@ class DeclarationGoodsLine(BaseModel):
     hs_code: DeclarationFact | None = None
     package_count: DeclarationFact | None = None
     supporting_facts: list["DeclarationFact"] = Field(default_factory=list)
+    source_candidate_ids: list[str] = Field(default_factory=list)
+    observation_ids: list[str] = Field(default_factory=list)
     source_document_type: DocumentType = DocumentType.UNKNOWN
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)

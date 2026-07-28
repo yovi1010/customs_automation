@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
@@ -439,8 +440,16 @@ def normalize_conflict_value(
 
     return NormalizedConflictValue(
         kind="text",
-        key=re.sub(r"\s+", " ", str(value)).strip().casefold(),
+        key=_normalize_text_value(str(value)),
     )
+
+
+def _normalize_text_value(value: str) -> str:
+    """Normalize benign Unicode, whitespace, and terminal punctuation differences."""
+
+    normalized = unicodedata.normalize("NFKC", value)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized.rstrip(" \t\r\n.,;:").casefold()
 
 
 def is_missing_value(value: CustomsMetadataValue) -> bool:
