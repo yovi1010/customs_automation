@@ -150,6 +150,24 @@ def test_country_and_currency_equivalents_do_not_conflict() -> None:
     assert currency.conflict is None
 
 
+def test_named_place_unicode_whitespace_and_terminal_punctuation_do_not_conflict() -> None:
+    """Benign display formatting must not create a named-place question."""
+
+    result = merge_declaration_fact_candidates(
+        "incoterm.named_place",
+        [
+            _fact("incoterm.named_place", "ISTANBUL", "invoice.pdf"),
+            _fact("incoterm.named_place", "  Istanbul.\u00a0", "freight.pdf"),
+        ],
+        {
+            "invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+            "freight.pdf": DocumentType.FREIGHT_INVOICE,
+        },
+    )
+
+    assert result.conflict is None
+
+
 def test_quantity_units_remain_part_of_decimal_conflict_keys() -> None:
     """Numeric equivalence does not erase explicit quantity or weight units."""
 
