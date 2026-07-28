@@ -18,11 +18,13 @@ from customs_assistant.batch.decision_pipeline import (
     _provider_report,
     _source_identity_sha256,
     _stage_identity,
+    _valuation_lines_with_approved_taric_only,
 )
 from customs_assistant.batch.decision_trace import _selected_taric_code
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidate,
     DeclarationClassificationCandidateSource,
+    DeclarationClassificationDecisionStatus,
     DeclarationClassificationWorkbench,
     DocumentCodeCandidateExpansion,
     _candidates_for_result,
@@ -74,6 +76,33 @@ from .batch_set1_helpers import (
     hostalen_classification_result,
     hostalen_document_bundle,
 )
+
+
+def test_valuation_receives_taric_only_after_explicit_classification_approval() -> None:
+    """Valuation may run early, but its provider cannot query duty from a draft code."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-duty-gate",
+        source_line_id="source-line-duty-gate",
+        description="Synthetic resin",
+        hs_code="3904100080",
+        value="1000.00 EUR",
+        currency="EUR",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+    )
+
+    pending = _valuation_lines_with_approved_taric_only([line], [workbench])
+    assert pending[0].hs_code is None
+    assert pending[0].line_id == line.line_id
+    assert pending[0].value == line.value
+
+    workbench.decision.status = DeclarationClassificationDecisionStatus.APPROVED
+    approved = _valuation_lines_with_approved_taric_only([line], [workbench])
+    assert approved[0].hs_code == "3904100080"
 
 
 class FakeExpansionProvider:

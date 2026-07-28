@@ -144,6 +144,8 @@ def test_classification_confirmation_ignores_origin_conflict_and_missing_freight
     assert result.confirmation is not None
     assert result.confirmation.domain is DomainConfirmationDomain.CLASSIFICATION
     assert job.items[0].classification_candidate_confirmed is True
+    assert job.declaration_classification_workbenches[0].decision.status == "approved"
+    assert job.declaration_classification_workbenches[0].decision.reviewer == "reviewer-1"
 
 
 def test_intermediate_classification_code_is_blocked() -> None:
