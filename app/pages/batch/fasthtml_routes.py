@@ -141,7 +141,8 @@ _FILENAME_TOKEN_RE = re.compile(r"\b[\w.-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|tx
 _PACKET_EVIDENCE_REFERENCE_RE = re.compile(
     r"^\s*(?P<field>[A-Za-z][A-Za-z0-9_.\[\]-]*)\s+from\s+"
     r"(?P<document>[\w.-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt))"
-    r"(?P<page_anchor>#pages?=[0-9,\-\s]+)?(?:\s+|=)(?P<value>.+?)\s*$",
+    r"(?P<page_anchor>#pages?=[0-9,\-\s]+)?"
+    r"(?:\s*[:=]\s*|\s+)(?P<value>.+?)\s*$",
     re.IGNORECASE,
 )
 _BACKEND_REFERENCE_RE = re.compile(
