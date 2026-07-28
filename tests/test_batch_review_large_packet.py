@@ -54,7 +54,7 @@ def test_large_packet_is_paginated_and_deterministic_without_providers() -> None
     elapsed = perf_counter() - started
     second = to_xml(render_packet_review_surface(surface, row_page=3, document_page=2))
     assert first == second
-    assert first.count('<tr id="line-') == MAX_ROWS_PER_PAGE
+    assert first.count('data-review-row="line-') == MAX_ROWS_PER_PAGE
     assert first.count("Synthetic document") == MAX_DOCUMENTS_PER_PAGE
     assert "Synthetic item 99" not in first
     assert "Synthetic item 100" in first

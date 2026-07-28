@@ -122,8 +122,8 @@ def _completed_pre_snapshot_review_job() -> BatchJob:
     )
 
 
-def test_reviewed_goods_row_exposes_audited_delete_action() -> None:
-    """A duplicate reviewed row must be removable from the work surface."""
+def test_reviewed_goods_row_exposes_only_business_edit_action() -> None:
+    """The reviewer-facing line table must not expose destructive row commands."""
 
     surface = PacketReviewSurface(
         packet_id="packet-delete-row",
@@ -147,9 +147,9 @@ def test_reviewed_goods_row_exposes_audited_delete_action() -> None:
 
     html = to_xml(render_packet_review_surface(surface))
 
-    assert 'value="delete_goods_row" name="command_type"' in html
-    assert 'value="goods-duplicate" name="target_id"' in html
-    assert "Delete row" in html
+    assert 'value="delete_goods_row" name="command_type"' not in html
+    assert "Delete row" not in html
+    assert "Edit row" in html
 
 
 def test_empty_triage_replaces_issue_panel_with_safe_next_step_handoff() -> None:
