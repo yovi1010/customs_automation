@@ -1291,6 +1291,10 @@
         "blocked_packet_open_review_title": "Прегледайте необходимите решения",
         "blocked_packet_open_review_body": "Отворете работната повърхност, за да видите всяко засегнато поле или документ, да сравните източниците и да запишете проследима корекция.",
         "blocked_packet_open_review_action": "Отвори прегледа на пакета",
+        "workflow_documents": "Документи",
+        "workflow_verification": "Проверка",
+        "workflow_classification_value": "Класификация и Стойност",
+        "workflow_declaration": "Декларация",
         "workflow_view_details": "Виж детайли",
         "workflow_requirements_remaining": "Остават {count} изисквания",
         "workflow_resolve_issues": "Разреши проблемите"

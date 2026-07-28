@@ -1291,6 +1291,10 @@
         "blocked_packet_open_review_title": "Review the required decisions",
         "blocked_packet_open_review_body": "Open the packet review workspace to see each affected field or document, compare its source evidence, and make an auditable correction.",
         "blocked_packet_open_review_action": "Open packet review",
+        "workflow_documents": "Documents",
+        "workflow_verification": "Verification",
+        "workflow_classification_value": "Classification & Value",
+        "workflow_declaration": "Declaration",
         "workflow_view_details": "View details",
         "workflow_requirements_remaining": "{count} requirements remain",
         "workflow_resolve_issues": "Resolve issues"

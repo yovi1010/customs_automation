@@ -1630,10 +1630,10 @@ def WorkflowHeader(
     """Render the business workflow navigation with strict readiness gating."""
 
     steps = [
-        ("documents", "Documents"),
-        ("goods", "Verification"),
-        ("customs_decisions", "Classification & Value"),
-        ("declaration", "Declaration"),
+        ("documents", t("batch.workflow_documents")),
+        ("goods", t("batch.workflow_verification")),
+        ("customs_decisions", t("batch.workflow_classification_value")),
+        ("declaration", t("batch.workflow_declaration")),
     ]
     aliases = {
         "upload": "documents",
