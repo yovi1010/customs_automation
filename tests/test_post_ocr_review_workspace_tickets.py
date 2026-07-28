@@ -117,20 +117,17 @@ def test_promoted_facts_render_as_one_compact_source_linked_table() -> None:
     assert "Correct value" not in facts
 
 
-def test_debug_metadata_is_confined_to_a_collapsed_audit_drawer() -> None:
-    """Raw readiness, links, IDs, and hashes do not compete with reviewer tasks."""
+def test_debug_metadata_is_not_rendered_in_the_reviewer_workspace() -> None:
+    """Raw readiness, links, IDs, and hashes stay out of production review UI."""
 
     set_lang("en")
     html = to_xml(render_packet_review_surface(_surface()))
-    primary = html.split('data-technical-audit="true"', 1)[0]
-    audit = html.split('data-technical-audit="true"', 1)[1]
 
-    assert "Domain readiness" not in primary
-    assert "entity-link:f94f1c3037991c5b555f6828" not in primary
-    assert "xsd: not_checked" not in primary
-    assert "Technical audit data" in audit
-    assert "entity-link:f94f1c3037991c5b555f6828" in audit
-    assert "xsd: not_checked" in audit
+    assert 'data-technical-audit="true"' not in html
+    assert "Domain readiness" not in html
+    assert "Technical audit data" not in html
+    assert "entity-link:f94f1c3037991c5b555f6828" not in html
+    assert "xsd: not_checked" not in html
 
 
 def test_review_surface_keeps_approval_visible_in_a_fixed_action_bar() -> None:
