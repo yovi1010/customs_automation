@@ -56,6 +56,7 @@ from customs_assistant.batch.document_intelligence.validation import (
 )
 from customs_assistant.batch.models import BatchJob
 from customs_assistant.core.models import EvidenceProvenance
+from customs_assistant.core.observations import ExactCustomsNumber
 
 
 def _conflict_item(
@@ -734,10 +735,205 @@ def test_decision_action_uses_server_derived_option_and_is_idempotent(monkeypatc
     assert "/batch/packet-review/decision-action/commands" in response.text
     assert saved_revisions == [0]
     assert job.packet_snapshot_ledger.active_approval is None
+    correction_command = job.packet_review_command_log.commands[-1]
+    assert correction_command.command_type.value == "correct_fact"
+    assert correction_command.observation_ids == chosen.source.observation_ids
     assert all(
         command.command_type.value != "approve_domain"
         for command in job.packet_review_command_log.commands
     )
+
+
+def _provenance_candidate(
+    candidate_id: str,
+    *,
+    quantity: str,
+    value: str,
+    observation_id: str,
+    row_number: int,
+) -> GoodsLineCandidate:
+    """Return one exact, source-anchored invoice-line candidate."""
+
+    return GoodsLineCandidate(
+        candidate_id=candidate_id,
+        description="Synthetic PVC resin",
+        exact_quantity=ExactCustomsNumber.parse(quantity, locale="en"),
+        exact_value=ExactCustomsNumber.parse(value, locale="en", currency="EUR"),
+        currency="EUR",
+        observation_ids=[observation_id],
+        provenance=[
+            EvidenceProvenance(
+                source_document="commercial_invoice.pdf",
+                source_document_id="document-invoice",
+                source_segment_id="segment-invoice",
+                source_type="layout_table",
+                field_path=f"line_items[{candidate_id}]",
+                excerpt="Synthetic PVC resin",
+                page_number=1,
+                table_id="table-1",
+                row_number=row_number,
+                observation_ids=[observation_id],
+            )
+        ],
+    )
+
+
+def _provenance_projection_job(
+    candidates: list[GoodsLineCandidate],
+    *,
+    job_id: str,
+) -> tuple[BatchJob, ReviewedPacketSnapshot, MaterialApprovalBlocker]:
+    """Return a provenance-blocked job whose reviewed row matches 20 / 300 EUR."""
+
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id=f"{job_id}:revision:0",
+        packet_id=job_id,
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_rows=(
+            ReviewedGoodsRow(
+                line_id="goods-001",
+                description="Synthetic PVC resin",
+                quantity=ExactCustomsNumber.parse("20", locale="en"),
+                line_value=ExactCustomsNumber.parse(
+                    "300.00",
+                    locale="en",
+                    currency="EUR",
+                ),
+                currency="EUR",
+            ),
+        ),
+        actor_id="system",
+        created_at=datetime.now(UTC),
+    )
+    job = BatchJob(
+        job_id=job_id,
+        owner_id="owner-1",
+        document_bundle=DocumentBundle(
+            merged_goods_candidates=candidates,
+            goods_candidates=candidates,
+            invoice_line_extraction=InvoiceLineExtractionResult(candidates=candidates),
+        ),
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id=job_id,
+            owner_id="owner-1",
+        ).add_snapshot(snapshot),
+        packet_review_queue=ReviewQueue(),
+    )
+    blocker = MaterialApprovalBlocker(
+        issue_id="reviewed_row_source_anchor_missing:goods-001",
+        severity="blocking",
+        blocks_stage="evidence_approval",
+        field_key="goods.line_items",
+        affected_ids=("goods-001",),
+        message="Reviewed row has no immutable source observation.",
+        suggested_action="Link an exact source.",
+    )
+    return job, snapshot, blocker
+
+
+def _patch_provenance_gate(
+    monkeypatch,
+    review_surface,
+    *,
+    job: BatchJob,
+    snapshot: ReviewedPacketSnapshot,
+    blocker: MaterialApprovalBlocker,
+) -> None:
+    """Project one stable source-link blocker for decision tests."""
+
+    monkeypatch.setattr(
+        review_surface,
+        "build_material_approval_gate",
+        lambda _job: MaterialApprovalGate(
+            packet_id=job.job_id,
+            revision=0,
+            snapshot_id=snapshot.snapshot_id,
+            snapshot_sha256=snapshot.content_sha256,
+            status=MaterialApprovalStatus.BLOCKED,
+            checks_performed=True,
+            blockers=(blocker,),
+        ),
+    )
+
+
+def test_provenance_repair_requires_one_matching_full_row_signature(monkeypatch) -> None:
+    """Rows sharing a description must not borrow evidence from another goods line."""
+
+    import app.routes.batch_review_surface as review_surface
+
+    candidates = [
+        _provenance_candidate(
+            "candidate-goods-1",
+            quantity="10",
+            value="100.00",
+            observation_id="obs-goods-1",
+            row_number=4,
+        ),
+        _provenance_candidate(
+            "candidate-goods-2",
+            quantity="20",
+            value="300.00",
+            observation_id="obs-goods-2",
+            row_number=5,
+        ),
+    ]
+    job, snapshot, blocker = _provenance_projection_job(
+        candidates,
+        job_id="provenance-signature",
+    )
+    _patch_provenance_gate(
+        monkeypatch,
+        review_surface,
+        job=job,
+        snapshot=snapshot,
+        blocker=blocker,
+    )
+
+    decision = build_packet_review_decisions(job)[0]
+
+    assert decision.kind == "repair_provenance"
+    assert len(decision.evidence) == 1
+    assert decision.evidence[0].source_candidate_id == "candidate-goods-2"
+    assert decision.evidence[0].source.observation_ids == ("obs-goods-2",)
+
+
+def test_provenance_repair_stays_blocked_when_full_signature_is_ambiguous(
+    monkeypatch,
+) -> None:
+    """Equivalent candidates must not produce a source option without unique lineage."""
+
+    import app.routes.batch_review_surface as review_surface
+
+    candidates = [
+        _provenance_candidate(
+            f"candidate-goods-{index}",
+            quantity="20",
+            value="300.00",
+            observation_id=f"obs-goods-{index}",
+            row_number=index + 3,
+        )
+        for index in (1, 2)
+    ]
+    job, snapshot, blocker = _provenance_projection_job(
+        candidates,
+        job_id="provenance-ambiguous",
+    )
+    _patch_provenance_gate(
+        monkeypatch,
+        review_surface,
+        job=job,
+        snapshot=snapshot,
+        blocker=blocker,
+    )
+
+    decision = build_packet_review_decisions(job)[0]
+
+    assert decision.kind == "repair_provenance"
+    assert decision.evidence == ()
 
 
 def test_provenance_repair_uses_server_derived_source_and_updates_row(monkeypatch) -> None:

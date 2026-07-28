@@ -9200,6 +9200,11 @@ async def post(request, job_id: str, session=None):
                 field_key=decision.field_key,
                 reason=t("batch.packet_decision_audit_reason"),
                 after_value=corrected_value,
+                observation_ids=(
+                    selected_option.source.observation_ids
+                    if selected_option is not None
+                    else ()
+                ),
                 idempotency_key=idempotency_key,
             )
     except ReviewRevisionConflict as exc:

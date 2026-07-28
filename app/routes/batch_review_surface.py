@@ -552,18 +552,29 @@ def _packet_review_provenance_evidence(
     )
     if row is None:
         return (), ""
-    row_key = normalize_conflict_value("goods.description", row.description).key
     candidates = tuple(
         bundle.merged_goods_candidates
         or bundle.invoice_line_extraction.candidates
         or bundle.goods_candidates
     )
-    matching_candidates = [
+    direct_matches = [
         candidate
         for candidate in candidates
-        if candidate.candidate_id == line_id
-        or normalize_conflict_value("goods.description", candidate.description).key == row_key
+        if candidate.candidate_id and candidate.candidate_id == line_id
     ]
+    if len(direct_matches) == 1:
+        matching_candidates = direct_matches
+    elif direct_matches:
+        return (), row.description
+    else:
+        row_signature = _reviewed_row_source_signature(row)
+        matching_candidates = [
+            candidate
+            for candidate in candidates
+            if _goods_candidate_source_signature(candidate) == row_signature
+        ]
+        if len(matching_candidates) != 1:
+            return (), row.description
     options: list[PacketReviewDecisionEvidence] = []
     for candidate in sorted(matching_candidates, key=lambda item: item.candidate_id):
         for index, provenance in enumerate(candidate.provenance, start=1):
@@ -611,6 +622,40 @@ def _packet_review_provenance_evidence(
                 )
             )
     return tuple(options), row.description
+
+
+def _reviewed_row_source_signature(
+    row: ReviewedGoodsRow,
+) -> tuple[str, str, str, str]:
+    """Build the conservative full signature used for legacy source relinking."""
+
+    return (
+        normalize_conflict_value("goods.description", row.description).key,
+        _exact_customs_number_signature(row.quantity),
+        _exact_customs_number_signature(row.line_value),
+        (row.currency or "").strip().upper(),
+    )
+
+
+def _goods_candidate_source_signature(
+    candidate: GoodsLineCandidate,
+) -> tuple[str, str, str, str]:
+    """Build a candidate signature comparable with a reviewed goods row."""
+
+    return (
+        normalize_conflict_value("goods.description", candidate.description).key,
+        _exact_customs_number_signature(candidate.exact_quantity),
+        _exact_customs_number_signature(candidate.exact_value),
+        candidate.currency.strip().upper(),
+    )
+
+
+def _exact_customs_number_signature(number: ExactCustomsNumber | None) -> str:
+    """Return a stable decimal signature without binary-float comparison."""
+
+    if number is None or number.value is None:
+        return ""
+    return format(number.value.normalize(), "f")
 
 
 def _packet_review_decision_evidence(
