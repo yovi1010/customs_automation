@@ -202,6 +202,7 @@
         "primary_invoice": "Основна фактура",
         "supporting_doc": "Поддържащ документ",
         "set_primary": "Задай като основен",
+        "select_primary_invoice": "Използвай {filename} като основна фактура",
         "uploaded_files": "Качени файлове",
         "context_placeholder": "Добавете специфични инструкции или контекст за тези документи...",
         "size_pending": "Размерът се очаква",

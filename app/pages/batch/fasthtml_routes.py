@@ -17250,11 +17250,39 @@ def FileQueueItem(f):
 
     return Div(
         Div(
+            Label(
+                Input(
+                    type="radio",
+                    name="primary_invoice_selection",
+                    value=str(file_id),
+                    checked=is_primary,
+                    cls="file-primary-radio",
+                    hx_post=f"/batch/file/{file_id}/primary",
+                    hx_trigger="change",
+                    hx_target="#file-queue-list",
+                    hx_swap="outerHTML",
+                    aria_label=t("upload.select_primary_invoice").format(
+                        filename=f["filename"]
+                    ),
+                ),
+                cls="file-primary-selector",
+                title=t("upload.select_primary_invoice").format(
+                    filename=f["filename"]
+                ),
+            ),
             Div(I(cls=icon), cls="file-icon"),
             Div(
-                Div(f["filename"], cls="file-name"),
                 Div(
-                    Span(badge_text, cls=f"file-badge {badge_cls} me-2"),
+                    Span(f["filename"], cls="file-name"),
+                    Span(badge_text, cls=f"file-badge {badge_cls}")
+                    if is_primary
+                    else None,
+                    cls="file-name-row",
+                ),
+                Div(
+                    Span(badge_text, cls=f"file-badge {badge_cls} me-2")
+                    if not is_primary
+                    else None,
                     Span(source_type, cls="file-badge file-badge-source me-2"),
                     Span(_file_size_label(f.get("size_bytes")), cls=_file_size_class(f.get("size_bytes"))),
                     cls="d-flex align-items-center mt-1",
@@ -17263,19 +17291,6 @@ def FileQueueItem(f):
             cls="file-info",
         ),
         Div(
-            Div(
-                Button(
-                    t("upload.set_primary"),
-                    cls="file-set-primary-btn",
-                    type="button",
-                    hx_post=f"/batch/file/{f['id']}/primary",
-                    hx_target="#file-queue-list",
-                    hx_swap="outerHTML",
-                ),
-                cls="d-flex align-items-center",
-            )
-            if not is_primary
-            else None,
             Button(
                 I(cls="bi bi-x", style="font-size: 1rem;"),
                 cls="file-delete-btn",
@@ -17290,7 +17305,7 @@ def FileQueueItem(f):
             ),
             cls="file-actions",
         ),
-        cls="file-item",
+        cls="file-item file-item-primary" if is_primary else "file-item",
         id=f"file-item-{file_id}",
     )
 
