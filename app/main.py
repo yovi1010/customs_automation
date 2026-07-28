@@ -204,11 +204,13 @@ from customs_assistant.batch.document_intelligence.approval_gate import (
     build_material_approval_gate,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandSourceReference,
     ReviewCommandType,
     ReviewRevisionConflict,
     ReviewedGoodsRow,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
+    HumanCorrectionEvent,
     ReviewFieldCorrection,
     append_human_correction_event,
     apply_review_corrections,
@@ -9075,6 +9077,7 @@ async def post(request, job_id: str, session=None):
             status_code=409,
         )
     selected_option = None
+    link_source = False
     if action == "select":
         option_id = _form_text(form, "option_id") or ""
         option = next((item for item in decision.evidence if item.option_id == option_id), None)
@@ -9088,6 +9091,27 @@ async def post(request, job_id: str, session=None):
         if not decision.supports_manual_correction or not corrected_value:
             return PlainTextResponse(t("batch.packet_decision_correction_required"), status_code=400)
         action_token = hashlib.sha256(corrected_value.encode()).hexdigest()[:16]
+    elif action == "link_source":
+        option_id = _form_text(form, "option_id") or ""
+        option = next((item for item in decision.evidence if item.option_id == option_id), None)
+        if (
+            decision.kind != "repair_provenance"
+            or option is None
+            or not option.source.observation_ids
+            or option.source.page_number is None
+            or not any(
+                (
+                    option.source.row_number is not None,
+                    option.source.line_number is not None,
+                    option.source.character_span is not None,
+                )
+            )
+        ):
+            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
+        corrected_value = option.value
+        action_token = option.option_id
+        selected_option = option
+        link_source = True
     else:
         return PlainTextResponse(t("batch.packet_decision_action_unsupported"), status_code=400)
     if not decision.field_key:
@@ -9103,17 +9127,57 @@ async def post(request, job_id: str, session=None):
     updated_queue = job.packet_review_queue
     correction_events = []
     try:
-        for index, issue_id in enumerate(decision.issue_ids, start=1):
-            updated_queue, event = apply_review_queue_action(
-                updated_queue,
-                issue_id=issue_id,
-                action="edit",
-                correction_id=f"{idempotency_key}:{index}",
-                packet_id=job.job_id,
-                corrected_value=corrected_value,
-                user_id=reviewer_id,
+        if link_source:
+            source = selected_option.source
+            source_reference = ReviewCommandSourceReference(
+                document_id=source.document_id,
+                page_number=source.page_number,
+                table_id=source.table_id,
+                row_number=source.row_number,
+                line_number=source.line_number,
+                character_span=source.character_span,
+                observation_ids=source.observation_ids,
             )
-            correction_events.append(event)
+            append_packet_review_command(
+                job,
+                actor_id=reviewer_id,
+                expected_revision=expected_revision,
+                command_type=ReviewCommandType.LINK_GOODS_ROW_SOURCE,
+                target_id=decision.target_id,
+                field_key=decision.field_key,
+                reason=t("batch.packet_decision_audit_reason"),
+                observation_ids=source.observation_ids,
+                explicit_source_references=(source_reference,),
+                idempotency_key=idempotency_key,
+            )
+            correction_events.append(
+                HumanCorrectionEvent(
+                    correction_id=idempotency_key,
+                    packet_id=job.job_id,
+                    document_id=source.document_id,
+                    filename=selected_option.document_label,
+                    source_page_number=source.page_number,
+                    field_key=decision.field_key,
+                    old_value="source link missing",
+                    new_value="source linked",
+                    correction_type="edit",
+                    issue_id=decision.issue_ids[0],
+                    source_excerpt=source.excerpt,
+                    user_id=reviewer_id,
+                )
+            )
+        else:
+            for index, issue_id in enumerate(decision.issue_ids, start=1):
+                updated_queue, event = apply_review_queue_action(
+                    updated_queue,
+                    issue_id=issue_id,
+                    action="edit",
+                    correction_id=f"{idempotency_key}:{index}",
+                    packet_id=job.job_id,
+                    corrected_value=corrected_value,
+                    user_id=reviewer_id,
+                )
+                correction_events.append(event)
         if selected_option is not None:
             correction_events = [
                 event.model_copy(
@@ -9126,17 +9190,18 @@ async def post(request, job_id: str, session=None):
                 for event in correction_events
             ]
         job.packet_review_queue = updated_queue
-        append_packet_review_command(
-            job,
-            actor_id=reviewer_id,
-            expected_revision=expected_revision,
-            command_type=ReviewCommandType.CORRECT_FACT,
-            target_id=decision.field_key,
-            field_key=decision.field_key,
-            reason=t("batch.packet_decision_audit_reason"),
-            after_value=corrected_value,
-            idempotency_key=idempotency_key,
-        )
+        if not link_source:
+            append_packet_review_command(
+                job,
+                actor_id=reviewer_id,
+                expected_revision=expected_revision,
+                command_type=ReviewCommandType.CORRECT_FACT,
+                target_id=decision.target_id or decision.field_key,
+                field_key=decision.field_key,
+                reason=t("batch.packet_decision_audit_reason"),
+                after_value=corrected_value,
+                idempotency_key=idempotency_key,
+            )
     except ReviewRevisionConflict as exc:
         latest = _authorized_batch_job(job_id, session) or job
         return Response(

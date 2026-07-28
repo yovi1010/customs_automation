@@ -38,7 +38,7 @@ def _surface(*, exact_source: bool) -> PacketReviewSurface:
             PacketReviewDecision(
                 decision_id="decision-1",
                 issue_ids=("missing:consignee",),
-                kind="correct_value",
+                kind="enter_value",
                 field_key="invoice.consignee",
                 field_label="Consignee",
                 title="Confirm or correct: Consignee",
@@ -65,14 +65,15 @@ def test_exact_issue_source_uses_in_workspace_navigation() -> None:
     assert "Отвори източника" in html
     assert 'data-source-navigation="true"' in html
     assert 'data-source-focus-target="source-commercial-invoice-page-1"' in html
-    assert "Разреши проблема" in html
+    assert "Разреши проблема" not in html
+    assert "Запази" in html
 
 
-def test_missing_page_has_explanatory_fallback_and_no_dead_link() -> None:
+def test_missing_page_explains_that_no_exact_source_value_was_found() -> None:
     set_lang("bg")
     html = to_xml(render_packet_review_surface(_surface(exact_source=False)))
 
     assert "Отвори източника" not in html
-    assert "Вижте документите в десния панел" in html
-    assert "Разреши проблема" in html
-    assert "resolvePacketReviewDecision" in html
+    assert "Вижте документите в десния панел" not in html
+    assert "Не е намерена точна стойност" in html
+    assert "Разреши проблема" not in html

@@ -14,9 +14,9 @@ from app.components.batch_review_surface import (
 from app.i18n import set_lang, t
 from app.pages.batch.fasthtml_routes import PacketReviewSummaryPanel
 from app.routes.batch_review_surface import (
+    _packet_review_document_correction_href_for_document,
     build_packet_review_decision_history,
     build_packet_review_decisions,
-    _packet_review_document_correction_href_for_document,
 )
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
@@ -28,12 +28,20 @@ from customs_assistant.batch.document_intelligence import (
 )
 from customs_assistant.batch.document_intelligence.approval_gate import (
     MaterialApprovalBlocker,
+    MaterialApprovalGate,
+    MaterialApprovalStatus,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    GoodsLineCandidate,
+    InvoiceLineExtractionResult,
+)
+from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow
 from customs_assistant.batch.document_intelligence.review_corrections import (
     HumanCorrectionEvent,
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueue,
+    ReviewQueueEvidenceOption,
     ReviewQueueItem,
     ReviewQueueSourceReference,
 )
@@ -42,9 +50,12 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
 )
 from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationIssue,
     DocumentValidationReport,
+    DocumentValidationSeverity,
 )
 from customs_assistant.batch.models import BatchJob
+from customs_assistant.core.models import EvidenceProvenance
 
 
 def _conflict_item(
@@ -67,6 +78,19 @@ def _conflict_item(
         affected_documents=[document],
         field_keys=["invoice.goods_value"],
         evidence_snippets=[value],
+        evidence_options=[
+            ReviewQueueEvidenceOption(
+                option_id=f"{issue_id}:option",
+                value=value,
+                source_reference=ReviewQueueSourceReference(
+                    document=document,
+                    page_range=[page],
+                    field_key="invoice.goods_value",
+                    observation_ids=[f"{issue_id}:observation"],
+                ),
+                safe_excerpt=f"Invoice goods value: {value}",
+            )
+        ],
         source_references=[
             ReviewQueueSourceReference(
                 document=document,
@@ -152,8 +176,53 @@ def test_decision_choices_require_structured_source_bound_values() -> None:
 
     decision = build_packet_review_decisions(job)[0]
 
-    assert decision.kind == "correct_value"
+    assert decision.kind == "enter_value"
     assert decision.evidence == ()
+
+
+def test_decision_prefers_typed_evidence_options_over_legacy_snippets() -> None:
+    """Stable source options, not reviewer prose, define selectable values."""
+
+    job = BatchJob(
+        job_id="typed-decision-evidence",
+        packet_review_queue=ReviewQueue(
+            items=[
+                ReviewQueueItem(
+                    issue_id="value_disagreement:invoice.goods_value",
+                    source_type="validation",
+                    severity="review_required",
+                    section=PacketReviewIssueSection.TOTALS,
+                    title="Goods value conflict",
+                    message="Internal diagnostic: do not render this as a value.",
+                    field_keys=["invoice.goods_value"],
+                    evidence_snippets=["also not a selectable value"],
+                    evidence_options=[
+                        ReviewQueueEvidenceOption(
+                            option_id="goods-value-invoice-page-1",
+                            value="20,250.00 EUR",
+                            source_reference=ReviewQueueSourceReference(
+                                document="commercial_invoice.pdf",
+                                page_range=[1],
+                                field_key="invoice.goods_value",
+                                observation_ids=["obs-goods-value-1"],
+                            ),
+                            safe_excerpt="Invoice total 20,250.00 EUR",
+                        )
+                    ],
+                )
+            ],
+            review_required_count=1,
+        ),
+    )
+
+    decision = build_packet_review_decisions(job)[0]
+
+    assert decision.kind == "choose_value"
+    assert len(decision.evidence) == 1
+    assert decision.evidence[0].option_id == "goods-value-invoice-page-1"
+    assert decision.evidence[0].value == "20,250.00 EUR"
+    assert decision.evidence[0].source.observation_ids == ("obs-goods-value-1",)
+    assert decision.evidence[0].source.excerpt == "Invoice total 20,250.00 EUR"
 
 
 def test_decision_choice_separates_backend_path_from_value_and_source() -> None:
@@ -346,6 +415,41 @@ def test_resolved_decisions_move_to_collapsed_history() -> None:
     assert t("batch.packet_decision_history").format(count=1) in html
     assert 'data-packet-decision-history="true"' in html
     assert "20,250.00 EUR" not in html
+
+
+def test_decision_projection_does_not_reopen_persisted_queue_items_on_get() -> None:
+    """A read projection must not rebuild or mutate the canonical review queue."""
+
+    resolved_item = _conflict_item(
+        "bundle_conflict:persisted-resolution",
+        document="commercial_invoice.pdf",
+        value="20,250.00 EUR",
+        page=1,
+        status="corrected",
+    )
+    report = DocumentValidationReport(
+        status="blocked",
+        can_process=False,
+        blocking_issue_count=1,
+        issues=[
+            DocumentValidationIssue(
+                issue_id=resolved_item.issue_id,
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="invoice.goods_value",
+                document="commercial_invoice.pdf",
+                page_range=[1],
+                message="The persisted queue is authoritative for this read.",
+            )
+        ],
+    )
+    job = BatchJob(
+        job_id="decision-read-does-not-revalidate",
+        packet_review_queue=ReviewQueue(items=[resolved_item]),
+        document_validation_report=report,
+    )
+
+    assert build_packet_review_decisions(job) == ()
+    assert job.packet_review_queue.items[0].status == "corrected"
 
 
 def test_decision_history_survives_revalidation_that_removes_queue_items() -> None:
@@ -634,3 +738,125 @@ def test_decision_action_uses_server_derived_option_and_is_idempotent(monkeypatc
         command.command_type.value != "approve_domain"
         for command in job.packet_review_command_log.commands
     )
+
+
+def test_provenance_repair_uses_server_derived_source_and_updates_row(monkeypatch) -> None:
+    """The browser selects an option ID; the server owns immutable source IDs."""
+
+    import app.main as main
+    import app.routes.batch_review_surface as review_surface
+
+    candidate = GoodsLineCandidate(
+        candidate_id="candidate-goods-1",
+        description="Synthetic PVC resin",
+        observation_ids=["obs-goods-1"],
+        provenance=[
+            EvidenceProvenance(
+                source_document="commercial_invoice.pdf",
+                source_document_id="document-invoice",
+                source_segment_id="segment-invoice",
+                source_type="layout_table",
+                field_path="line_items[candidate-goods-1]",
+                excerpt="Synthetic PVC resin",
+                page_number=1,
+                table_id="table-1",
+                row_number=4,
+                observation_ids=["obs-goods-1"],
+            )
+        ],
+    )
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="provenance-repair:revision:0",
+        packet_id="provenance-repair",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_rows=(
+            ReviewedGoodsRow(
+                line_id="goods-001",
+                description="Synthetic PVC resin",
+            ),
+        ),
+        actor_id="system",
+        created_at=datetime.now(UTC),
+    )
+    job = BatchJob(
+        job_id="provenance-repair",
+        owner_id="owner-1",
+        document_bundle=DocumentBundle(
+            goods_candidates=[candidate],
+            invoice_line_extraction=InvoiceLineExtractionResult(candidates=[candidate]),
+        ),
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id="provenance-repair",
+            owner_id="owner-1",
+        ).add_snapshot(snapshot),
+        packet_review_queue=ReviewQueue(),
+    )
+
+    def gate(current_job: BatchJob):
+        current_snapshot = current_job.packet_snapshot_ledger.current_snapshot
+        row = current_snapshot.reviewed_rows[0]
+        blockers = () if row.observation_ids else (
+            MaterialApprovalBlocker(
+                issue_id="reviewed_row_source_anchor_missing:goods-001",
+                severity="blocking",
+                blocks_stage="evidence_approval",
+                field_key="goods.line_items",
+                affected_ids=("goods-001",),
+                message="Reviewed row has no immutable source observation.",
+                suggested_action="Link an exact source.",
+            ),
+        )
+        return MaterialApprovalGate(
+            packet_id=current_job.job_id,
+            revision=current_snapshot.revision,
+            snapshot_id=current_snapshot.snapshot_id,
+            snapshot_sha256=current_snapshot.content_sha256,
+            status=(
+                MaterialApprovalStatus.READY
+                if not blockers
+                else MaterialApprovalStatus.BLOCKED
+            ),
+            checks_performed=True,
+            blockers=blockers,
+        )
+
+    monkeypatch.setattr(review_surface, "build_material_approval_gate", gate)
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: None,
+        raising=False,
+    )
+
+    decision = build_packet_review_decisions(job)[0]
+    assert decision.kind == "repair_provenance"
+    assert decision.field_label == "Synthetic PVC resin"
+    assert len(decision.evidence) == 1
+    option = decision.evidence[0]
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/batch/packet-review/provenance-repair/decision-action",
+            data={
+                "expected_revision": "0",
+                "decision_id": decision.decision_id,
+                "action": "link_source",
+                "option_id": option.option_id,
+                "observation_ids": "malicious-client-observation",
+            },
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    repaired = job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0]
+    assert repaired.observation_ids == ("obs-goods-1",)
+    command = job.packet_review_command_log.commands[-1]
+    assert command.command_type.value == "link_goods_row_source"
+    assert command.observation_ids == ("obs-goods-1",)
+    assert command.source_references[0].document_id == "document-invoice"
+    assert "malicious-client-observation" not in response.text
