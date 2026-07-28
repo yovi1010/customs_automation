@@ -19,6 +19,7 @@ from customs_assistant.batch.document_intelligence.review_summary import (
     route_packet_review_issue,
     stable_packet_review_issue_code,
 )
+from customs_assistant.core.models import CustomsMetadataValue
 
 if TYPE_CHECKING:
     from customs_assistant.batch.document_intelligence.packet_consistency import (
@@ -66,6 +67,16 @@ class ReviewQueueSourceReference(BaseModel):
     page_range: list[int] = Field(default_factory=list)
     field_key: str = ""
     line_id: str = ""
+    observation_ids: list[str] = Field(default_factory=list)
+
+
+class ReviewQueueEvidenceOption(BaseModel):
+    """One source-bound value offered for a canonical review decision."""
+
+    option_id: str
+    value: CustomsMetadataValue = None
+    source_reference: ReviewQueueSourceReference
+    safe_excerpt: str = ""
 
 
 class ReviewQueueItem(BaseModel):
@@ -96,6 +107,7 @@ class ReviewQueueItem(BaseModel):
     field_keys: list[str] = Field(default_factory=list)
     evidence_snippets: list[str] = Field(default_factory=list)
     source_references: list[ReviewQueueSourceReference] = Field(default_factory=list)
+    evidence_options: list[ReviewQueueEvidenceOption] = Field(default_factory=list)
     suggested_action: str = ""
     status: ReviewQueueItemStatus = "open"
 
@@ -389,6 +401,21 @@ def _item_from_validation_issue(issue: DocumentValidationIssue) -> ReviewQueueIt
     field_keys = _ordered_unique(
         [issue.field_key, *(reference.field_key for reference in source_references)]
     )
+    evidence_options = [
+        ReviewQueueEvidenceOption(
+            option_id=option.option_id,
+            value=option.value,
+            source_reference=ReviewQueueSourceReference(
+                document=option.document,
+                page_range=list(option.page_range),
+                field_key=option.field_key,
+                line_id=option.line_id,
+                observation_ids=list(option.observation_ids),
+            ),
+            safe_excerpt=option.safe_excerpt,
+        )
+        for option in issue.evidence_options
+    ]
     return ReviewQueueItem(
         issue_id=issue.issue_id,
         source_type=source_type,
@@ -400,6 +427,7 @@ def _item_from_validation_issue(issue: DocumentValidationIssue) -> ReviewQueueIt
         field_keys=field_keys,
         evidence_snippets=list(issue.evidence_snippets),
         source_references=source_references,
+        evidence_options=evidence_options,
         suggested_action=issue.suggested_action,
     )
 
