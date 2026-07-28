@@ -12192,6 +12192,29 @@ body.packet-review-open {
     margin-top: 16px !important;
 }
 
+.vibe-packet-decision-actions {
+    align-items: center !important;
+    border-top: 1px solid #E2E8F0 !important;
+    display: flex !important;
+    gap: 16px !important;
+    justify-content: space-between !important;
+    margin-top: 16px !important;
+    padding-top: 16px !important;
+}
+
+.vibe-packet-source-fallback {
+    color: #64748B !important;
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+}
+
+@media (max-width: 640px) {
+    .vibe-packet-decision-actions {
+        align-items: stretch !important;
+        flex-direction: column !important;
+    }
+}
+
 .vibe-packet-decision-history-title {
     color: #475569 !important;
     cursor: pointer !important;

@@ -566,6 +566,7 @@ def _packet_review_decision_card(
                     cls="vibe-packet-decision-manual-form mt-2",
                 ),
                 cls="vibe-packet-decision-manual",
+                data_packet_decision_correction="true",
             )
         )
     if decision.kind == "choose_document":
@@ -595,16 +596,67 @@ def _packet_review_decision_card(
         ),
         P(decision.instruction, cls="vibe-packet-triage-guidance"),
         Div(*controls, cls="vibe-packet-decision-options") if controls else None,
-        A(
-            f"↗ {t('batch.packet_workspace_open_source')}",
-            href=decision.focus_href,
-            cls="vibe-packet-triage-source-action",
-            data_packet_decision_focus=decision.decision_id,
+        Div(
+            _packet_review_decision_source_control(surface, decision),
+            Button(
+                t("batch.blocked_packet_resolve_issue"),
+                type="button",
+                cls="btn btn-primary btn-sm",
+                data_packet_decision_resolve=decision.decision_id,
+                onclick="window.resolvePacketReviewDecision(this)",
+            ),
+            cls="vibe-packet-decision-actions",
         ),
         cls="vibe-packet-workspace-triage-card vibe-packet-decision-card",
         data_packet_decision=decision.decision_id,
         data_packet_decision_issue_ids=",".join(decision.issue_ids),
     )
+
+
+def _packet_review_decision_source_control(
+    surface: PacketReviewSurface,
+    decision: PacketReviewDecision,
+) -> object:
+    """Render source navigation only when its exact in-workspace page exists."""
+
+    source = next(
+        (
+            evidence.source
+            for evidence in decision.evidence
+            if evidence.source.page_number is not None
+            and _surface_has_source_page(surface, evidence.source)
+        ),
+        None,
+    )
+    if source is None:
+        return Span(
+            t("batch.packet_workspace_source_fallback"),
+            cls="vibe-packet-source-fallback",
+        )
+    return A(
+        f"↗ {t('batch.packet_workspace_open_source')}",
+        href=source.href,
+        cls="vibe-packet-triage-source-action",
+        data_document_id=source.document_id,
+        data_page_number=str(source.page_number),
+        data_field_key=source.field_key,
+        data_source_navigation="true",
+        data_source_focus_target=(
+            f"source-{_fragment(source.document_id)}-page-{source.page_number}"
+        ),
+        onclick="return window.focusPacketReviewSource ? window.focusPacketReviewSource(this) : false",
+    )
+
+
+def _surface_has_source_page(surface: PacketReviewSurface, source: SourceLink) -> bool:
+    """Return whether the current source viewer renders the cited page."""
+
+    for document in surface.documents:
+        if document.document_id != source.document_id:
+            continue
+        pages = document.pages or tuple(page for page, _ in document.page_text) or (1,)
+        return source.page_number in pages
+    return False
 
 
 def _packet_review_decision_evidence_link(evidence: PacketReviewDecisionEvidence) -> object:
@@ -1618,6 +1670,24 @@ window.selectPacketReviewFactRow = function(row) {
         item.classList.remove('is-selected');
     });
     row.classList.add('is-selected');
+};
+window.resolvePacketReviewDecision = function(button) {
+    if (!button) return;
+    var card = button.closest('[data-packet-decision]');
+    if (!card) return;
+    var correction = card.querySelector('[data-packet-decision-correction]');
+    if (correction) {
+        correction.open = true;
+        var input = correction.querySelector('input:not([type="hidden"])');
+        if (input) input.focus();
+        correction.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+    }
+    var firstChoice = card.querySelector('.vibe-packet-decision-options button, .vibe-packet-decision-options a');
+    if (firstChoice) {
+        firstChoice.focus();
+        firstChoice.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
 };
 """
     )

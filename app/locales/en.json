@@ -904,6 +904,7 @@
         "packet_workspace_blocking": "Blocking",
         "packet_workspace_review": "Review",
         "packet_workspace_open_source": "Open source",
+        "packet_workspace_source_fallback": "(See the documents in the right panel)",
         "packet_decision_source_metadata": "Source: {document} (Page {page})",
         "packet_decision_use_value": "Use this value",
         "packet_decision_enter_correction": "Enter a correction",
