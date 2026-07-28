@@ -1716,8 +1716,8 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
     panel_html = to_xml(ItemDetailPanel("progressive-disclosure", 0, item_data))
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
-    assert "vibe-detail-review-reason-list" in panel_html
-    assert "vibe-detail-review-reason-pill" in panel_html
+    assert "vibe-detail-review-reason-list" not in panel_html
+    assert "vibe-detail-review-reason-pill" not in panel_html
     decision_summary = panel_html.split('id="review-decision-summary"', 1)[1].split(
         "vibe-detail-tab-nav",
         1,
@@ -1734,7 +1734,7 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
     )
     assert "vibe-detail-review-reason-detail" in reason_summary
     assert "vibe-detail-review-reason-detail-list" in reason_summary
-    assert "list-disc pl-4 space-y-1.5 mt-2" in reason_summary
+    assert "list-disc pl-4 space-y-1 mt-2" in reason_summary
     assert "<ul" in reason_summary
     assert "<li" in reason_summary
     assert "vibe-detail-review-reason-stack" in reason_summary
@@ -1750,23 +1750,11 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
     assert "vibe-alt-show-more" not in short_alt
     assert "vibe-alt-reason-text is-clamped" not in short_alt
     assert "grid-template-columns: 140px minmax(0, 1fr)" in css
-    reason_list_rule = _css_rule(css, ".vibe-detail-review-reason-list")
-    reason_list_global_rule = _css_rule(
-        css, ".vibe-detail-global-summary .vibe-detail-review-reason-list"
-    )
     reason_stack_rule = _css_rule(css, ".vibe-detail-review-reason-stack")
     reason_detail_rule = _css_rule(css, ".vibe-detail-review-reason-detail")
-    reason_pill_rule = _css_rule(css, ".vibe-detail-review-reason-pill")
-    assert "gap: 8px !important;" in reason_list_rule
-    assert "gap: 8px !important;" in reason_list_global_rule
-    assert "width: 100% !important;" in reason_list_rule
-    assert "width: 100% !important;" in reason_list_global_rule
     assert "width: 100% !important;" in reason_stack_rule
     assert "color: #334155 !important;" in reason_detail_rule
     assert "font-size: 14px !important;" in reason_detail_rule
-    assert "white-space: normal !important;" in reason_pill_rule
-    assert "overflow-wrap: anywhere !important;" in reason_pill_rule
-    assert "max-width: 100% !important;" in reason_pill_rule
     assert ".vibe-detail-review-reason-detail-list" in css
     assert "-webkit-line-clamp: 2 !important;" in css
     assert ".vibe-alt-reason-text.is-clamped.is-expanded" in css
@@ -1800,7 +1788,7 @@ def test_decision_summary_splits_concatenated_review_reason_text() -> None:
         1,
     )[0]
 
-    assert "vibe-detail-review-reason-pill" in decision_summary
+    assert "vibe-detail-review-reason-pill" not in decision_summary
     assert "vibe-detail-review-reason-detail-list" in decision_summary
     assert "Експертът трябва да одобри AI черновата</li>" in decision_summary
     assert (
@@ -1808,6 +1796,35 @@ def test_decision_summary_splits_concatenated_review_reason_text() -> None:
         in decision_summary
     )
     assert "<p>Експертът трябва" not in decision_summary
+
+
+def test_decision_summary_localizes_declarable_taric_reason_as_list_item() -> None:
+    """Review reasons must render as localized list items without grey tags."""
+
+    set_lang("bg")
+    item_data = {
+        "line_number": 1,
+        "description": "PVC INOVYN 267RD",
+        "taric_code": "3904100090",
+        "origin_country": "BE",
+        "invoice_value": 20700.0,
+        "currency": "EUR",
+        "status": "success",
+        "classification_confidence": "medium",
+        "missing_information": ["Declarable taric required"],
+    }
+
+    panel_html = to_xml(ItemDetailPanel("localized-review-reason", 0, item_data))
+    decision_summary = panel_html.split('id="review-decision-summary"', 1)[1].split(
+        "vibe-detail-tab-nav",
+        1,
+    )[0]
+
+    assert "Изисква се декларируем ТАРИК" in decision_summary
+    assert "Declarable taric required" not in decision_summary
+    assert "vibe-detail-review-reason-detail-list" in decision_summary
+    assert "vibe-detail-review-reason-pill" not in decision_summary
+    assert "bg-slate-100" not in decision_summary
 
 
 def test_decision_summary_hides_and_localizes_machine_blockers() -> None:

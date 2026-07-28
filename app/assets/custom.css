@@ -4701,16 +4701,6 @@ button.vibe-collapsible-header {
     row-gap: 8px !important;
 }
 
-.vibe-detail-global-summary .vibe-detail-review-reason-list {
-    align-items: center !important;
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 8px !important;
-    justify-content: flex-start !important;
-    min-width: 0 !important;
-    width: 100% !important;
-}
-
 .vibe-detail-tab-nav {
     align-items: center !important;
     background: #FFFFFF !important;
@@ -9958,16 +9948,6 @@ body > .review-table-card {
     pointer-events: none !important;
 }
 
-.vibe-detail-review-reason-list {
-    align-items: center !important;
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 8px !important;
-    justify-content: flex-start !important;
-    min-width: 0 !important;
-    width: 100% !important;
-}
-
 .vibe-detail-review-reason-stack {
     align-items: flex-start !important;
     display: flex !important;
@@ -10025,20 +10005,6 @@ body > .review-table-card {
     margin-top: 6px !important;
 }
 
-.vibe-detail-review-reason-pill {
-    background-color: #F1F5F9 !important;
-    border: 0 !important;
-    border-radius: 4px !important;
-    color: #64748B !important;
-    display: inline-flex !important;
-    max-width: 100% !important;
-    font-size: 12px !important;
-    font-weight: 500 !important;
-    line-height: 1.3 !important;
-    overflow-wrap: anywhere !important;
-    padding: 2px 8px !important;
-    white-space: normal !important;
-}
 
 .vibe-review-field {
     margin-top: 8px !important;
