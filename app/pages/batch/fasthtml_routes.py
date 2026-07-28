@@ -17327,6 +17327,8 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
                 cls="form-control vibe-origin-mode-field",
             ),
             cls="col-md-4",
+            data_origin_manual_field="true",
+            hidden=True,
         )
 
     preference_options = (
@@ -17337,6 +17339,9 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
     origin_mode_script = (
         "(function(toggle){"
         "var auto=toggle.checked;"
+        "document.querySelectorAll('#batch-regulatory-context-fields [data-origin-manual-field=\"true\"]').forEach(function(wrapper){"
+        "wrapper.hidden=auto;"
+        "});"
         "document.querySelectorAll('#batch-regulatory-context-fields [data-origin-mode-field=\"true\"]').forEach(function(field){"
         "if(auto&&field.value){field.dataset.manualValue=field.value;}"
         "field.readOnly=auto;"
@@ -17383,6 +17388,7 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
                         role="switch",
                         cls="vibe-origin-switch-input",
                         onchange=origin_mode_script,
+                        aria_controls="batch-regulatory-context-fields",
                     ),
                     Span(cls="vibe-origin-switch-track"),
                     cls="vibe-origin-switch",
