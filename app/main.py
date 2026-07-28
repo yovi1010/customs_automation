@@ -10206,8 +10206,8 @@ def _bg415a_xml_setup_page(
         readiness_check.readiness,
         field_sources=field_sources,
     )
+    invalid_input_names = _bg415a_invalid_input_names(readiness_view)
     canonical_readiness = _canonical_bg415a_readiness_for_job(job, readiness_check)
-    status_style = _bg415a_status_style(readiness_view.status.value)
     can_create_snapshot = readiness_view.can_download and canonical_readiness is not None and (
         canonical_readiness.download_readiness(
             DeclarationDownloadMode.REVIEW_DRAFT,
@@ -10223,9 +10223,13 @@ def _bg415a_xml_setup_page(
             Div(
                 Div(
                     Div(
-                        Span(readiness_view.title, style=status_style, cls="me-2"),
                         Span(
-                            readiness_view.summary,
+                            "Всички данни от предходните стъпки са потвърдени",
+                            style=_bg415a_status_style("ready_for_draft_export"),
+                            cls="me-2",
+                        ),
+                        Span(
+                            "Попълнете липсващите данни за декларацията и запазете настройките.",
                             style="color:#334155; font-size:14px;",
                         ),
                         cls="d-flex align-items-center gap-2 flex-wrap",
@@ -10248,10 +10252,19 @@ def _bg415a_xml_setup_page(
                 Form(
                     Div(
                         _bg415a_profile_panel(
-                            state, _bg415a_stored_profiles(job.owner_id)
+                            state,
+                            _bg415a_stored_profiles(job.owner_id),
+                            invalid_input_names=invalid_input_names,
                         ),
-                        _bg415a_declaration_panel(job, state),
-                        _bg415a_procedure_panel(state),
+                        _bg415a_declaration_panel(
+                            job,
+                            state,
+                            invalid_input_names=invalid_input_names,
+                        ),
+                        _bg415a_procedure_panel(
+                            state,
+                            invalid_input_names=invalid_input_names,
+                        ),
                         _bg415a_line_items_panel(job),
                         cls="d-flex flex-column gap-3",
                     ),
@@ -10264,17 +10277,31 @@ def _bg415a_xml_setup_page(
                                 checked=state.acknowledgement_recorded,
                                 cls="form-check-input me-2",
                             ),
-                            "I understand this is an unsigned local draft and not a customs submission.",
+                            "Разбирам, че това е неподписана локална чернова, а не митническо подаване.",
                             cls="form-check-label",
                         ),
                         Button(
                             I(cls="bi bi-save me-2"),
-                            "Save BG415A setup",
+                            "Запази настройките",
                             type="submit",
-                            cls="btn btn-primary",
+                            id="bg415a-save-setup",
+                            disabled=bool(invalid_input_names),
+                            aria_disabled="true" if invalid_input_names else "false",
+                            cls=(
+                                "btn btn-primary opacity-50"
+                                if invalid_input_names
+                                else "btn btn-primary"
+                            ),
+                            style=(
+                                "cursor:not-allowed;"
+                                if invalid_input_names
+                                else ""
+                            ),
                         ),
                         cls="d-flex justify-content-between align-items-center mt-3",
                     ),
+                    _bg415a_inline_validation_script(),
+                    id="bg415a-setup-form",
                     method="post",
                     action=f"/batch/export/{job.job_id}/xml/setup",
                 ),
@@ -10323,7 +10350,7 @@ def _bg415a_declaration_snapshot_panel(
                 ),
             ),
             Span(
-                " current" if not _bg415a_snapshot_is_stale(job, snapshot) else " stale",
+                " текуща" if not _bg415a_snapshot_is_stale(job, snapshot) else " остаряла",
                 cls="text-muted ms-2",
             ),
             cls="small",
@@ -10337,7 +10364,7 @@ def _bg415a_declaration_snapshot_panel(
             Input(type="hidden", name="return_to_setup", value="true"),
             Button(
                 I(cls="bi bi-plus-circle me-2"),
-                "Create declaration snapshot",
+                "Създай XML чернова",
                 type="submit",
                 cls="btn btn-primary btn-sm",
             ),
@@ -10348,17 +10375,17 @@ def _bg415a_declaration_snapshot_panel(
         if can_create_snapshot
         else Div(
             Strong(
-                f"Generate XML unavailable — {blocking_count} requirements remain"
+                f"XML черновата е недостъпна — остават {blocking_count} задължителни полета"
             ),
-            A("Resolve requirements", href="#bg415a-readiness", cls="small ms-2"),
+            A("Попълни полетата", href="#bg415a-profile", cls="small ms-2"),
             cls="alert alert-warning py-2 mb-3",
             role="status",
         )
     )
     details: list[object] = [
-        H3("Declaration snapshots", cls="h6 mb-2"),
+        H3("XML чернови на декларацията", cls="h6 mb-2"),
         P(
-            "Unsigned local draft only. Creating, approving, or downloading a draft does not submit it to MISV.",
+            "Само неподписана локална чернова. Създаването, одобряването или изтеглянето не я подава към МИСВ.",
             cls="small text-muted mb-3",
         ),
         creation_action,
@@ -10372,13 +10399,13 @@ def _bg415a_declaration_snapshot_panel(
         details.extend(
             [
                 Div(
-                    Strong("Selected snapshot"),
+                    Strong("Избрана чернова"),
                     P(selected.snapshot_id, cls="font-monospace small mb-1"),
                     P(selected.content_sha256, cls="font-monospace small mb-1"),
                     P(
-                        f"Created: {created_at or 'recorded in immutable snapshot'} · "
-                        f"Source packet: {selected.packet_snapshot_id} · "
-                        f"Lines: {len(selected.normalized_lines)}",
+                        f"Създадена: {created_at or 'записана в неизменна чернова'} · "
+                        f"Изходен пакет: {selected.packet_snapshot_id} · "
+                        f"Редове: {len(selected.normalized_lines)}",
                         cls="small text-muted mb-2",
                     ),
                     cls="border rounded p-3 mb-3",
@@ -10388,7 +10415,7 @@ def _bg415a_declaration_snapshot_panel(
         if stale:
             details.append(
                 Div(
-                    "This snapshot is stale against the current reviewed packet. Create and approve a new snapshot.",
+                    "Тази чернова е остаряла спрямо текущия прегледан пакет. Създайте и одобрете нова.",
                     cls="alert alert-warning py-2",
                     role="status",
                 )
@@ -10399,9 +10426,9 @@ def _bg415a_declaration_snapshot_panel(
                 details.append(
                     Form(
                         Input(type="hidden", name="snapshot_sha256", value=selected.content_sha256),
-                        Input(type="hidden", name="reason", value="Reviewed declaration draft"),
+                        Input(type="hidden", name="reason", value="Reviewer approved declaration draft"),
                         Input(type="hidden", name="return_to_setup", value="true"),
-                        Button("Approve this exact snapshot", type="submit", cls="btn btn-outline-primary btn-sm"),
+                        Button("Одобри тази XML чернова", type="submit", cls="btn btn-outline-primary btn-sm"),
                         method="post",
                         action=(
                             f"/batch/export/{job.job_id}/xml/snapshots/"
@@ -10413,7 +10440,7 @@ def _bg415a_declaration_snapshot_panel(
             else:
                 details.append(
                     P(
-                        f"Approved by {approval.actor_id} at {approval.approved_at.isoformat()}",
+                        f"Одобрена от {approval.actor_id} на {approval.approved_at.isoformat()}",
                         cls="small text-success",
                     )
                 )
@@ -10440,10 +10467,10 @@ def _bg415a_declaration_snapshot_panel(
                                     required=True,
                                     cls="form-check-input me-2",
                                 ),
-                                "I acknowledge this is an unsigned local draft, not a customs submission.",
+                                "Потвърждавам, че това е неподписана локална чернова, а не митническо подаване.",
                                 cls="form-check-label small",
                             ),
-                            Button("Record draft acknowledgement", type="submit", cls="btn btn-outline-primary btn-sm ms-2"),
+                            Button("Потвърди статуса на черновата", type="submit", cls="btn btn-outline-primary btn-sm ms-2"),
                             method="post",
                             action=f"/batch/export/{job.job_id}/xml/acknowledgements",
                             cls="mb-3",
@@ -10453,11 +10480,11 @@ def _bg415a_declaration_snapshot_panel(
                     details.extend(
                         [
                             P(
-                                f"Acknowledged by {acknowledgement.actor_id} at {acknowledgement.created_at.isoformat()}",
+                                f"Потвърдена от {acknowledgement.actor_id} на {acknowledgement.created_at.isoformat()}",
                                 cls="small text-success",
                             ),
                             A(
-                                "Download unsigned BG415A draft",
+                                "Изтегли неподписаната BG415A чернова",
                                 href=(
                                     f"/batch/export/{job.job_id}/xml?snapshot_id={selected.snapshot_id}"
                                     f"&acknowledgement_id={acknowledgement.acknowledgement_id}"
@@ -10655,21 +10682,61 @@ def _bg415a_issue_row(issue) -> object:
     )
 
 
-def _bg415a_profile_panel(state, stored_profiles: list[object]) -> object:
+def _bg415a_invalid_input_names(readiness_view) -> set[str]:
+    """Map blocking BG415A paths to the exact editable setup inputs."""
+
+    path_to_input = {
+        "BG415A/Sender": "sender",
+        "BG415A/SenderCode": "sender_code",
+        "BG415A/Recipient": "recipient",
+        "BG415A/RecipientCode": "recipient_code",
+        "BG415A/IntConRef": "message_id",
+        "BG415A/DECHEA/Lrn": "lrn",
+        "BG415A/DECHEA/InvoiceCurrency": "invoice_currency",
+        "BG415A/DECHEA/DeclarationCode": "declaration_code",
+        "BG415A/DECHEA/DeclarationType": "declaration_type",
+        "BG415A/CUSDEC/DECLARANT": "declarant_tin",
+        "BG415A/CUSDEC/DECLARANT/TIN": "declarant_tin",
+        "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER": "importer_tin",
+        "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN": "importer_tin",
+        "BG415A/CUSDEC/EXPORTER/TIN": "exporter_tin",
+        "party_metadata.exporter_tin": "exporter_tin",
+        "BG415A/CUSDEC/LODGINGOFFICE": "lodging_office_code",
+        "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode": "lodging_office_code",
+        "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure": "requested_procedure",
+        "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure/AdditionalProcedure": "additional_procedures",
+    }
+    return {
+        input_name
+        for section in readiness_view.sections
+        for issue in section.issues
+        if issue.severity == "blocking"
+        for input_name in [path_to_input.get(issue.field_path)]
+        if input_name is not None
+    }
+
+
+def _bg415a_profile_panel(
+    state,
+    stored_profiles: list[object],
+    *,
+    invalid_input_names: set[str] | None = None,
+) -> object:
     profile = state.reviewer_profile
+    invalid = invalid_input_names or set()
     return Div(
-        H3("Profile and parties", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Профил и страни", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Div(
             Label(
-                "Reusable profile",
+                "Запазен профил",
                 cls="form-label",
                 style="font-size:12px; color:#64748B; font-weight:600;",
             ),
             Select(
-                Option("Current job values", value=""),
+                Option("Текущи стойности за пакета", value=""),
                 *[
                     Option(
-                        getattr(stored_profile, "label", "Stored profile"),
+                        getattr(stored_profile, "label", "Запазен профил"),
                         value=getattr(stored_profile, "profile_id", ""),
                         selected=(
                             getattr(stored_profile, "profile_id", "")
@@ -10683,29 +10750,29 @@ def _bg415a_profile_panel(state, stored_profiles: list[object]) -> object:
                 style="border-radius:6px;",
             ),
             P(
-                "Select a stored profile and save once to apply it to this job.",
+                "Изберете запазен профил и запазете настройките, за да го приложите към пакета.",
                 style="font-size:12px; color:#64748B; margin:6px 0 12px;",
             ),
         ),
         Input(type="hidden", name="profile_id", value=profile.profile_id),
         Div(
-            _bg415a_input("Profile label", "profile_label", profile.label),
-            _bg415a_input("Sender", "sender", profile.sender),
-            _bg415a_input("Sender code", "sender_code", profile.sender_code),
-            _bg415a_input("Recipient", "recipient", profile.recipient),
-            _bg415a_input("Recipient code", "recipient_code", profile.recipient_code),
-            _bg415a_input("Declarant name", "declarant_name", profile.declarant.name),
-            _bg415a_input("Declarant TIN/EORI", "declarant_tin", profile.declarant.tin),
-            _bg415a_input("Importer name", "importer_name", profile.importer.name),
-            _bg415a_input("Importer TIN/EORI", "importer_tin", profile.importer.tin),
-            _bg415a_input("Exporter name", "exporter_name", profile.exporter.name),
-            _bg415a_input("Exporter TIN/EORI", "exporter_tin", profile.exporter.tin),
-            _bg415a_input("Representative TIN/EORI", "representative_tin", profile.representative.tin),
+            _bg415a_input("Име на профила", "profile_label", profile.label),
+            _bg415a_input("Изпращач", "sender", profile.sender, invalid="sender" in invalid),
+            _bg415a_input("Код на изпращача", "sender_code", profile.sender_code, invalid="sender_code" in invalid),
+            _bg415a_input("Получател", "recipient", profile.recipient, invalid="recipient" in invalid),
+            _bg415a_input("Код на получателя", "recipient_code", profile.recipient_code, invalid="recipient_code" in invalid),
+            _bg415a_input("Име на декларатора", "declarant_name", profile.declarant.name),
+            _bg415a_input("TIN/EORI на декларатора", "declarant_tin", profile.declarant.tin, invalid="declarant_tin" in invalid),
+            _bg415a_input("Име на вносителя", "importer_name", profile.importer.name),
+            _bg415a_input("TIN/EORI на вносителя", "importer_tin", profile.importer.tin, invalid="importer_tin" in invalid),
+            _bg415a_input("Име на износителя", "exporter_name", profile.exporter.name),
+            _bg415a_input("TIN/EORI на износителя", "exporter_tin", profile.exporter.tin, invalid="exporter_tin" in invalid),
+            _bg415a_input("TIN/EORI на представителя", "representative_tin", profile.representative.tin),
             style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px;",
         ),
         Label(
             Input(type="checkbox", name="save_profile", value="true", cls="form-check-input me-2"),
-            "Save as reusable local profile",
+            "Запази като локален профил за повторна употреба",
             cls="form-check-label mt-3",
         ),
         id="bg415a-profile",
@@ -10713,20 +10780,26 @@ def _bg415a_profile_panel(state, stored_profiles: list[object]) -> object:
     )
 
 
-def _bg415a_declaration_panel(job: BatchJob, state) -> object:
+def _bg415a_declaration_panel(
+    job: BatchJob,
+    state,
+    *,
+    invalid_input_names: set[str] | None = None,
+) -> object:
     currency = state.invoice_currency or _first_line_currency(job)
+    invalid = invalid_input_names or set()
     return Div(
-        H3("Declaration setup", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Настройки на декларацията", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Div(
-            _bg415a_input("LRN (reviewed RBG007 reference)", "lrn", state.lrn),
-            _bg415a_input("Message ID (unique, max 14 characters)", "message_id", state.message_id),
-            _bg415a_input("Invoice currency", "invoice_currency", currency),
-            _bg415a_input("Lodging office code", "lodging_office_code", state.lodging_office_code or state.reviewer_profile.lodging_office_code),
-            _bg415a_input("Lodging office country", "lodging_office_country", state.lodging_office_country or state.reviewer_profile.lodging_office_country),
-            _bg415a_input("Incoterm", "delivery_incoterm", state.delivery_incoterm),
-            _bg415a_input("Incoterm place", "delivery_place", state.delivery_place),
-            _bg415a_input("Transport mode", "transport_mode", state.transport_mode),
-            _bg415a_input("Transport reference", "transport_reference", state.transport_reference),
+            _bg415a_input("LRN (потвърдена RBG007 референция)", "lrn", state.lrn, invalid="lrn" in invalid),
+            _bg415a_input("Идентификатор на съобщението", "message_id", state.message_id, invalid="message_id" in invalid),
+            _bg415a_input("Валута на фактурата", "invoice_currency", currency, invalid="invoice_currency" in invalid),
+            _bg415a_input("Код на митническото учреждение", "lodging_office_code", state.lodging_office_code or state.reviewer_profile.lodging_office_code, invalid="lodging_office_code" in invalid),
+            _bg415a_input("Държава на митническото учреждение", "lodging_office_country", state.lodging_office_country or state.reviewer_profile.lodging_office_country),
+            _bg415a_input("Инкотерм", "delivery_incoterm", state.delivery_incoterm),
+            _bg415a_input("Място по Инкотерм", "delivery_place", state.delivery_place),
+            _bg415a_input("Вид транспорт", "transport_mode", state.transport_mode),
+            _bg415a_input("Транспортна референция", "transport_reference", state.transport_reference),
             style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px;",
         ),
         id="bg415a-declaration",
@@ -10734,17 +10807,22 @@ def _bg415a_declaration_panel(job: BatchJob, state) -> object:
     )
 
 
-def _bg415a_procedure_panel(state) -> object:
+def _bg415a_procedure_panel(
+    state,
+    *,
+    invalid_input_names: set[str] | None = None,
+) -> object:
     template = state.procedure_template
+    invalid = invalid_input_names or set()
     return Div(
-        H3("Procedure", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Процедура", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Div(
-            _bg415a_input("Declaration code", "declaration_code", template.declaration_code),
-            _bg415a_input("Declaration type", "declaration_type", template.declaration_type),
-            _bg415a_input("Additional declaration type", "additional_declaration_type", template.additional_declaration_type),
-            _bg415a_input("Requested procedure", "requested_procedure", template.requested_procedure),
-            _bg415a_input("Previous procedure", "previous_procedure", template.previous_procedure),
-            _bg415a_input("Additional procedures", "additional_procedures", ", ".join(template.additional_procedures)),
+            _bg415a_input("Код на декларацията", "declaration_code", template.declaration_code, invalid="declaration_code" in invalid),
+            _bg415a_input("Тип на декларацията", "declaration_type", template.declaration_type, invalid="declaration_type" in invalid),
+            _bg415a_input("Допълнителен тип", "additional_declaration_type", template.additional_declaration_type),
+            _bg415a_input("Заявена процедура", "requested_procedure", template.requested_procedure, invalid="requested_procedure" in invalid),
+            _bg415a_input("Предходна процедура", "previous_procedure", template.previous_procedure),
+            _bg415a_input("Допълнителни процедури", "additional_procedures", ", ".join(template.additional_procedures), invalid="additional_procedures" in invalid),
             style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px;",
         ),
         id="bg415a-procedure",
@@ -10755,13 +10833,13 @@ def _bg415a_procedure_panel(state) -> object:
 def _bg415a_line_items_panel(job: BatchJob) -> object:
     lines = _packet_review_declaration_lines(job)
     return Div(
-        H3("Line items", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        H3("Стокови редове", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Table(
             Thead(
                 Tr(
                     *[
                         Th(label, style="font-size:12px; color:#64748B; padding:8px;")
-                        for label in ("Line", "Description", "TARIC", "Gross", "Packages", "Value", "Origin")
+                        for label in ("Ред", "Описание", "ТАРИК", "Бруто", "Опаковки", "Стойност", "Произход")
                     ]
                 )
             ),
@@ -10770,14 +10848,14 @@ def _bg415a_line_items_panel(job: BatchJob) -> object:
                     Tr(
                         Td(line.line_id, style="padding:8px; font-family:monospace;"),
                         Td(line.description, style="padding:8px;"),
-                        Td(line.hs_code or "Missing", style=_bg415a_cell_style(bool(line.hs_code))),
-                        Td(line.gross_mass or "Missing", style=_bg415a_cell_style(bool(line.gross_mass))),
+                        Td(line.hs_code or "Липсва", style=_bg415a_cell_style(bool(line.hs_code))),
+                        Td(line.gross_mass or "Липсва", style=_bg415a_cell_style(bool(line.gross_mass))),
                         Td(
-                            " ".join(part for part in (line.package_count, line.package_type) if part) or "Missing",
+                            " ".join(part for part in (line.package_count, line.package_type) if part) or "Липсва",
                             style=_bg415a_cell_style(bool(line.package_type)),
                         ),
-                        Td(f"{line.value or 'Missing'} {line.currency or ''}".strip(), style=_bg415a_cell_style(bool(line.value))),
-                        Td(line.origin_country or "Missing", style=_bg415a_cell_style(bool(line.origin_country))),
+                        Td(f"{line.value or 'Липсва'} {line.currency or ''}".strip(), style=_bg415a_cell_style(bool(line.value))),
+                        Td(line.origin_country or "Липсва", style=_bg415a_cell_style(bool(line.origin_country))),
                     )
                     for line in lines
                 ]
@@ -10789,16 +10867,78 @@ def _bg415a_line_items_panel(job: BatchJob) -> object:
     )
 
 
-def _bg415a_input(label: str, name: str, value: object | None) -> object:
+def _bg415a_input(
+    label: str,
+    name: str,
+    value: object | None,
+    *,
+    invalid: bool = False,
+) -> object:
     return Div(
         Label(label, cls="form-label", style="font-size:12px; color:#64748B; font-weight:600;"),
         Input(
             type="text",
             name=name,
             value="" if value is None else str(value),
-            cls="form-control form-control-sm",
-            style="border-radius:6px;",
+            required=invalid,
+            aria_invalid="true" if invalid else "false",
+            aria_describedby=f"bg415a-error-{name}" if invalid else None,
+            data_bg415a_required="true" if invalid else None,
+            cls=(
+                "form-control form-control-sm border-2 border-danger bg-danger-subtle"
+                if invalid
+                else "form-control form-control-sm"
+            ),
+            style=(
+                "border-radius:6px; border:2px solid #DC2626; background:#FEF2F2;"
+                if invalid
+                else "border-radius:6px;"
+            ),
         ),
+        Div(
+            "Задължително поле",
+            id=f"bg415a-error-{name}",
+            data_bg415a_error_for=name,
+            style="color:#DC2626; font-size:12px; margin-top:4px;",
+        )
+        if invalid
+        else None,
+    )
+
+
+def _bg415a_inline_validation_script() -> object:
+    """Keep the submit state synchronized with visible required inputs."""
+
+    return Script(
+        """
+        (() => {
+          const form = document.getElementById('bg415a-setup-form');
+          const submit = document.getElementById('bg415a-save-setup');
+          if (!form || !submit) return;
+          const required = Array.from(form.querySelectorAll('[data-bg415a-required="true"]'));
+          const refresh = () => {
+            let complete = true;
+            required.forEach((input) => {
+              const filled = input.value.trim().length > 0;
+              complete = complete && filled;
+              input.setAttribute('aria-invalid', filled ? 'false' : 'true');
+              input.style.border = filled ? '' : '2px solid #DC2626';
+              input.style.background = filled ? '' : '#FEF2F2';
+              const error = form.querySelector(`[data-bg415a-error-for="${input.name}"]`);
+              if (error) error.hidden = filled;
+            });
+            submit.disabled = !complete;
+            submit.setAttribute('aria-disabled', complete ? 'false' : 'true');
+            submit.classList.toggle('opacity-50', !complete);
+            submit.style.cursor = complete ? '' : 'not-allowed';
+          };
+          required.forEach((input) => {
+            input.addEventListener('input', refresh);
+            input.addEventListener('change', refresh);
+          });
+          refresh();
+        })();
+        """
     )
 
 
