@@ -410,10 +410,10 @@ def test_primary_selection_swaps_only_uploaded_file_rows() -> None:
         )
     )
 
-    assert (
-        'hx-post="/batch/file/22/primary" hx-swap="outerHTML" hx-target="#file-queue-list"'
-        in html
-    )
+    assert 'type="radio" name="primary_invoice_selection" value="22"' in html
+    assert 'hx-post="/batch/file/22/primary"' in html
+    assert 'hx-target="#file-queue-list"' in html
+    assert 'hx-trigger="change"' in html
 
 
 def test_pdf_viewer_can_retry_initialization_after_dropdown_switch() -> None:

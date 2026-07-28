@@ -78,8 +78,8 @@ def test_primary_invoice_correction_card_hides_audit_codes_and_opens_full_review
     assert t("batch.packet_queue_primary_invoice_body") in html
     assert "explicit_primary_selection" not in html
     assert "non_commercial_invoice_type" not in html
-    assert 'href="/batch/ocr/review/72"' in html
-    assert 'hx-get="/batch/packet-review/document/72"' not in html
+    assert 'href="/batch/ocr/review/72"' not in html
+    assert 'hx-get="/batch/packet-review/document/72?page=1"' in html
     assert 'name="action" value="resolve_issue"' not in html
 
 
