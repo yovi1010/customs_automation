@@ -715,6 +715,7 @@
         "partner_country": "Партньорска държава",
         "country_of_origin": "Държава на произход",
         "origin_required_for_duty": "Държавата на произход е необходима за изчисляване на митото",
+        "declarable_taric_required": "Изисква се декларируем ТАРИК",
         "valuation_incoterm_required_for_customs_value": "Необходимо е място по Incoterm, преди митническата стойност да бъде финализирана.",
         "duty_rate_required_before_landed_cost_final": "Необходима е потвърдена митническа ставка, преди крайната стойност да бъде финална.",
         "valuation_data_label": "Данни за стойността",

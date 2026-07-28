@@ -445,6 +445,7 @@ _REVIEW_LABEL_TRANSLATION_KEYS: dict[str, str] = {
     "certificate of origin": "batch.origin_certificate_country_only",
     "country of origin": "batch.country_of_origin",
     "country of origin is required for duty calculation": "batch.origin_required_for_duty",
+    "declarable taric required": "batch.declarable_taric_required",
     "duty rate override": "batch.review_reason_duty_rate_override",
     "duty treatment review": "batch.review_reason_duty_treatment_review",
     "invoice value": "batch.invoice_value_label",
@@ -3396,19 +3397,6 @@ def _split_decision_reason_values(values: list[str]) -> list[str]:
     return _dedupe_strings(split_values)
 
 
-def _decision_reason_is_tag(reason: str) -> bool:
-    """Return whether a review reason should remain a compact grey tag."""
-
-    text = reason.strip()
-    if not text:
-        return False
-    if text.startswith("[") and text.endswith("]"):
-        return True
-    if len(text) > 72:
-        return False
-    return not any(marker in text for marker in (":", ".", "?", "!"))
-
-
 def _detail_summary_reason_pills(
     label: str,
     reasons: list[str],
@@ -3417,15 +3405,11 @@ def _detail_summary_reason_pills(
     """Return Decision Summary cells with tags and readable reason bullets."""
 
     split_reasons = _split_decision_reason_values(reasons)
-    clean_reasons = [reason for reason in split_reasons if _decision_reason_is_tag(reason)]
-    descriptive_reasons = [
-        reason for reason in split_reasons if not _decision_reason_is_tag(reason)
-    ]
-    reason_keys = [_review_label_lookup_key(reason) for reason in clean_reasons]
+    reason_keys = [_review_label_lookup_key(reason) for reason in split_reasons]
     clean_details = [
         detail
         for detail in _split_decision_reason_values(
-            _decision_detail_labels(details or []) + descriptive_reasons
+            _decision_detail_labels(details or [])
         )
         if not any(
             _review_label_lookup_key(detail) in reason_key
@@ -3433,44 +3417,31 @@ def _detail_summary_reason_pills(
             for reason_key in reason_keys
         )
     ]
-    if not clean_reasons and not clean_details:
+    display_reasons = _dedupe_strings([*split_reasons, *clean_details])
+    if not display_reasons:
         return (
             Span(label, cls="vibe-detail-summary-label"),
             _detail_summary_value("—"),
         )
-    reason_tags = [
-        Span(reason, cls="vibe-detail-review-reason-pill")
-        for reason in clean_reasons
-    ]
-    detail_list = (
-        Ul(
-            *[
-                Li(
-                    detail,
-                    cls=(
-                        "vibe-detail-review-reason-detail "
-                        "text-sm text-slate-700 leading-snug"
-                    ),
-                )
-                for detail in clean_details
-            ],
-            cls=(
-                "vibe-detail-review-reason-detail-list "
-                "list-disc pl-4 space-y-1.5 mt-2"
-            ),
-        )
-        if clean_details
-        else None
+    detail_list = Ul(
+        *[
+            Li(
+                detail,
+                cls=(
+                    "vibe-detail-review-reason-detail "
+                    "text-sm text-slate-700 leading-snug"
+                ),
+            )
+            for detail in display_reasons
+        ],
+        cls=(
+            "vibe-detail-review-reason-detail-list "
+            "list-disc pl-4 space-y-1 mt-2"
+        ),
     )
     return (
         Span(label, cls="vibe-detail-summary-label"),
         Div(
-            Div(
-                *reason_tags,
-                cls="vibe-detail-review-reason-list",
-            )
-            if reason_tags
-            else None,
             detail_list,
             cls="vibe-detail-review-reason-stack",
         ),
