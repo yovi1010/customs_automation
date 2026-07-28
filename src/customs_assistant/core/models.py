@@ -665,7 +665,12 @@ class ConfirmationRequest(BaseModel):
         reason: Why confirmation is required.
         evidence: Supporting facts and snippets.
         required: Whether processing should block without confirmation.
-        status: Confirmation state.
+        status: Confirmation state. ``superseded`` records deterministic packet
+            reconciliation and is never treated as human confirmation.
+        resolution_reason: Stable reason that closed a non-human request.
+        authoritative_field_key: Canonical packet field that resolved the request.
+        resolution_observation_ids: Immutable observations supporting resolution.
+        related_confirmation_ids: Duplicate request identifiers grouped with this request.
     """
 
     confirmation_id: str
@@ -675,7 +680,11 @@ class ConfirmationRequest(BaseModel):
     reason: str = ""
     evidence: list[EvidenceFact] = Field(default_factory=list)
     required: bool = True
-    status: Literal["pending", "confirmed", "rejected"] = "pending"
+    status: Literal["pending", "confirmed", "rejected", "superseded"] = "pending"
+    resolution_reason: Literal["", "authoritative_packet_fact", "duplicate_request"] = ""
+    authoritative_field_key: str = ""
+    resolution_observation_ids: list[str] = Field(default_factory=list)
+    related_confirmation_ids: list[str] = Field(default_factory=list)
 
 
 class AdditionalCodeRequirement(BaseModel):

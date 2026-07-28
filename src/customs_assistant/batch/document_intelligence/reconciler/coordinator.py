@@ -66,6 +66,9 @@ from customs_assistant.batch.document_intelligence.review_schemas import get_rev
 from customs_assistant.batch.document_intelligence.reconciler.classification import (
     ReconcilerClassificationMixin,
 )
+from customs_assistant.batch.document_intelligence.reconciler.confirmations import (
+    resolve_effective_confirmation_requests,
+)
 from customs_assistant.batch.document_intelligence.reconciler.conflicts import (
     ReconcilerConflictMixin,
 )
@@ -2055,9 +2058,14 @@ class DocumentReconciler(
             declaration_facts=declaration_facts,
             missing_information=missing_information,
             conflicts=conflicts,
-            confirmation_requests=[
-                confirmation for bundle in child_bundles for confirmation in bundle.confirmation_requests
-            ],
+            confirmation_requests=resolve_effective_confirmation_requests(
+                declaration_facts,
+                [
+                    confirmation
+                    for bundle in child_bundles
+                    for confirmation in bundle.confirmation_requests
+                ],
+            ),
             extraction_run_traces=[
                 trace for child_bundle in child_bundles for trace in child_bundle.extraction_run_traces
             ],
