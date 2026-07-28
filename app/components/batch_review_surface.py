@@ -50,7 +50,6 @@ if TYPE_CHECKING:
 
 MAX_ROWS_PER_PAGE = 50
 MAX_DOCUMENTS_PER_PAGE = 20
-MAX_AUDIT_EVENTS = 50
 
 
 class _SurfaceModel(BaseModel):
@@ -381,7 +380,6 @@ def render_packet_review_surface(
                     document_page=document_page,
                     hidden=initial_tab != "lines",
                 ),
-                _technical_audit_drawer(surface),
                 cls="vibe-packet-workspace-main",
                 data_review_workspace_left="true",
             ),
@@ -1066,34 +1064,6 @@ def _source_viewer_panel(
         cls="vibe-packet-source-panel",
         data_review_workspace_right="true",
         aria_label=t("batch.packet_workspace_source_title"),
-    )
-
-
-def _technical_audit_drawer(surface: PacketReviewSurface) -> object:
-    """Keep diagnostic metadata accessible without placing it in the primary workflow."""
-
-    return Details(
-        Summary(t("batch.packet_workspace_technical_audit")),
-        Div(
-            Small(f"Packet: {surface.packet_id}", cls="d-block"),
-            Small(f"Snapshot: {surface.snapshot_id}", cls="d-block"),
-            Small(f"SHA-256: {surface.snapshot_sha256}", cls="d-block"),
-            H3("Domain readiness", cls="vibe-packet-audit-heading"),
-            Ul(*(Li(item) for item in surface.domain_statuses))
-            if surface.domain_statuses
-            else _empty("Domain checks have not been run for this revision."),
-            H3("Conflicts and links", cls="vibe-packet-audit-heading"),
-            Ul(*(Li(item) for item in surface.conflict_labels))
-            if surface.conflict_labels
-            else _empty("No conflicts or ambiguous links."),
-            H3("Audit history", cls="vibe-packet-audit-heading"),
-            Ul(*(Li(item) for item in surface.audit_labels[-MAX_AUDIT_EVENTS:]))
-            if surface.audit_labels
-            else _empty("No review commands yet."),
-            cls="vibe-packet-audit-body",
-        ),
-        cls="vibe-packet-technical-audit",
-        data_technical_audit="true",
     )
 
 
