@@ -6934,7 +6934,6 @@ def ItemDetailPanel(
 
     classification_tab_content = [
         classification_summary_card,
-        _domain_confirmation_panel(job_id, idx, domain_actions.get("classification")),
         _classification_confirmation_panel(job_id, idx, d),
         add_details_form,
         resolved_card,

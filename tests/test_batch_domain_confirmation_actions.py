@@ -357,7 +357,7 @@ def test_packet_audit_export_preserves_separate_domain_confirmation_records() ->
     assert exported.domain_confirmations[0].decision_id == "origin-1"
 
 
-def test_tab_controls_show_domain_actions_and_exact_blockers() -> None:
+def test_tab_controls_hide_duplicate_classification_domain_action() -> None:
     job = _job()
     job.items[0].filing_readiness = _filing(origin="requires_review", valuation="requires_input")
     state = build_domain_confirmation_panel_state(job, line_id=job.items[0].line_id)
@@ -371,7 +371,7 @@ def test_tab_controls_show_domain_actions_and_exact_blockers() -> None:
         )
     )
 
-    assert "Confirm classification" in html
+    assert "Confirm classification" not in html
     assert "Confirm origin" in html
     assert "Confirm valuation" in html
     assert "Origin evidence needs review." in html
