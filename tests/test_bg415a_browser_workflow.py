@@ -9,17 +9,42 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
+from customs_assistant.batch.domain_confirmation_models import (
+    DomainConfirmationDomain,
+    DomainConfirmationRequest,
+)
+from customs_assistant.batch.declaration_completeness import (
+    DeclarationCompletenessField,
+    DeclarationCompletenessLineResult,
+    DeclarationCompletenessResolution,
+    DeclarationCompletenessScope,
+    DeclarationCompletenessStatus,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueue,
+    ReviewQueueItem,
+)
+from customs_assistant.batch.document_intelligence.review_summary import (
+    PacketReviewIssueSection,
+)
+from customs_assistant.batch.domain_confirmations import (
+    build_domain_confirmation_panel_state,
+    record_domain_confirmation,
+)
 from customs_assistant.batch.models import BatchJob, JobStatus
+from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.core.config import get_config, set_config
+from customs_assistant.core.approval import ReviewerRole
 from customs_assistant.misv.bg415a.snapshot_export import (
     Bg415ASnapshotExportStore,
     DeclarationSnapshotApproval,
 )
 from tests.batch_session_scope import bind_job_to_client
+from tests.test_customs_decision_table_projection import _resolved_job
 
 
 @pytest.fixture()
-def bg415a_browser_client(tmp_path):
+def bg415a_browser_client(tmp_path, monkeypatch):
     """Provide an app client with a disposable enabled BG415A store."""
 
     previous_config = get_config()
@@ -32,15 +57,25 @@ def bg415a_browser_client(tmp_path):
         )
     )
     import app.main as app_main
+    import app.state as app_state
 
-    app_main.batch_processor.clear_jobs()
+    processor = app_state.build_batch_processor(get_config())
+    retention_service = processor.retention_service
+    assert retention_service is not None
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    monkeypatch.setattr(app_main, "batch_retention_service", retention_service)
+    monkeypatch.setattr(app_main, "batch_files", retention_service.raw_repository)
+    monkeypatch.setattr(app_main, "_recover_pending_batch_jobs", processor.recover_pending_jobs)
+    monkeypatch.setattr(app_state, "batch_processor", processor)
+    monkeypatch.setattr(app_state, "batch_retention_service", retention_service)
+    monkeypatch.setattr(app_state, "batch_files", retention_service.raw_repository)
     with TestClient(app_main.app) as client:
-        yield client, app_main.batch_processor
-    app_main.batch_processor.clear_jobs()
+        yield client, processor
+    processor.clear_jobs()
     set_config(previous_config)
 
 
-def test_feature_flag_hides_setup_and_mutating_routes(tmp_path) -> None:
+def test_feature_flag_hides_setup_and_mutating_routes(tmp_path, monkeypatch) -> None:
     """The draft-only feature flag guards the whole browser sequence."""
 
     previous_config = get_config()
@@ -54,6 +89,15 @@ def test_feature_flag_hides_setup_and_mutating_routes(tmp_path) -> None:
     )
     try:
         import app.main as app_main
+        import app.state as app_state
+
+        processor = app_state.build_batch_processor(get_config())
+        retention_service = processor.retention_service
+        assert retention_service is not None
+        monkeypatch.setattr(app_main, "batch_processor", processor)
+        monkeypatch.setattr(app_main, "batch_retention_service", retention_service)
+        monkeypatch.setattr(app_main, "batch_files", retention_service.raw_repository)
+        monkeypatch.setattr(app_main, "_recover_pending_batch_jobs", processor.recover_pending_jobs)
 
         with TestClient(app_main.app) as client:
             assert client.get("/batch/export/unknown/xml/setup").status_code == 404
@@ -105,6 +149,191 @@ def test_setup_page_keeps_unsigned_not_submitted_warning_visible(
     assert "Има нерешени проблеми в предходни стъпки." in response.text
     assert 'data-bg415a-upstream-gate="true"' in response.text
     assert "Save BG415A setup" not in response.text
+
+
+def test_manual_values_and_explicit_domain_approvals_unlock_xml_form(
+    bg415a_browser_client: tuple[TestClient, object],
+) -> None:
+    """Exact reviewer approvals must make the declaration setup reachable."""
+
+    client, processor = bg415a_browser_client
+    job = _resolved_job()
+    item = job.items[0]
+    item.duty_rate_override = 0.0
+    item.duty_rate = 0.0
+    item.duty_amount = 0.0
+    item.duty_treatment_result = DutyTreatmentResult(
+        line_id=str(item.line_id),
+        route="manual_review",
+        status="selected",
+        treatment_name="Reviewer-entered duty treatment",
+        duty_rate=0,
+        duty_amount=0,
+        duty_due_final=0,
+        treatment_basis="Reviewer-entered duty rate",
+        measure_source="reviewer_override",
+    )
+    for domain in DomainConfirmationDomain:
+        action = next(
+            candidate
+            for candidate in build_domain_confirmation_panel_state(
+                job,
+                line_id=str(item.line_id),
+            ).actions
+            if candidate.domain is domain
+        )
+        assert action.allowed is True
+        result = record_domain_confirmation(
+            job,
+            request=DomainConfirmationRequest(
+                domain=domain,
+                line_id=str(item.line_id),
+                source_snapshot_id=str(action.source_snapshot_id),
+                source_snapshot_sha256=str(action.source_snapshot_sha256),
+                decision_id=str(action.decision_id),
+            ),
+            actor_id="reviewer-test",
+        )
+        assert result.accepted is True
+    # The shared projection fixture uses a SimpleNamespace worksheet solely
+    # for table tests; the XML route reloads its job from the durable store.
+    # Exact valuation confirmation remains the authoritative readiness input.
+    job.declaration_valuation_worksheet = None
+    job = bind_job_to_client(client, job)
+    ledger = job.packet_snapshot_ledger
+    assert ledger is not None
+    job.packet_snapshot_ledger = ledger.model_copy(
+        update={
+            "owner_id": job.owner_id,
+            "approvals": tuple(
+                approval.model_copy(update={"owner_id": job.owner_id})
+                for approval in ledger.approvals
+            ),
+        }
+    )
+    processor.jobs[job.job_id] = job
+
+    response = client.get(f"/batch/export/{job.job_id}/xml/setup")
+
+    assert response.status_code == 200
+    assert 'data-bg415a-upstream-gate="true"' not in response.text
+    assert 'id="bg415a-setup-form"' in response.text
+    assert "Върни се към Класификация и Стойност" in response.text
+
+
+def test_current_approvals_supersede_stale_review_and_domain_gate_residue(
+    bg415a_browser_client: tuple[TestClient, object],
+) -> None:
+    """Completed explicit approvals must unlock XML despite stale producer residue."""
+
+    client, processor = bg415a_browser_client
+    job = _resolved_job()
+    item = job.items[0]
+    item.duty_rate_override = 0.0
+    item.duty_rate = 0.0
+    item.duty_amount = 0.0
+    item.duty_treatment_result = DutyTreatmentResult(
+        line_id=str(item.line_id),
+        route="manual_review",
+        status="selected",
+        treatment_name="Reviewer-entered duty treatment",
+        duty_rate=0,
+        duty_amount=0,
+        duty_due_final=0,
+        treatment_basis="Reviewer-entered duty rate",
+        measure_source="reviewer_override",
+    )
+    for domain in DomainConfirmationDomain:
+        action = next(
+            candidate
+            for candidate in build_domain_confirmation_panel_state(
+                job,
+                line_id=str(item.line_id),
+            ).actions
+            if candidate.domain is domain
+        )
+        result = record_domain_confirmation(
+            job,
+            request=DomainConfirmationRequest(
+                domain=domain,
+                line_id=str(item.line_id),
+                source_snapshot_id=str(action.source_snapshot_id),
+                source_snapshot_sha256=str(action.source_snapshot_sha256),
+                decision_id=str(action.decision_id),
+            ),
+            actor_id="reviewer-test",
+        )
+        assert result.accepted is True
+
+    job.packet_review_queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="legacy-review-residue",
+                severity="review_required",
+                section=PacketReviewIssueSection.OTHER,
+                title="Legacy review residue",
+                message="This issue predates the current packet approval.",
+                status="open",
+            )
+        ],
+        review_required_count=1,
+    )
+    blockers = [
+        DeclarationCompletenessField(
+            field_key="classification.approval",
+            label="Classification approval",
+            scope=DeclarationCompletenessScope.LINE,
+            responsible_role=ReviewerRole.CLASSIFICATION_REVIEWER,
+            status=DeclarationCompletenessStatus.BLOCKED,
+            line_id=str(item.line_id),
+            reason="Classification approval was pending when this producer ran.",
+            blocking=True,
+        ),
+        DeclarationCompletenessField(
+            field_key="valuation.approval",
+            label="Valuation approval",
+            scope=DeclarationCompletenessScope.LINE,
+            responsible_role=ReviewerRole.VALUATION_REVIEWER,
+            status=DeclarationCompletenessStatus.BLOCKED,
+            line_id=str(item.line_id),
+            reason="Valuation approval was pending when this producer ran.",
+            blocking=True,
+        ),
+    ]
+    job.declaration_completeness_resolution = DeclarationCompletenessResolution(
+        shipment_id=job.job_id,
+        lines=[
+            DeclarationCompletenessLineResult(
+                line_id=str(item.line_id),
+                description=str(item.description),
+                fields=blockers,
+                can_approve=False,
+            )
+        ],
+        blockers=blockers,
+        can_approve=False,
+        summary="Stale pre-approval producer state.",
+    )
+    job.declaration_valuation_worksheet = None
+    job = bind_job_to_client(client, job)
+    ledger = job.packet_snapshot_ledger
+    assert ledger is not None
+    job.packet_snapshot_ledger = ledger.model_copy(
+        update={
+            "owner_id": job.owner_id,
+            "approvals": tuple(
+                approval.model_copy(update={"owner_id": job.owner_id})
+                for approval in ledger.approvals
+            ),
+        }
+    )
+    processor.jobs[job.job_id] = job
+
+    response = client.get(f"/batch/export/{job.job_id}/xml/setup")
+
+    assert response.status_code == 200
+    assert 'data-bg415a-upstream-gate="true"' not in response.text
+    assert 'id="bg415a-setup-form"' in response.text
 
 
 def test_browser_acknowledgement_requires_explicit_draft_confirmation(

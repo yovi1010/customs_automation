@@ -842,6 +842,7 @@ class ProcessedLineItem(BaseModel):
     origin_proof_acknowledgement: OriginProofAcknowledgement | None = None
     origin_evidence_attachments: list[OriginEvidenceAttachment] = Field(default_factory=list)
     origin_decision_id: str | None = None
+    origin_reviewer_confirmed: bool = False
     origin_model_provider: str | None = None
     origin_model_id: str | None = None
     origin_prompt_sha: str | None = None
@@ -892,6 +893,7 @@ class ProcessedLineItem(BaseModel):
     valuation_confidence: ConfidenceLevel | None = None
     valuation_method_used: str | None = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
     valuation_decision_id: str | None = None
+    valuation_reviewer_confirmed: bool = False
     valuation_model_provider: str | None = None
     valuation_model_id: str | None = None
     valuation_prompt_sha: str | None = None

@@ -4376,6 +4376,10 @@ def _domain_confirmation_panel(
             "This confirmation is limited to the current domain decision and does not approve the declaration.",
             cls="small text-muted mb-2",
         ),
+        Ul(
+            *(Li(reason, cls="small") for reason in action.review_reasons),
+            cls="mb-2 ps-3 text-muted",
+        ) if action.review_reasons else None,
         Ul(*blocker_rows, cls="mb-2 ps-3") if blocker_rows else None,
         Button(
             action.label,

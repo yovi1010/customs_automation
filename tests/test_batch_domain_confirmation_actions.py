@@ -173,6 +173,24 @@ def test_classification_requires_an_explicitly_selected_candidate() -> None:
     assert "classification.selected_candidate_missing" in _codes(action)
 
 
+def test_reviewer_can_confirm_selected_taric_despite_missing_classifier_attributes() -> None:
+    """A reviewer-entered 10-digit code overrides unresolved AI attributes."""
+
+    job = _job()
+    item = job.items[0]
+    item.missing_classification_attributes = ["Material", "Intended use"]
+    item.classification_candidate_confirmed = False
+    job.declaration_classification_workbenches[0].missing_classification_attributes = [
+        "Material",
+        "Intended use",
+    ]
+
+    action = build_domain_confirmation_panel_state(job, line_id=item.line_id).actions[0]
+
+    assert action.allowed is True
+    assert any("Material" in reason for reason in action.review_reasons)
+
+
 def test_stale_classification_result_is_blocked() -> None:
     job = _job()
     job.derived_snapshot_artifacts = [
@@ -200,6 +218,94 @@ def test_origin_confirmation_ignores_incomplete_valuation() -> None:
     )
 
     assert result.accepted is True
+
+
+def test_reviewer_can_override_and_confirm_review_required_product_origin() -> None:
+    """A current product-origin value remains reviewer-confirmable despite conflict state."""
+
+    job = _job()
+    item = job.items[0]
+    item.origin_country = "BE"
+    item.filing_readiness = _filing(origin="requires_review")
+    origin = job.declaration_origin_preferences[0]
+    origin.country_of_origin_result.status = "conflicting"
+    origin.country_of_origin_result.country_code = "BE"
+    origin.country_of_origin_result.conflicts = ["TR", "BE"]
+
+    action = next(
+        candidate
+        for candidate in build_domain_confirmation_panel_state(
+            job,
+            line_id=item.line_id,
+        ).actions
+        if candidate.domain is DomainConfirmationDomain.ORIGIN
+    )
+    assert action.allowed is True
+    assert "Origin evidence needs review." in action.review_reasons
+
+    result = record_domain_confirmation(
+        job,
+        request=_request(job, DomainConfirmationDomain.ORIGIN),
+        actor_id="reviewer-1",
+        occurred_at=_NOW,
+    )
+
+    assert result.accepted is True
+    assert item.origin_reviewer_confirmed is True
+
+
+def test_origin_country_can_be_confirmed_before_preference_treatment_selection() -> None:
+    """Product-origin approval is independent from A.TR/preference treatment."""
+
+    job = _job()
+    item = job.items[0]
+    item.origin_country = "BE"
+    origin = job.declaration_origin_preferences[0]
+    origin.finality = "requires_input"
+    origin.status = "missing_evidence"
+    origin.missing_evidence = ["agreement_selection"]
+    origin.required_evidence = ["agreement_selection"]
+    origin.country_of_origin_result.country_code = "BE"
+
+    action = next(
+        candidate
+        for candidate in build_domain_confirmation_panel_state(job, line_id=item.line_id).actions
+        if candidate.domain is DomainConfirmationDomain.ORIGIN
+    )
+
+    assert action.allowed is True
+    assert any(
+        "customs treatment is reviewed separately" in reason.lower()
+        for reason in action.review_reasons
+    )
+
+
+def test_reconciled_manual_customs_value_can_override_stale_freight_readiness() -> None:
+    """A complete reviewer valuation must remain confirmable after stale producer output."""
+
+    job = _job()
+    item = job.items[0]
+    item.customs_value = 21500.0
+    item.currency = "EUR"
+    item.valuation_method_used = "A"
+    item.valuation_review_required_assumptions = []
+    item.valuation_cascade_review = {
+        "selected_method_code": "A",
+        "selected_method": "Transaction value",
+        "blocking_reasons": [],
+        "additions": [],
+        "deductions": [],
+    }
+    item.filing_readiness = _filing(valuation="requires_input")
+
+    action = next(
+        candidate
+        for candidate in build_domain_confirmation_panel_state(job, line_id=item.line_id).actions
+        if candidate.domain is DomainConfirmationDomain.VALUATION
+    )
+
+    assert action.allowed is True
+    assert "Freight details are required." in action.review_reasons
 
 
 def test_atr_movement_evidence_is_not_product_origin_proof() -> None:

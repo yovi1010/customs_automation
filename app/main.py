@@ -240,12 +240,20 @@ from customs_assistant.batch.domain_confirmation_models import (
 )
 from customs_assistant.batch.domain_confirmations import (
     build_domain_confirmation_panel_state,
+    current_domain_confirmation,
     invalidate_domain_confirmations,
     record_domain_confirmation,
 )
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
-from customs_assistant.batch.domain_readiness import DeclarationDownloadMode
+from customs_assistant.batch.document_intelligence.snapshots import (
+    DerivedArtifact,
+    DerivedArtifactKind,
+)
+from customs_assistant.batch.domain_readiness import (
+    DeclarationDownloadMode,
+    build_batch_job_readiness,
+)
 from customs_assistant.batch.models import (
     BatchReviewerOverrideRecord,
     BatchJob,
@@ -260,6 +268,7 @@ from customs_assistant.batch.models import (
     SupportingDocContext,
     UploadedInvoice,
 )
+from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_artifacts import (
     OcrArtifactReference,
@@ -10097,18 +10106,17 @@ def _bg415a_export_readiness_for_job(job: BatchJob):
 def _canonical_bg415a_readiness_for_job(job: BatchJob, readiness_check, *, xsd_validation=None):
     """Merge BG415A mapper/XSD checks into the one packet readiness response."""
 
-    from customs_assistant.batch.domain_readiness import (
-        adapt_bg415a,
-        build_batch_job_readiness,
-        replace_readiness_states,
-    )
+    from customs_assistant.batch.domain_readiness import adapt_bg415a, replace_readiness_states
 
     aggregate = job.domain_readiness
     ledger = job.packet_snapshot_ledger
     if ledger is not None:
         snapshot = ledger.current_snapshot
-        if aggregate is None or aggregate.input_snapshot_sha256 != snapshot.content_sha256:
-            aggregate = build_batch_job_readiness(job, snapshot)
+        # Reviewer approvals can change while the immutable packet snapshot
+        # remains the same.  Always rebuild so XML gating consumes the latest
+        # exact, snapshot-bound approvals instead of a cached producer state.
+        aggregate = build_batch_job_readiness(job, snapshot)
+        job.domain_readiness = aggregate
     if aggregate is None:
         return None
     if xsd_validation is None:
@@ -11324,6 +11332,88 @@ def _recalculate_override_dependencies(item: ProcessedLineItem) -> None:
         item.duty_amount = round(float(duty_base) * float(item.duty_rate) / 100, 2)
 
 
+def _bind_reviewer_domain_artifacts(
+    job: BatchJob,
+    *,
+    kinds: set[DerivedArtifactKind],
+) -> None:
+    """Bind reviewer-produced domain results to the approved packet snapshot."""
+
+    ledger = job.packet_snapshot_ledger
+    handoff = job.approved_extraction_handoff
+    if (
+        ledger is None
+        or not ledger.snapshots
+        or handoff is None
+        or handoff.line_set_sha256 is None
+    ):
+        return
+    snapshot = ledger.current_snapshot
+    if (
+        handoff.snapshot_id != snapshot.snapshot_id
+        or handoff.snapshot_sha256 != snapshot.content_sha256
+    ):
+        return
+    retained = [artifact for artifact in job.derived_snapshot_artifacts if artifact.kind not in kinds]
+    for kind in sorted(kinds, key=lambda value: value.value):
+        retained.append(
+            DerivedArtifact(
+                artifact_id=(
+                    f"{snapshot.snapshot_id}:{handoff.line_set_sha256}:"
+                    f"reviewer:{kind.value}"
+                ),
+                kind=kind,
+                input_snapshot_id=snapshot.snapshot_id,
+                input_snapshot_sha256=snapshot.content_sha256,
+                dependency_sha256=handoff.line_set_sha256,
+                algorithm_version="reviewer_override.v1",
+            )
+        )
+    job.derived_snapshot_artifacts = sorted(
+        retained,
+        key=lambda artifact: (artifact.input_snapshot_id, artifact.kind.value, artifact.artifact_id),
+    )
+
+
+def _reviewer_decision_id(job: BatchJob, *, line_id: str, domain: str) -> str:
+    """Return a stable decision identity for a manual value on this snapshot."""
+
+    ledger = job.packet_snapshot_ledger
+    snapshot_id = ledger.current_snapshot.snapshot_id if ledger and ledger.snapshots else job.job_id
+    return f"reviewer:{snapshot_id}:{line_id}:{domain}"
+
+
+def _finalize_reviewer_duty_treatment(item: ProcessedLineItem) -> None:
+    """Make an explicitly entered rate an auditable final treatment decision."""
+
+    if item.duty_rate_override is None:
+        return
+    _recalculate_override_dependencies(item)
+    movement_document = getattr(item.duty_treatment_result, "movement_free_circulation_document", None)
+    duty_rate = Decimal(str(item.duty_rate_override))
+    duty_amount = (
+        Decimal(str(item.duty_amount)) if item.duty_amount is not None else None
+    )
+    item.duty_treatment_result = DutyTreatmentResult(
+        line_id=str(item.line_id or ""),
+        route="manual_review",
+        status="selected",
+        treatment_name="Reviewer-entered duty treatment",
+        duty_rate=duty_rate,
+        duty_amount=duty_amount,
+        treatment_basis="Reviewer-entered duty rate",
+        measure_source="reviewer_override",
+        evidence_used=["reviewer_entered_rate"],
+        review_required=False,
+        non_preferential_origin_country=item.origin_country or None,
+        movement_free_circulation_document=movement_document,
+        preference_needs_review=False,
+        duty_due_final=duty_amount,
+    )
+    item.duty_rate = float(duty_rate)
+    item.duty_amount = float(duty_amount) if duty_amount is not None else None
+
+
 def _grid_row_update_script(idx: int, item: ProcessedLineItem) -> object:
     """Return a script that patches the corresponding AG Grid row."""
 
@@ -12118,6 +12208,17 @@ def _apply_valuation_adjustment_overrides(
     changed = False
     resolved_blocker_markers: set[str] = set()
     for collection_name in ("additions", "deductions"):
+        for adjustment in review.get(collection_name, []) or []:
+            if not isinstance(adjustment, dict):
+                continue
+            status = str(adjustment.get("status") or "").strip().lower()
+            source_state = str(adjustment.get("source_state") or "").strip().lower()
+            if status != "not_applicable" and source_state != "not_applicable":
+                continue
+            adjustment_key = str(adjustment.get("key") or "").strip().lower()
+            if adjustment_key:
+                resolved_blocker_markers.add(adjustment_key)
+    for collection_name in ("additions", "deductions"):
         adjustments = review.get(collection_name)
         if not isinstance(adjustments, list):
             continue
@@ -12183,9 +12284,6 @@ def _apply_valuation_adjustment_overrides(
             item.valuation_override_records.append(record)
             changed = True
 
-    if not changed:
-        return False
-
     if resolved_blocker_markers:
         def still_unresolved(value: object) -> bool:
             """Return whether text does not name a resolved adjustment."""
@@ -12199,18 +12297,53 @@ def _apply_valuation_adjustment_overrides(
                 marker in normalized for marker in resolved_blocker_markers
             )
 
+        prior_blocking_reasons = list(review.get("blocking_reasons", []) or [])
+        prior_missing_information = list(item.missing_information)
+        prior_assumptions = list(item.valuation_review_required_assumptions)
         review["blocking_reasons"] = [
             reason
-            for reason in review.get("blocking_reasons", []) or []
+            for reason in prior_blocking_reasons
             if still_unresolved(reason)
         ]
         item.missing_information = [
             value for value in item.missing_information if still_unresolved(value)
         ]
+        item.valuation_review_required_assumptions = [
+            value
+            for value in item.valuation_review_required_assumptions
+            if still_unresolved(value)
+        ]
+        changed = changed or any(
+            (
+                prior_blocking_reasons != review["blocking_reasons"],
+                prior_missing_information != item.missing_information,
+                prior_assumptions != item.valuation_review_required_assumptions,
+            )
+        )
+
+    current_method = str(item.valuation_method_used or "").strip().casefold()
+    placeholder_methods = {
+        "",
+        "not checked",
+        "not_checked",
+        "requires input",
+        "requires_input",
+        "requires more information",
+        "requires_more_information",
+    }
+    normalize_method = (
+        current_method in placeholder_methods
+        and (item.customs_value is not None or item.invoice_value is not None)
+    )
+    if not changed and not normalize_method:
+        return False
 
     try:
         item.valuation_cascade_review = ValuationCascadeReview.model_validate(review)
         _recalculate_customs_value_from_review(item)
+        if normalize_method:
+            item.valuation_method_used = str(review.get("selected_method_code") or "A")
+            changed = True
         for record in item.valuation_override_records:
             if record.recalculation_status == "pending":
                 record.recalculation_status = "completed"
@@ -12474,6 +12607,15 @@ async def post(request, job_id: str, idx: int, session=None):
         )
         item = await recompute_batch_item_after_origin_change(item, job, language)
         job.items[idx] = item
+        # Recalculation may reproduce the machine decision.  The explicit
+        # reviewer override remains authoritative and must survive it.
+        item.origin_country = new_origin_country
+        item.origin_decision_id = _reviewer_decision_id(
+            job,
+            line_id=str(item.line_id or idx),
+            domain="origin",
+        )
+        _clear_origin_country_missing_markers(item)
         valuation_adjustment_changed = _apply_valuation_adjustment_overrides(
             item,
             form,
@@ -12527,6 +12669,40 @@ async def post(request, job_id: str, idx: int, session=None):
             _recalculate_override_dependencies(item)
             _mark_packet_conflicts_resolved(item, resolved_packet_fields)
 
+    # Domain services may replace submitted scalar fields during their
+    # recomputation. Reapply the reviewer values before exposing confirmation.
+    item.taric_code = taric_code
+    item.classification_decision_id = item.classification_decision_id or _reviewer_decision_id(
+        job,
+        line_id=str(item.line_id or idx),
+        domain="classification",
+    )
+    if new_origin_country:
+        item.origin_country = new_origin_country
+        item.origin_decision_id = item.origin_decision_id or _reviewer_decision_id(
+            job,
+            line_id=str(item.line_id or idx),
+            domain="origin",
+        )
+        _clear_origin_country_missing_markers(item)
+    if invoice_value is not None:
+        item.invoice_value = invoice_value
+    if currency:
+        item.currency = currency.upper()
+    if duty_rate_changed:
+        item.duty_rate_override = duty_rate
+    if duty_amount_changed:
+        item.duty_amount_override = duty_amount
+    _recalculate_override_dependencies(item)
+    if item.customs_value is not None:
+        item.valuation_method_used = item.valuation_method_used or "A"
+        item.valuation_decision_id = item.valuation_decision_id or _reviewer_decision_id(
+            job,
+            line_id=str(item.line_id or idx),
+            domain="valuation",
+        )
+    _finalize_reviewer_duty_treatment(item)
+
     if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
         item.status = ItemStatus.SUCCESS
 
@@ -12546,6 +12722,24 @@ async def post(request, job_id: str, idx: int, session=None):
                 affected_line_ids={line_id},
                 reason="material_line_edit",
             )
+        _mark_classification_confirmed(
+            item,
+            "Reviewer saved the current 10-digit TARIC selection.",
+        )
+
+    current_kinds = {DerivedArtifactKind.CLASSIFICATION}
+    if item.origin_country:
+        current_kinds.add(DerivedArtifactKind.ORIGIN)
+    if item.customs_value is not None and item.valuation_method_used:
+        current_kinds.add(DerivedArtifactKind.VALUATION)
+    if item.duty_treatment_result is not None and item.duty_rate is not None:
+        current_kinds.update({DerivedArtifactKind.DUTY, DerivedArtifactKind.TARIC_NTM})
+    _bind_reviewer_domain_artifacts(job, kinds=current_kinds)
+    if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots:
+        job.domain_readiness = build_batch_job_readiness(
+            job,
+            job.packet_snapshot_ledger.current_snapshot,
+        )
 
     _save_authorized_batch_job(job)
 
@@ -12569,6 +12763,7 @@ async def post(request, job_id: str, idx: int, session=None):
             item,
             active_tab=active_tab,
             packet_review_summary=result_review_packet_summary(job),
+            domain_confirmation_state=_domain_confirmation_state(job, item_index=idx),
         ),
         _grid_row_update_script(idx, item),
         OriginBulkApplyBanner(job_id, idx, origin_country or "", len(other_origin_targets)),
@@ -12959,7 +13154,8 @@ async def post(request, job_id: str, idx: int, domain: str, session=None):
     if (
         result.accepted
         and not result.idempotent
-        and confirmation_domain is DomainConfirmationDomain.CLASSIFICATION
+        and confirmation_domain
+        in {DomainConfirmationDomain.CLASSIFICATION, DomainConfirmationDomain.ORIGIN}
     ):
         try:
             await batch_processor.decision_pipeline.refresh_approved_taric_for_line(
@@ -12972,6 +13168,14 @@ async def post(request, job_id: str, idx: int, domain: str, session=None):
                 logging.WARNING,
                 "batch.taric_refresh_after_classification_failed",
                 error=exc,
+            )
+    if result.accepted and not result.idempotent:
+        if confirmation_domain is DomainConfirmationDomain.VALUATION:
+            _recalculate_override_dependencies(job.items[idx])
+        if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots:
+            job.domain_readiness = build_batch_job_readiness(
+                job,
+                job.packet_snapshot_ledger.current_snapshot,
             )
     if result.accepted and not result.idempotent:
         _save_authorized_batch_job(job)
@@ -13154,15 +13358,47 @@ def _packet_review_declaration_lines(job: BatchJob) -> list[NormalizedDeclaratio
     """Return declaration lines for workbook export, falling back to group members."""
 
     if job.normalized_declaration_lines:
-        return list(job.normalized_declaration_lines)
-    lines = []
-    seen: set[str] = set()
-    for group in job.declaration_line_groups:
-        for line in group.lines:
-            if line.line_id in seen:
-                continue
-            seen.add(line.line_id)
-            lines.append(line)
+        lines = [line.model_copy(deep=True) for line in job.normalized_declaration_lines]
+    else:
+        lines = []
+        seen: set[str] = set()
+        for group in job.declaration_line_groups:
+            for line in group.lines:
+                if line.line_id in seen:
+                    continue
+                seen.add(line.line_id)
+                lines.append(line.model_copy(deep=True))
+
+    items_by_line = {
+        str(item.line_id): item for item in job.items if str(item.line_id or "")
+    }
+    for index, line in enumerate(lines):
+        item = items_by_line.get(line.line_id)
+        if item is None:
+            continue
+        update: dict[str, object] = {}
+        if current_domain_confirmation(
+            job,
+            domain=DomainConfirmationDomain.CLASSIFICATION,
+            line_id=line.line_id,
+        ) is not None:
+            update["hs_code"] = item.taric_code
+        if current_domain_confirmation(
+            job,
+            domain=DomainConfirmationDomain.ORIGIN,
+            line_id=line.line_id,
+        ) is not None:
+            update["origin_country"] = item.origin_country
+        if current_domain_confirmation(
+            job,
+            domain=DomainConfirmationDomain.VALUATION,
+            line_id=line.line_id,
+        ) is not None:
+            update["currency"] = item.currency or line.currency
+            if item.invoice_value is not None:
+                update["value"] = str(item.invoice_value)
+        if update:
+            lines[index] = line.model_copy(update=update)
     return lines
 
 

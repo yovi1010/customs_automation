@@ -533,8 +533,16 @@ def _build_origin_cell(
         getattr(origin, "country_of_origin_result", None)
         or getattr(item, "country_of_origin_result", None)
     )
+    reviewer_origin = bool(
+        item is not None
+        and (
+            getattr(item, "origin_reviewer_confirmed", False)
+            or getattr(item, "origin_override_records", ())
+        )
+    )
     country_value = (
-        getattr(country_result, "country_code", None)
+        (getattr(item, "origin_country", None) if reviewer_origin else None)
+        or getattr(country_result, "country_code", None)
         or getattr(origin, "non_preferential_origin_country", None)
         or getattr(item, "origin_country", None)
     )
@@ -550,7 +558,9 @@ def _build_origin_cell(
     )
     finality = getattr(origin, "finality", None)
     country_status = getattr(country_result, "status", None)
-    if country_status == "conflicting":
+    if reviewer_origin and getattr(item, "origin_reviewer_confirmed", False):
+        state = CustomsDecisionCellState.CONFIRMED
+    elif country_status == "conflicting" and not reviewer_origin:
         state = CustomsDecisionCellState.NEEDS_REVIEW
     elif country is not None:
         state = _state_from_finality(finality, default=CustomsDecisionCellState.PROPOSED)
@@ -567,7 +577,7 @@ def _build_origin_cell(
             *getattr(getattr(origin, "preference_origin_result", None), "missing_evidence", ()),
         )
     )
-    if country_status == "conflicting":
+    if country_status == "conflicting" and not reviewer_origin:
         reasons = _stable_codes([*reasons, "origin.country_conflicting"])
     if state in {CustomsDecisionCellState.REQUIRES_INPUT, CustomsDecisionCellState.NOT_CHECKED} and not reasons:
         reasons = ["origin.product_origin_missing"]
@@ -615,17 +625,32 @@ def _build_value_cell(
             ],
         )
     result = getattr(valuation_line, "valuation_result", None)
+    reviewer_valuation = bool(
+        item is not None
+        and (
+            getattr(item, "valuation_reviewer_confirmed", False)
+            or getattr(item, "valuation_override_records", ())
+        )
+    )
     amount = _decimal_or_none(
-        getattr(result, "customs_value", None)
-        if result is not None
-        else getattr(item, "customs_value", None)
+        getattr(item, "customs_value", None)
+        if reviewer_valuation
+        else (
+            getattr(result, "customs_value", None)
+            if result is not None
+            else getattr(item, "customs_value", None)
+        )
     )
     currency = (
         getattr(result, "currency", None)
         or getattr(item, "currency", None)
         or None
     )
-    finality = getattr(result, "finality", None)
+    finality = (
+        "final"
+        if item is not None and getattr(item, "valuation_reviewer_confirmed", False)
+        else getattr(result, "finality", None)
+    )
     transaction_value = _decimal_or_none(getattr(result, "transaction_value", None))
     provisional_value = _decimal_or_none(
         getattr(result, "provisional_customs_value", None)
@@ -639,9 +664,12 @@ def _build_value_cell(
         if review_base is not None and review_base > 0:
             amount = review_base
     review_required = bool(
-        getattr(result, "review_required", False)
-        or getattr(valuation_line, "review_actions", ())
-        or getattr(item, "valuation_review_required_assumptions", ())
+        not (item is not None and getattr(item, "valuation_reviewer_confirmed", False))
+        and (
+            getattr(result, "review_required", False)
+            or getattr(valuation_line, "review_actions", ())
+            or getattr(item, "valuation_review_required_assumptions", ())
+        )
     )
     reasons = _stable_codes(
         (
@@ -652,12 +680,15 @@ def _build_value_cell(
         )
     )
     provisional = bool(
-        getattr(result, "finality", None) == "provisional"
-        or getattr(item, "provisional_valuation", None) is not None
-        or (
-            pending_value
-            and amount is not None
-            and amount in {provisional_value, transaction_value}
+        not (item is not None and getattr(item, "valuation_reviewer_confirmed", False))
+        and (
+            getattr(result, "finality", None) == "provisional"
+            or getattr(item, "provisional_valuation", None) is not None
+            or (
+                pending_value
+                and amount is not None
+                and amount in {provisional_value, transaction_value}
+            )
         )
     )
     if amount is None:
@@ -677,7 +708,12 @@ def _build_value_cell(
         amount=amount,
         currency=str(currency).upper() if currency else None,
         state=state,
-        method=getattr(result, "valuation_method", None) or getattr(item, "valuation_method_used", None),
+        method=(
+            getattr(item, "valuation_method_used", None)
+            if reviewer_valuation
+            else getattr(result, "valuation_method", None)
+        )
+        or getattr(item, "valuation_method_used", None),
         provisional=provisional,
         reason_codes=reasons,
         decision_id=getattr(item, "valuation_decision_id", None) or getattr(result, "decision_id", None),

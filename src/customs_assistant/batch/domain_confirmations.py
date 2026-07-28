@@ -47,6 +47,7 @@ _DOMAIN_LABELS = {
 _CONFIRMABLE_STATES = {
     CustomsDecisionCellState.PROPOSED,
     CustomsDecisionCellState.CONFIRMED,
+    CustomsDecisionCellState.NEEDS_REVIEW,
 }
 
 
@@ -209,6 +210,20 @@ def record_domain_confirmation(
                 approved_workbench if candidate.line_id == request.line_id else candidate
                 for candidate in job.classification_workbenches
             ]
+    elif request.domain is DomainConfirmationDomain.ORIGIN:
+        item = next(
+            (candidate for candidate in job.items if candidate.line_id == request.line_id),
+            None,
+        )
+        if item is not None:
+            item.origin_reviewer_confirmed = True
+    elif request.domain is DomainConfirmationDomain.VALUATION:
+        item = next(
+            (candidate for candidate in job.items if candidate.line_id == request.line_id),
+            None,
+        )
+        if item is not None:
+            item.valuation_reviewer_confirmed = True
     return DomainConfirmationResult(accepted=True, confirmation=confirmation)
 
 
@@ -246,7 +261,35 @@ def invalidate_domain_confirmations(
         if item.line_id in affected_line_ids:
             item.classification_candidate_confirmed = False
             item.classification_confirmation_notes = None
+            item.origin_reviewer_confirmed = False
+            item.valuation_reviewer_confirmed = False
     return changed
+
+
+def current_domain_confirmation(
+    job: BatchJob,
+    *,
+    domain: DomainConfirmationDomain,
+    line_id: str,
+) -> DomainConfirmationRecord | None:
+    """Return the active reviewer decision for the current packet snapshot."""
+
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    if ledger is None or not getattr(ledger, "snapshots", ()):
+        return None
+    snapshot = ledger.current_snapshot
+    return next(
+        (
+            item
+            for item in reversed(job.domain_confirmations)
+            if item.domain is domain
+            and item.line_id == line_id
+            and item.source_snapshot_id == snapshot.snapshot_id
+            and item.source_snapshot_sha256 == snapshot.content_sha256
+            and item.invalidated_at is None
+        ),
+        None,
+    )
 
 
 def _build_domain_action(
@@ -294,6 +337,33 @@ def _build_domain_action(
         snapshot_sha256=row.source_snapshot_sha256,
         decision_id=cell.decision_id,
     )
+    item = next((candidate for candidate in job.items if candidate.line_id == line_id), None)
+    review_reasons: list[str] = []
+    for domain_state in getattr(getattr(item, "filing_readiness", None), "domains", ()):
+        if str(getattr(domain_state, "domain", "")) != domain.value:
+            continue
+        review_reasons.extend(str(reason) for reason in domain_state.blocking_reasons if str(reason))
+    if domain is DomainConfirmationDomain.CLASSIFICATION and item is not None:
+        attributes = [
+            str(value).strip()
+            for value in getattr(item, "missing_classification_attributes", ())
+            if str(value).strip()
+        ]
+        if attributes:
+            review_reasons.append(
+                "Expert override of unresolved classification attributes: "
+                + ", ".join(attributes)
+            )
+    if domain is DomainConfirmationDomain.ORIGIN:
+        reason_codes = {
+            str(value).strip()
+            for value in getattr(cell, "reason_codes", ())
+            if str(value).strip()
+        }
+        if "agreement_selection" in reason_codes:
+            review_reasons.append(
+                "Product origin can be confirmed now; customs treatment is reviewed separately."
+            )
     return DomainConfirmationAction(
         domain=domain,
         label=_DOMAIN_LABELS[domain],
@@ -305,6 +375,7 @@ def _build_domain_action(
         allowed=not blockers,
         confirmed=existing is not None,
         blockers=_dedupe_blockers(blockers),
+        review_reasons=list(dict.fromkeys(review_reasons)),
         confirmation=existing,
     )
 
@@ -386,7 +457,20 @@ def _cell_blockers(domain: DomainConfirmationDomain, cell: object) -> list[Domai
     state = getattr(cell, "state", CustomsDecisionCellState.NOT_CHECKED)
     reasons = [str(value) for value in getattr(cell, "reason_codes", ()) if str(value)]
     blockers: list[DomainConfirmationBlocker] = []
-    if state not in _CONFIRMABLE_STATES:
+    reviewer_value_is_available = bool(
+        state is CustomsDecisionCellState.REQUIRES_INPUT
+        and (
+            (
+                domain is DomainConfirmationDomain.ORIGIN
+                and getattr(cell, "country_code", None)
+            )
+            or (
+                domain is DomainConfirmationDomain.VALUATION
+                and getattr(cell, "amount", None) is not None
+            )
+        )
+    )
+    if state not in _CONFIRMABLE_STATES and not reviewer_value_is_available:
         blockers.append(
             DomainConfirmationBlocker(
                 reason_code=reasons[0] if reasons else f"{domain.value}.not_ready",

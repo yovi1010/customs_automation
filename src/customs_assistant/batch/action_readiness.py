@@ -435,16 +435,10 @@ def _domain_confirmation_blockers(item: ProcessedLineItem, *, domain: str) -> li
                     affected_line_ids=[line_id],
                 )
             ]
-        missing = list(getattr(item, "missing_classification_attributes", ()) or ())
-        if missing:
-            return [
-                _blocker(
-                    "classification.attributes_missing",
-                    "Classification attributes still require reviewer input.",
-                    field_keys=["classification.attributes"],
-                    affected_line_ids=[line_id],
-                )
-            ]
+        # Missing AI attributes explain why expert review is required, but do
+        # not veto an explicit reviewer selection of a complete 10-digit code.
+        # The selected candidate and immutable snapshot remain separately
+        # enforced by the domain-confirmation projection.
         if readiness is None:
             return [
                 _blocker(
@@ -457,6 +451,28 @@ def _domain_confirmation_blockers(item: ProcessedLineItem, *, domain: str) -> li
         if _only_pending_classification_confirmation(readiness):
             return []
         return _domain_readiness_blockers(readiness, line_id=line_id)
+    if domain == "origin" and str(getattr(item, "origin_country", "") or "").strip():
+        # The confirmation action is the reviewer-owned resolution of an
+        # otherwise review-required country decision.  Product-origin
+        # presence is checked independently from A.TR/treatment evidence.
+        return []
+    if domain == "valuation":
+        review = getattr(item, "valuation_cascade_review", None)
+        if hasattr(review, "model_dump"):
+            review = review.model_dump(mode="python")
+        blocking_reasons = (
+            tuple(review.get("blocking_reasons", ()) or ())
+            if isinstance(review, dict)
+            else ()
+        )
+        if (
+            getattr(item, "customs_value", None) is not None
+            and str(getattr(item, "currency", "") or "").strip()
+            and str(getattr(item, "valuation_method_used", "") or "").strip()
+            and not blocking_reasons
+            and not tuple(getattr(item, "valuation_review_required_assumptions", ()) or ())
+        ):
+            return []
     if readiness is None:
         return [
             _blocker(

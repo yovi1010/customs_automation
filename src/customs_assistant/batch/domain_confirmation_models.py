@@ -70,6 +70,7 @@ class DomainConfirmationAction(BaseModel):
     allowed: bool = False
     confirmed: bool = False
     blockers: list[DomainConfirmationBlocker] = Field(default_factory=list)
+    review_reasons: list[str] = Field(default_factory=list)
     confirmation: DomainConfirmationRecord | None = None
 
 
