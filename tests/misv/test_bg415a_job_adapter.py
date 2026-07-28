@@ -132,6 +132,113 @@ def test_bg415a_xml_setup_page_renders_human_readable_guidance(
     assert "Readiness JSON" not in response.text
 
 
+def test_ready_bg415a_setup_localizes_sections_and_hides_diagnostics(
+    bg415a_app_client: tuple[TestClient, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ready packet should render one localized declaration form."""
+
+    import app.main as app_main
+    from customs_assistant.batch.domain_readiness import (
+        DomainReadinessState,
+        ReadinessDimension,
+        ReadinessStatus,
+        build_readiness_aggregate,
+    )
+
+    client, batch_processor = bg415a_app_client
+    job = _complete_job()
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
+    aggregate = build_readiness_aggregate(
+        packet_id=job.job_id,
+        snapshot_id="ready-step-four",
+        snapshot_sha256="a" * 64,
+        states=(
+            DomainReadinessState(
+                dimension=dimension,
+                status=ReadinessStatus.READY,
+                check_version="test.ready.v1",
+                input_snapshot_id="ready-step-four",
+                input_snapshot_sha256="a" * 64,
+            )
+            for dimension in ReadinessDimension
+        ),
+    )
+    monkeypatch.setattr(
+        app_main,
+        "_canonical_bg415a_readiness_for_job",
+        lambda *_args, **_kwargs: aggregate,
+    )
+
+    response = client.get(f"/batch/export/{job.job_id}/xml/setup")
+
+    assert response.status_code == 200
+    assert "Профил и страни" in response.text
+    assert "Процедура" in response.text
+    assert "Стокови редове" in response.text
+    assert "Запази настройките" in response.text
+    assert "Върни се към Класификация и Стойност" in response.text
+    assert "Declaration domain readiness" not in response.text
+    assert "Readiness JSON" not in response.text
+    assert "Save BG415A setup" not in response.text
+
+
+def test_bg415a_setup_marks_required_inputs_inline_and_disables_submit(
+    bg415a_app_client: tuple[TestClient, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing Step 4 metadata should be shown on its actual form inputs."""
+
+    import app.main as app_main
+    from customs_assistant.batch.domain_readiness import (
+        DomainReadinessState,
+        ReadinessDimension,
+        ReadinessStatus,
+        build_readiness_aggregate,
+    )
+
+    client, batch_processor = bg415a_app_client
+    job = _complete_job()
+    job.bg415a_export_state = Bg415AExportJobState()
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
+    aggregate = build_readiness_aggregate(
+        packet_id=job.job_id,
+        snapshot_id="ready-upstream",
+        snapshot_sha256="b" * 64,
+        states=(
+            DomainReadinessState(
+                dimension=dimension,
+                status=ReadinessStatus.READY,
+                check_version="test.ready.v1",
+                input_snapshot_id="ready-upstream",
+                input_snapshot_sha256="b" * 64,
+            )
+            for dimension in ReadinessDimension
+        ),
+    )
+    monkeypatch.setattr(
+        app_main,
+        "_canonical_bg415a_readiness_for_job",
+        lambda *_args, **_kwargs: aggregate,
+    )
+
+    response = client.get(f"/batch/export/{job.job_id}/xml/setup")
+
+    assert response.status_code == 200
+    assert 'name="declarant_tin"' in response.text
+    assert 'data-bg415a-required="true"' in response.text
+    assert 'aria-invalid="true"' in response.text
+    assert "Задължително поле" in response.text
+    before_button_id, after_button_id = response.text.split(
+        'id="bg415a-save-setup"',
+        1,
+    )
+    button_tag = before_button_id.rsplit("<button", 1)[1] + after_button_id.split(">", 1)[0]
+    assert "disabled" in button_tag
+    assert 'data-bg415a-error-for="declarant_tin"' in response.text
+    assert "Readiness (" not in response.text
+
+
 def test_bg415a_xml_route_does_not_export_from_job_state(
     bg415a_app_client: tuple[TestClient, object],
 ) -> None:
