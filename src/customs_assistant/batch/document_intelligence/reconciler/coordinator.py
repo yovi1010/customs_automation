@@ -115,6 +115,9 @@ from customs_assistant.core.observations import (
     ExactCustomsNumber,
     build_extraction_observation_id,
 )
+from customs_assistant.observability.document_ai import (
+    emit_effective_confirmations_resolved,
+)
 
 if TYPE_CHECKING:
     from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
@@ -2034,6 +2037,15 @@ class DocumentReconciler(
             primary_record,
             entity_graph.links,
         )
+        confirmation_requests = resolve_effective_confirmation_requests(
+            declaration_facts,
+            [
+                confirmation
+                for bundle in child_bundles
+                for confirmation in bundle.confirmation_requests
+            ],
+        )
+        emit_effective_confirmations_resolved(confirmation_requests)
         return DocumentBundle(
             bundle_id=bundle_id,
             documents=document_records,
@@ -2058,14 +2070,7 @@ class DocumentReconciler(
             declaration_facts=declaration_facts,
             missing_information=missing_information,
             conflicts=conflicts,
-            confirmation_requests=resolve_effective_confirmation_requests(
-                declaration_facts,
-                [
-                    confirmation
-                    for bundle in child_bundles
-                    for confirmation in bundle.confirmation_requests
-                ],
-            ),
+            confirmation_requests=confirmation_requests,
             extraction_run_traces=[
                 trace for child_bundle in child_bundles for trace in child_bundle.extraction_run_traces
             ],

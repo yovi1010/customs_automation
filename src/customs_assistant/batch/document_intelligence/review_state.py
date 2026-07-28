@@ -34,6 +34,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
 from customs_assistant.batch.line_set_integrity import line_set_snapshot_from_reviewed_rows
 from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.observability.document_ai import record_goods_source_relink
 
 if TYPE_CHECKING:
     from customs_assistant.batch.document_intelligence.models import (
@@ -311,7 +312,9 @@ def _line_observation_ids(
         if _candidate_source_signature(candidate) == signature
     ]
     if len(relinked) != 1:
+        record_goods_source_relink("failure")
         return ()
+    record_goods_source_relink("success")
     return _candidate_observation_ids(relinked[0])
 
 
