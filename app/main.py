@@ -10113,6 +10113,76 @@ def _bg415a_saved_acknowledgement_for_job(job: BatchJob) -> bool:
     return bool(getattr(state, "acknowledgement_recorded", False))
 
 
+def _bg415a_upstream_domains_are_ready(canonical_readiness) -> bool:
+    """Return whether every workflow domain owned by steps 1-3 is ready."""
+
+    if canonical_readiness is None:
+        return False
+    from customs_assistant.batch.domain_readiness import (
+        ReadinessDimension,
+        ReadinessStatus,
+    )
+
+    required = (
+        ReadinessDimension.EXTRACTION,
+        ReadinessDimension.TRIAGE_SEGMENTATION,
+        ReadinessDimension.PACKET_COMPLETENESS,
+        ReadinessDimension.REVIEW,
+        ReadinessDimension.DECLARATION_LINES,
+        ReadinessDimension.CLASSIFICATION,
+        ReadinessDimension.ORIGIN,
+        ReadinessDimension.VALUATION,
+        ReadinessDimension.DUTY,
+        ReadinessDimension.TARIC_NTM,
+    )
+    try:
+        return all(
+            canonical_readiness.state_for(dimension).status is ReadinessStatus.READY
+            for dimension in required
+        )
+    except (AttributeError, StopIteration):
+        return False
+
+
+def _bg415a_upstream_gate_page(job: BatchJob) -> object:
+    """Render a single safe return path when earlier workflow work remains."""
+
+    return Div(
+        WorkflowHeader("declaration", job_id=job.job_id, job=job),
+        Div(
+            Div(
+                I(
+                    cls="bi bi-exclamation-triangle-fill",
+                    style="font-size:28px; color:#B45309;",
+                    aria_hidden="true",
+                ),
+                H2(
+                    "Има нерешени проблеми в предходни стъпки.",
+                    style="font-size:20px; color:#0F172A; margin:16px 0 8px;",
+                ),
+                P(
+                    "Върнете се към класификацията и стойността, за да ги разрешите преди генериране на XML.",
+                    style="font-size:14px; color:#475569; margin:0 0 20px;",
+                ),
+                A(
+                    I(cls="bi bi-arrow-left me-2", aria_hidden="true"),
+                    "Върни се към Класификация и Стойност",
+                    href=f"/batch/review/{job.job_id}",
+                    cls="btn btn-primary",
+                ),
+                style=(
+                    "max-width:640px; margin:64px auto; padding:32px; text-align:center; "
+                    "background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; "
+                    "box-shadow:0 1px 2px rgba(0,0,0,.05);"
+                ),
+                data_bg415a_upstream_gate="true",
+            ),
+            cls="workflow-content",
+        ),
+        cls="batch-container animate-in",
+    )
+
+
 def _bg415a_xml_setup_page(
     job: BatchJob,
     readiness_check,
@@ -10144,6 +10214,8 @@ def _bg415a_xml_setup_page(
             acknowledged=True,
         ).can_download
     )
+    if not _bg415a_upstream_domains_are_ready(canonical_readiness):
+        return _bg415a_upstream_gate_page(job)
 
     return Div(
         WorkflowHeader("declaration", job_id=job.job_id, job=job),
@@ -10158,16 +10230,13 @@ def _bg415a_xml_setup_page(
                         ),
                         cls="d-flex align-items-center gap-2 flex-wrap",
                     ),
-                    Div(
-                        A(
-                            I(cls="bi bi-braces me-2"),
-                            "Readiness JSON",
-                            href=f"/batch/export/{job.job_id}/xml/readiness",
-                            cls="btn btn-outline-secondary btn-sm",
-                        ),
-                        cls="d-flex gap-2",
-                    ),
                     cls="d-flex justify-content-between align-items-start gap-3 mb-3",
+                ),
+                A(
+                    I(cls="bi bi-arrow-left me-2", aria_hidden="true"),
+                    "Върни се към Класификация и Стойност",
+                    href=f"/batch/review/{job.job_id}",
+                    cls="btn btn-outline-secondary btn-sm mb-3",
                 ),
                 _bg415a_declaration_snapshot_panel(
                     job,
@@ -10178,28 +10247,13 @@ def _bg415a_xml_setup_page(
                 ),
                 Form(
                     Div(
-                        Div(
-                            *(
-                                [_bg415a_domain_readiness_panel(canonical_readiness)]
-                                if canonical_readiness is not None
-                                else []
-                            ),
-                            _bg415a_readiness_panel(readiness_view),
-                            cls="d-flex flex-column gap-3",
+                        _bg415a_profile_panel(
+                            state, _bg415a_stored_profiles(job.owner_id)
                         ),
-                        Div(
-                            _bg415a_profile_panel(
-                                state, _bg415a_stored_profiles(job.owner_id)
-                            ),
-                            _bg415a_declaration_panel(job, state),
-                            _bg415a_procedure_panel(state),
-                            _bg415a_line_items_panel(job),
-                            cls="d-flex flex-column gap-3",
-                        ),
-                        style=(
-                            "display:grid; grid-template-columns:minmax(300px, 420px) "
-                            "minmax(0, 1fr); gap:24px; align-items:start;"
-                        ),
+                        _bg415a_declaration_panel(job, state),
+                        _bg415a_procedure_panel(state),
+                        _bg415a_line_items_panel(job),
+                        cls="d-flex flex-column gap-3",
                     ),
                     Div(
                         Label(
