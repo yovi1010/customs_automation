@@ -17255,7 +17255,7 @@ def FileQueueItem(f):
                     type="radio",
                     name="primary_invoice_selection",
                     value=str(file_id),
-                    checked=is_primary,
+                    checked=True if is_primary else None,
                     cls="file-primary-radio",
                     hx_post=f"/batch/file/{file_id}/primary",
                     hx_trigger="change",
