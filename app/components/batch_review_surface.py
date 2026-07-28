@@ -255,11 +255,6 @@ def render_packet_review_surface(
 
     row_page, shown_rows, row_pages = _page(surface.rows, row_page, MAX_ROWS_PER_PAGE)
     document_page, shown_documents, document_pages = _page(surface.documents, document_page, MAX_DOCUMENTS_PER_PAGE)
-    candidate_page, shown_candidates, candidate_pages = _page(
-        surface.candidate_rows,
-        candidate_page,
-        MAX_ROWS_PER_PAGE,
-    )
     notices = []
     if stale_expected_revision is not None:
         notices.append(
@@ -353,7 +348,7 @@ def render_packet_review_surface(
                         onclick="window.setPacketReviewTab(this, 'issues')",
                     ),
                     Button(
-                        f"{t('batch.packet_workspace_tab_lines')} ({len(surface.rows) or len(surface.candidate_rows)})",
+                        f"{t('batch.packet_workspace_tab_lines')} ({len(surface.rows)})",
                         type="button",
                         cls="vibe-packet-workspace-tab",
                         aria_selected="false",
@@ -380,9 +375,6 @@ def render_packet_review_surface(
                 _promoted_facts_panel(surface, hidden=initial_tab != "facts"),
                 _line_review_panel(
                     surface,
-                    shown_candidates=shown_candidates,
-                    candidate_page=candidate_page,
-                    candidate_pages=candidate_pages,
                     shown_rows=shown_rows,
                     row_page=row_page,
                     row_pages=row_pages,
@@ -924,49 +916,15 @@ def _fact_source_anchor(source: SourceLink) -> object:
 def _line_review_panel(
     surface: PacketReviewSurface,
     *,
-    shown_candidates: Sequence[ReviewCandidateRow],
-    candidate_page: int,
-    candidate_pages: int,
     shown_rows: Sequence[ReviewRow],
     row_page: int,
     row_pages: int,
     document_page: int,
     hidden: bool,
 ) -> object:
-    """Render candidate and promoted rows in the dedicated line-items tab."""
+    """Render only reviewer-facing invoice lines in the line-items tab."""
 
     return Section(
-        Section(
-            H3("Candidate invoice rows", cls="vibe-packet-section-title"),
-            P(
-                "Machine candidates are not reviewed declaration rows. Promote, correct, or reject them against the exact source.",
-                cls="vibe-packet-section-copy",
-            ),
-            Div(
-                Table(
-                    Thead(
-                        Tr(
-                            Th("Source row", scope="col"),
-                            Th("Candidate values", scope="col"),
-                            Th("Extraction", scope="col"),
-                            Th("Checks", scope="col"),
-                            Th("Reviewer actions", scope="col"),
-                        )
-                    ),
-                    Tbody(*(_candidate_row(item, surface) for item in shown_candidates)),
-                    cls="table table-sm align-middle vibe-review-secondary-table",
-                ),
-                cls="vibe-packet-table-wrap",
-            )
-            if shown_candidates
-            else _empty(
-                "No extraction candidates are available. This is not confirmation that the invoice contains no goods rows."
-            ),
-            _pager(surface.packet_id, "candidate_page", candidate_page, candidate_pages, row_page),
-            _manual_candidate_controls(surface),
-            cls="vibe-packet-subsection",
-            aria_label="Extraction candidate review grid",
-        ),
         Section(
             H3("Invoice lines", cls="vibe-packet-section-title"),
             Div(
@@ -1265,6 +1223,7 @@ def _row(row: ReviewRow, surface: PacketReviewSurface):
             _correction_form(surface, row),
         ),
         id=f"line-{_fragment(row.line_id)}",
+        data_review_row=row.line_id,
     )
 
 
@@ -1434,30 +1393,36 @@ def _correction_form(surface: PacketReviewSurface, row: ReviewRow):
     description = _row_field_value(row, "description")
     return Details(
         Summary("Edit row", cls="btn btn-sm btn-outline-secondary mt-2"),
+        Div(
+            onclick="this.closest('details').removeAttribute('open')",
+            cls="vibe-packet-row-edit-backdrop",
+            aria_hidden="true",
+        ),
         Form(
+            Div(
+                H3("Edit invoice line", cls="vibe-packet-section-title"),
+                Button(
+                    "×",
+                    type="button",
+                    cls="vibe-packet-row-edit-close",
+                    aria_label="Close invoice line editor",
+                    onclick="this.closest('details').removeAttribute('open')",
+                ),
+                cls="vibe-packet-row-edit-heading",
+            ),
             Hidden(name="expected_revision", value=str(surface.revision)),
             Hidden(name="command_type", value=ReviewCommandType.EDIT_GOODS_ROW.value),
             Hidden(name="target_id", value=row.line_id),
             Label("Description", Input(name="description", value=description, cls="form-control")),
             *_goods_row_inputs(row),
             Label("Reason", Input(name="reason", required=True, cls="form-control")),
-            Button("Save review command", type="submit", cls="btn btn-sm btn-primary mt-2"),
+            Button("Save invoice line", type="submit", cls="btn btn-primary mt-2"),
             hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
             hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
             hx_swap="outerHTML",
-            cls="mt-2",
+            cls="vibe-packet-row-edit-panel",
         ),
-        Form(
-            Hidden(name="expected_revision", value=str(surface.revision)),
-            Hidden(name="command_type", value=ReviewCommandType.DELETE_GOODS_ROW.value),
-            Hidden(name="target_id", value=row.line_id),
-            Label("Reason", Input(name="reason", required=True, cls="form-control")),
-            Button("Delete row", type="submit", cls="btn btn-sm btn-outline-danger mt-2"),
-            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
-            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
-            hx_swap="outerHTML",
-            cls="border-top pt-2 mt-2",
-        ),
+        cls="vibe-packet-row-edit",
     )
 
 

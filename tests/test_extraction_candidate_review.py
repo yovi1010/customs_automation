@@ -232,14 +232,10 @@ def test_candidate_grid_is_distinct_source_grounded_and_reviewable() -> None:
     assert candidate.values[0].sources[0].row_number == 1
 
     html = to_xml(render_packet_review_surface(surface))
-    assert "Candidate invoice rows" in html
-    assert "Machine candidates are not reviewed declaration rows" in html
-    assert 'data-candidate-id="candidate-001"' in html
-    assert 'data-document-id="document-1"' in html
-    assert 'data-row-number="1"' in html
-    assert "layout_table_strategy" in html
-    assert "Promote reviewed row" in html
-    assert "Reject candidate" in html
+    assert "Candidate invoice rows" not in html
+    assert 'data-candidate-id="candidate-001"' not in html
+    assert "Promote reviewed row" not in html
+    assert "Reject candidate" not in html
 
 
 def test_promote_candidate_records_exact_source_and_invalidates_downstream() -> None:
@@ -345,7 +341,7 @@ def test_no_layout_candidate_is_visible_but_cannot_claim_a_source() -> None:
     surface = build_packet_review_surface(job)
     assert surface.candidate_rows[0].values[0].state == "missing"
     html = to_xml(render_packet_review_surface(surface))
-    assert "No source anchor" in html
+    assert "No source anchor" not in html
     with pytest.raises(ValueError, match="source references or manual-entry"):
         append_packet_review_command(
             job,
@@ -497,11 +493,11 @@ def test_split_and_join_commands_preserve_structural_audit() -> None:
 
 def test_candidate_grid_is_bounded_and_empty_state_is_explicit() -> None:
     empty_html = to_xml(render_packet_review_surface(build_packet_review_surface(_job(candidate_count=0))))
-    assert "No extraction candidates are available" in empty_html
+    assert "No invoice rows were promoted" in empty_html
 
     surface = build_packet_review_surface(_job(candidate_count=51))
     second_page = to_xml(render_packet_review_surface(surface, candidate_page=2))
-    assert 'data-candidate-id="candidate-051"' in second_page
+    assert 'data-candidate-id="candidate-051"' not in second_page
     assert 'data-candidate-id="candidate-001"' not in second_page
 
 
