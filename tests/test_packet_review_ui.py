@@ -746,8 +746,14 @@ def test_packet_review_cards_render_only_sanitized_source_value_pairs(
                 field_keys=["package.rows[656f2bd3598c1706].package_count"],
                 evidence_snippets=[
                     "cmr.pdf",
-                    "package.row.656f2bd3598c1706.package_count from cmr.pdf 18",
-                    "package.row.656f2bd3598c1706.package_type from cmr.pdf BIGBAGS",
+                    (
+                        "package.row.656f2bd3598c1706.package_count "
+                        "from cmr.pdf#pages=1: 18"
+                    ),
+                    (
+                        "package.row.656f2bd3598c1706.package_type "
+                        "from cmr.pdf#pages=1: BIGBAGS"
+                    ),
                 ],
                 source_references=[
                     ReviewQueueSourceReference(
@@ -799,6 +805,7 @@ def test_packet_review_cards_render_only_sanitized_source_value_pairs(
     assert ">18<" in response.text
     assert ">BELGIUM<" in response.text
     assert "package.row.656f2bd3598c1706" not in response.text
+    assert "#pages=" not in response.text
     assert "country.origin_country from" not in response.text
     assert ">cmr.pdf<" not in response.text
     assert ">e_faktura.pdf<" not in response.text
