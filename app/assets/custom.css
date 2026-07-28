@@ -6803,6 +6803,27 @@ button.vibe-approve-selected-btn {
     transition: background-color 0.15s ease, border-color 0.15s ease !important;
 }
 
+[data-origin-manual-field="true"]:not([hidden]) {
+    animation: vibe-origin-field-enter 0.18s ease-out both;
+}
+
+@keyframes vibe-origin-field-enter {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [data-origin-manual-field="true"]:not([hidden]) {
+        animation: none;
+    }
+}
+
 .vibe-origin-mode-field[readonly] {
     background: #F8FAFC !important;
     border: 1px solid #E2E8F0 !important;
