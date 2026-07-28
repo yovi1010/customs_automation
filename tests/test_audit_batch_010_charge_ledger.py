@@ -27,7 +27,7 @@ from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 
 
 def test_fca_unsplit_freight_requires_pre_entry_post_entry_allocation() -> None:
-    """FCA freight is not silently assigned wholly to the customs-value base."""
+    """FCA freight is provisionally included while its route split stays reviewable."""
 
     bundle = _bundle(incoterm="FCA", named_place="Istanbul")
     bundle.valuation_evidence.freight_amounts = [
@@ -45,7 +45,11 @@ def test_fca_unsplit_freight_requires_pre_entry_post_entry_allocation() -> None:
     )
     freight = next(charge for charge in shipment.charge_decisions if charge.service_type == "freight")
 
-    assert shipment.freight_to_eu_border is None
+    assert shipment.freight_to_eu_border == Decimal("1250.00")
+    assert any(
+        note == "valuation.freight.unsplit_total_applied_to_border"
+        for note in shipment.notes
+    )
     assert freight.route_segment == "unallocated_pre_post_entry"
     assert freight.included_in_invoice == "not_included"
     assert freight.customs_value_decision == "review_required"

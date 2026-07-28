@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+from customs_assistant.batch.declaration_classification import (
+    approve_declaration_classification,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactBundle,
@@ -156,7 +159,7 @@ def _approved_set8_job() -> tuple[BatchJob, DocumentBundle]:
 
 @pytest.mark.asyncio
 async def test_approved_set8_rows_reach_dated_taric_without_fabricating_duty() -> None:
-    """Only snapshot rows run; pending classification keeps calculation not checked."""
+    """Pending classification never invokes the official TARIC duty lookup."""
 
     job, bundle = _approved_set8_job()
     provider = _Set8TaricProvider()
@@ -182,21 +185,71 @@ async def test_approved_set8_rows_reach_dated_taric_without_fabricating_duty() -
 
     assert len(result.normalized_lines) == 2
     assert len(result.classification_workbenches) == 2
-    assert len(result.taric_enrichments) == 2
+    assert result.taric_enrichments == []
     assert {line.source_line_id for line in result.normalized_lines} == {"set8-row-1", "set8-row-2"}
     assert all(
         line.approved_snapshot_id == result.approved_snapshot_handoff.snapshot_id for line in result.normalized_lines
     )
-    assert provider.calls == [("2809200010", "CN", date(2020, 10, 2))]
-    assert all(
-        enrichment.regulatory_context.audit_key == "2020-10-02/CN/BG/4000/none"
-        for enrichment in result.taric_enrichments
-    )
-    assert all(enrichment.status == "provisional_not_approved" for enrichment in result.taric_enrichments)
-    assert all(
-        enrichment.component_statuses.calculation.status == "not_checked" for enrichment in result.taric_enrichments
-    )
+    assert provider.calls == []
     assert all(item.duty_rate is None and item.duty_amount is None for item in result.processed_items)
+
+
+@pytest.mark.asyncio
+async def test_explicit_classification_approval_triggers_dated_duty_refresh() -> None:
+    """The official duty lookup runs only after a reviewer approves classification."""
+
+    job, bundle = _approved_set8_job()
+    provider = _Set8TaricProvider()
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="2809200010",
+            taric_code_formatted="2809.20.00.10",
+            description="Synthetic historical phosphoric acid candidate",
+            confidence=ConfidenceLevel.HIGH,
+            reasoning="Synthetic classifier candidate for reviewer approval.",
+        )
+    )
+    pipeline = BatchDecisionPipeline()
+    pipeline._determine_origin_preferences = AsyncMock(return_value=[])
+    pipeline._value_declaration_lines = AsyncMock(return_value=None)
+    await pipeline.run(
+        job=job,
+        document_bundle=bundle,
+        classifier=classifier,
+        taric_risk_provider=provider,
+    )
+    assert provider.calls == []
+
+    approved = []
+    for workbench in job.declaration_classification_workbenches:
+        approved.append(
+            approve_declaration_classification(
+                workbench,
+                selected_taric_code="2809200010",
+                reviewer="set8-reviewer",
+            )
+        )
+    job.declaration_classification_workbenches = approved
+    job.classification_workbenches = list(approved)
+    for item in job.items:
+        item.classification_candidate_confirmed = True
+        item.customs_value = 1000.0
+        enrichment = await pipeline.refresh_approved_taric_for_line(
+            job=job,
+            line_id=item.line_id or "",
+            taric_risk_provider=provider,
+        )
+        assert enrichment is not None
+        assert enrichment.status == "checked"
+        assert enrichment.measure_source == "synthetic_taric_fixture / set8-2020-10-02"
+        assert item.duty_rate == 5.5
+        assert item.duty_amount == 55.0
+
+    assert provider.calls == [
+        ("2809200010", "CN", date(2020, 10, 2)),
+        ("2809200010", "CN", date(2020, 10, 2)),
+    ]
+    assert len(job.declaration_taric_enrichments) == 2
 
 
 def test_prior_set8_duty_is_a_non_selectable_variance_only() -> None:

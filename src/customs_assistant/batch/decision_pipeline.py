@@ -883,6 +883,7 @@ class BatchDecisionPipeline:
         try:
             valuation_worksheet = await self._value_declaration_lines(
                 classified_lines,
+                workbenches=workbenches,
                 items=processed_items,
                 job=job,
                 bundle=document_bundle,
@@ -1110,6 +1111,7 @@ class BatchDecisionPipeline:
         self,
         lines: list[NormalizedDeclarationLine],
         *,
+        workbenches: list[DeclarationClassificationWorkbench],
         items: list[ProcessedLineItem],
         job: BatchJob,
         bundle: DocumentBundle,
@@ -1150,8 +1152,9 @@ class BatchDecisionPipeline:
                 deep=True,
             )
         provider = valuation_provider or self.default_valuation_provider
+        valuation_lines = _valuation_lines_with_approved_taric_only(lines, workbenches)
         return await value_declaration_lines_from_bundle(
-            lines,
+            valuation_lines,
             bundle,
             fallback_shipment_id=job.job_id,
             orchestrator=provider,
@@ -1186,8 +1189,76 @@ class BatchDecisionPipeline:
             duty_treatment_country_by_line={
                 line.line_id: duty_treatment_country for line in lines
             },
-            include_provisional=True,
+            include_provisional=False,
         )
+
+    async def refresh_approved_taric_for_line(
+        self,
+        *,
+        job: BatchJob,
+        line_id: str,
+        taric_risk_provider: DeclarationTaricRiskProvider | None = None,
+    ) -> DeclarationTaricEnrichment | None:
+        """Refresh official TARIC evidence after explicit classification approval.
+
+        The method deliberately operates on the current persisted line and
+        workbench only.  It cannot enrich a pending classification and replaces
+        any older enrichment for the same line with the newly dated result.
+
+        Args:
+            job: Current batch job containing the approved workbench and packet.
+            line_id: Declaration line whose classification was approved.
+            taric_risk_provider: Optional provider override used by tests.
+
+        Returns:
+            The current enrichment, or ``None`` when the approved inputs are not
+            available.
+        """
+
+        bundle = job.document_bundle
+        line = next(
+            (candidate for candidate in job.normalized_declaration_lines if candidate.line_id == line_id),
+            None,
+        )
+        workbench = next(
+            (
+                candidate
+                for candidate in job.declaration_classification_workbenches
+                if candidate.line_id == line_id
+            ),
+            None,
+        )
+        item = next((candidate for candidate in job.items if candidate.line_id == line_id), None)
+        if bundle is None or line is None or workbench is None or item is None:
+            return None
+        if workbench.decision.status is not DeclarationClassificationDecisionStatus.APPROVED:
+            return None
+
+        regulatory_context = job.regulatory_context
+        enrichments = await self._enrich_taric_lines(
+            [line],
+            workbenches=[workbench],
+            job=job,
+            bundle=bundle,
+            taric_risk_provider=taric_risk_provider,
+            regulatory_context=regulatory_context,
+        )
+        if not enrichments:
+            return None
+        enrichment = enrichments[0]
+        job.declaration_taric_enrichments = [
+            candidate
+            for candidate in job.declaration_taric_enrichments
+            if candidate.line_id != line_id
+        ] + [enrichment]
+        self._apply_taric_enrichments_to_items(
+            [item],
+            [enrichment],
+            job=job,
+            bundle=bundle,
+        )
+        update_filing_readiness(item)
+        return enrichment
 
     def _apply_taric_enrichments_to_items(
         self,
@@ -2932,6 +3003,30 @@ def _decimal_from_text(value: object | None) -> Decimal | None:
 
 def _float_or_none(value: Decimal | None) -> float | None:
     return float(value) if value is not None else None
+
+
+def _valuation_lines_with_approved_taric_only(
+    lines: list[NormalizedDeclarationLine],
+    workbenches: list[DeclarationClassificationWorkbench],
+) -> list[NormalizedDeclarationLine]:
+    """Remove duty-lookup context until classification is explicitly approved.
+
+    Customs valuation itself can run before classification approval, but the
+    valuation provider must not use a provisional TARIC candidate to query or
+    calculate duty.  Line identity and all non-classification valuation facts
+    remain unchanged.
+    """
+
+    workbench_by_line = {workbench.line_id: workbench for workbench in workbenches}
+    return [
+        line
+        if (
+            (workbench := workbench_by_line.get(line.line_id)) is not None
+            and workbench.decision.status is DeclarationClassificationDecisionStatus.APPROVED
+        )
+        else line.model_copy(update={"hs_code": None}, deep=True)
+        for line in lines
+    ]
 
 
 def _digits(value: str) -> str:

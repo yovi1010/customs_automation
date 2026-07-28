@@ -15,6 +15,9 @@ from customs_assistant.batch.customs_decision_table import (
     CustomsDecisionTableRow,
     build_customs_decision_table,
 )
+from customs_assistant.batch.declaration_classification import (
+    approve_declaration_classification,
+)
 from customs_assistant.batch.document_intelligence.snapshots import DerivedArtifactKind
 from customs_assistant.batch.domain_confirmation_models import (
     DeclarationApprovalAction,
@@ -152,6 +155,42 @@ def record_domain_confirmation(
         created_at=recorded_at,
         reviewer_comment=request.reviewer_comment,
     )
+    approved_workbench = None
+    if request.domain is DomainConfirmationDomain.CLASSIFICATION:
+        item = next(
+            (candidate for candidate in job.items if candidate.line_id == request.line_id),
+            None,
+        )
+        workbench = next(
+            (
+                candidate
+                for candidate in job.declaration_classification_workbenches
+                if candidate.line_id == request.line_id
+            ),
+            None,
+        )
+        if item is not None and workbench is not None:
+            selected_code = item.reviewer_candidate_code or item.taric_code or ""
+            try:
+                approved_workbench = approve_declaration_classification(
+                    workbench,
+                    selected_taric_code=selected_code,
+                    reviewer=actor_id,
+                    notes=request.reviewer_comment or "",
+                )
+            except ValueError:
+                return DomainConfirmationResult(
+                    accepted=False,
+                    blockers=[
+                        DomainConfirmationBlocker(
+                            reason_code="classification.selected_candidate_invalid",
+                            message=(
+                                "The current 10-digit TARIC candidate is no longer available; "
+                                "select a current candidate before confirming classification."
+                            ),
+                        )
+                    ],
+                )
     job.domain_confirmations.append(confirmation)
     if request.domain is DomainConfirmationDomain.CLASSIFICATION:
         item = next(
@@ -161,6 +200,15 @@ def record_domain_confirmation(
         if item is not None:
             item.classification_candidate_confirmed = True
             item.classification_confirmation_notes = request.reviewer_comment
+        if approved_workbench is not None:
+            job.declaration_classification_workbenches = [
+                approved_workbench if candidate.line_id == request.line_id else candidate
+                for candidate in job.declaration_classification_workbenches
+            ]
+            job.classification_workbenches = [
+                approved_workbench if candidate.line_id == request.line_id else candidate
+                for candidate in job.classification_workbenches
+            ]
     return DomainConfirmationResult(accepted=True, confirmation=confirmation)
 
 

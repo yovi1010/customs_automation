@@ -12886,6 +12886,23 @@ async def post(request, job_id: str, idx: int, domain: str, session=None):
         request=confirmation_request,
         actor_id=_reviewer_identity(session),
     )
+    if (
+        result.accepted
+        and not result.idempotent
+        and confirmation_domain is DomainConfirmationDomain.CLASSIFICATION
+    ):
+        try:
+            await batch_processor.decision_pipeline.refresh_approved_taric_for_line(
+                job=job,
+                line_id=line_id,
+            )
+        except Exception as exc:
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "batch.taric_refresh_after_classification_failed",
+                error=exc,
+            )
     if result.accepted and not result.idempotent:
         _save_authorized_batch_job(job)
 
