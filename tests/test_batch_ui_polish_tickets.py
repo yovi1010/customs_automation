@@ -1322,9 +1322,9 @@ def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:
     assert 'name="duty_amount"' in valuation_tab
     assert "Cancel" in panel_html
     assert ">Save<" in panel_html
-    assert ">Approve<" in panel_html
+    assert "Approve for declaration" in panel_html
     assert 'aria-label="Save Changes"' in panel_html
-    assert 'aria-label="Approve Item"' in panel_html
+    assert 'aria-label="Approve for declaration"' in panel_html
 
     header_rule = _css_rule(css, ".vibe-detail-persistent-header")
     assert "background: #FFFFFF !important;" in header_rule
@@ -2104,12 +2104,11 @@ def test_value_tab_localizes_backend_strings_and_uses_progressive_disclosure() -
     }
 
     panel_html = to_xml(ItemDetailPanel("value-bg", 0, item_data, active_tab="valuation"))
-    footer_html = panel_html.split("vibe-batch-detail-action-footer", 1)[1]
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
-    assert "Одобри стойността" in footer_html
-    assert "vibe-batch-action-approve" in footer_html
-    assert "vibe-batch-action-approved" not in footer_html
+    assert "Confirm valuation" not in panel_html
+    assert "Чернова на митническата стойност" in panel_html
+    assert "vibe-batch-action-approve" in panel_html
     assert "Метод A - стойност на сделката" in panel_html
     assert "— Неприложимо" in panel_html
     assert "— Пропуснато" in panel_html
