@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
 import app.main as app_main
 from app.i18n import set_lang
-from app.pages.batch.fasthtml_routes import CustomsDecisionTable, ProgressiveReviewTable
+from app.pages.batch.fasthtml_routes import (
+    CustomsDecisionTable,
+    ProgressiveReviewTable,
+    review_grid_row_payload,
+)
+from customs_assistant.batch.customs_decision_table import build_customs_decision_table
+from customs_assistant.batch.document_intelligence.snapshots import DerivedArtifactKind
 from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
 from customs_assistant.batch.models import BatchJob, JobStatus
 
-from .test_customs_decision_table_projection import _resolved_job
+from .test_customs_decision_table_projection import _mark_current_artifacts, _resolved_job
 
 
 def test_rendered_table_keeps_all_four_decision_columns_visible() -> None:
@@ -112,6 +119,70 @@ def test_final_customs_decision_table_stays_hidden_while_working_row_needs_revie
     assert component is None
     assert 'id="customs-decisions-table"' not in html
     assert 'id="review-ag-grid"' in html
+
+
+def test_working_row_uses_snapshot_decisions_for_provisional_value_and_duty() -> None:
+    """The active table must not discard calculated snapshot-bound outputs."""
+
+    job = _resolved_job()
+    job.items[0] = job.items[0].model_copy(
+        update={
+            "customs_value": 0.0,
+            "duty_rate": None,
+            "duty_amount": None,
+            "clarification_needed": "Confirm the valuation inputs.",
+            "resolution_status": "pending",
+        }
+    )
+    valuation = job.declaration_valuation_worksheet.lines[0].valuation_result
+    valuation.transaction_value = Decimal("20250.00")
+    valuation.customs_value = Decimal("0")
+    valuation.finality = "requires_input"
+    valuation.review_required = True
+    valuation.missing_information = ("freight_to_eu_border",)
+    treatment = job.declaration_origin_preferences[0].duty_treatment_result
+    treatment.status = "requires_review"
+    treatment.duty_rate = None
+    treatment.duty_amount = None
+    treatment.duty_due_final = None
+    treatment.review_required = True
+    treatment.required_actions = ["customs_procedure"]
+    job.declaration_valuation_worksheet.lines[0].duty.duty_rate = None
+    job.declaration_valuation_worksheet.lines[0].duty.duty_amount = None
+    job.declaration_taric_enrichments = [
+        SimpleNamespace(
+            line_id=job.normalized_declaration_lines[0].line_id,
+            status="provisional_not_approved",
+            discovery_status="checked",
+            applicability_status="resolved",
+            effective_duty_rate=0.0,
+            selected_measure_type_id=106,
+            selected_measure_description="Customs Union Duty",
+            selected_measure_regulation_id="D0142/96",
+            measure_source="eu_taric_soap",
+        )
+    ]
+    _mark_current_artifacts(
+        job,
+        DerivedArtifactKind.CLASSIFICATION,
+        DerivedArtifactKind.ORIGIN,
+        DerivedArtifactKind.TARIC_NTM,
+        DerivedArtifactKind.VALUATION,
+        DerivedArtifactKind.READINESS,
+    )
+
+    decision = build_customs_decision_table(job).rows[0]
+    payload = review_grid_row_payload(0, job.items[0], customs_decision=decision)
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert payload["customs_value_display"] == "€ 20,250.00"
+    assert payload["duty_rate_display"] == "0.00%"
+    assert payload["duty_amount_display"] == "€ 0.00"
+    assert payload["customs_value_provisional"] is True
+    assert payload["duty_provisional"] is True
+    assert 'id="customs-decisions-table"' not in html
+    assert "20,250.00" in html
+    assert "0.00%" in html
 
 
 def test_customs_decision_projection_route_rejects_cross_owner_access(

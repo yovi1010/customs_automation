@@ -929,6 +929,7 @@
         "customs_decision_review": "Review",
         "customs_decision_enter_required_data": "Enter required data",
         "customs_decision_provisional_value": "Provisional transaction-value base; required additions are still pending.",
+        "customs_decision_provisional_short": "Provisional",
         "customs_decision_provisional_base": "Provisional shipment base",
         "customs_decision_provisional_summary": "Freight, insurance, or other required additions must be completed before this becomes the final customs value.",
         "dispatch_country": "Dispatch country",

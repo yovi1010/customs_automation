@@ -84,6 +84,7 @@ from customs_assistant.batch.document_intelligence.segments import (
 from customs_assistant.batch.customs_decision_table import (
     CustomsDecisionCellState,
     CustomsDecisionTableProjection,
+    CustomsDecisionTableRow,
     build_customs_decision_table,
 )
 from customs_assistant.batch.domain_confirmation_models import (
@@ -5002,6 +5003,60 @@ def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
     }
 
 
+def _projected_review_grid_money_payload(
+    item_data: dict[str, object],
+    decision: CustomsDecisionTableRow | None,
+) -> dict[str, object]:
+    """Overlay current snapshot decisions on stale line-level display fields.
+
+    This is a display-only projection. It deliberately keeps provisional and
+    review state explicit instead of mutating the processed line item or
+    presenting an incomplete valuation as final.
+    """
+
+    payload: dict[str, object] = dict(_review_grid_money_payload(item_data))
+    if decision is None:
+        payload.update(
+            customs_value_provisional=False,
+            duty_provisional=False,
+        )
+        return payload
+
+    line_id = str(item_data.get("line_id") or "")
+    if line_id and decision.line_id != line_id:
+        payload.update(
+            customs_value_provisional=False,
+            duty_provisional=False,
+        )
+        return payload
+
+    customs_value = decision.customs_value.amount
+    duty_rate = decision.duty.rate_percent
+    duty_amount = decision.duty.amount
+    duty_amount_derived = False
+    if duty_amount is None and customs_value is not None and duty_rate is not None:
+        duty_amount = customs_value * duty_rate / Decimal("100")
+        duty_amount_derived = True
+
+    if customs_value is not None:
+        payload["customs_value"] = float(customs_value)
+        payload["customs_value_display"] = _eur_currency_value_display(customs_value)
+    if duty_rate is not None:
+        payload["duty_rate"] = float(duty_rate)
+        payload["duty_rate_display"] = _percentage_value_display(duty_rate)
+    if duty_amount is not None:
+        payload["duty_amount"] = float(duty_amount)
+        payload["duty_amount_display"] = _eur_currency_value_display(duty_amount)
+
+    payload["customs_value_provisional"] = decision.customs_value.provisional
+    payload["duty_provisional"] = bool(
+        duty_amount_derived
+        or decision.customs_value.provisional
+        or decision.duty.state is not CustomsDecisionCellState.CONFIRMED
+    )
+    return payload
+
+
 def _working_rows_need_review(job: BatchJob) -> bool:
     """Return whether any extracted-goods row still needs reviewer action."""
 
@@ -5011,6 +5066,17 @@ def _working_rows_need_review(job: BatchJob) -> bool:
         in {"blocked", "needs_review"}
         for index, item in enumerate(job.items)
     )
+
+
+def _current_customs_decisions_by_line(
+    job: BatchJob,
+) -> dict[str, CustomsDecisionTableRow]:
+    """Return current snapshot-bound decisions keyed by declaration line."""
+
+    projection = build_customs_decision_table(job)
+    if projection.status != "ready":
+        return {}
+    return {row.line_id: row for row in projection.rows}
 
 
 def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
@@ -5215,6 +5281,7 @@ def review_grid_row_payload(
     idx: int,
     item: object,
     *,
+    customs_decision: CustomsDecisionTableRow | None = None,
     packet_review_summary: PacketReviewSummary | None = None,
     total_rows: int | None = None,
 ) -> dict[str, object]:
@@ -5269,6 +5336,7 @@ def review_grid_row_payload(
     if is_processing_item:
         approval_missing = t("batch.workflow_processing")
     approved = bool(d.get("approved", False)) and not intermediate_taric_blocked
+    money_payload = _projected_review_grid_money_payload(d, customs_decision)
     payload: dict[str, object] = {
         "select": approved and not is_processing_item,
         "description": d.get("description", ""),
@@ -5292,10 +5360,10 @@ def review_grid_row_payload(
         "origin_country": d.get("origin_country") or "—",
         "invoice_value": d.get("invoice_value"),
         "currency": d.get("currency"),
-        "customs_value": d.get("customs_value"),
-        "duty_rate": d.get("duty_rate"),
-        "duty_amount": d.get("duty_amount"),
-        **_review_grid_money_payload(d),
+        "customs_value": money_payload.get("customs_value", d.get("customs_value")),
+        "duty_rate": money_payload.get("duty_rate", d.get("duty_rate")),
+        "duty_amount": money_payload.get("duty_amount", d.get("duty_amount")),
+        **money_payload,
         "approved": approved,
         "idx": idx,
     }
@@ -7563,6 +7631,7 @@ def _build_review_grid_script(
     items: list,
     is_progressive: bool = False,
     packet_review_summary: PacketReviewSummary | None = None,
+    customs_decisions_by_line: dict[str, CustomsDecisionTableRow] | None = None,
 ) -> str:
     """Return the JS that initialises the review AG Grid.
 
@@ -7575,10 +7644,12 @@ def _build_review_grid_script(
         result_packet_summary and _packet_review_sections(result_packet_summary)
     )
     for idx, item in enumerate(items):
+        item_line_id = str(_item_to_dict(item).get("line_id") or "")
         row_data.append(
             review_grid_row_payload(
                 idx,
                 item,
+                customs_decision=(customs_decisions_by_line or {}).get(item_line_id),
                 packet_review_summary=result_packet_summary,
                 total_rows=len(items),
             )
@@ -7600,6 +7671,7 @@ def _build_review_grid_script(
             "manualEntry": t("batch.manual_entry"),
             "confirmedEntry": t("batch.confirmed_entry"),
             "pending": t("batch.workflow_processing"),
+            "provisional": t("batch.customs_decision_provisional_short"),
             "approveSelectedHint": t("batch.approve_selected_hint"),
         },
         ensure_ascii=False,
@@ -7863,7 +7935,9 @@ def _build_review_grid_script(
             cellClass: 'cell-numeric batch-review-value-cell',
             cellRenderer: function(params) {{
                 if (isProcessingRow(params) && (!params.value || params.value === '—')) return skeleton('w-money');
-                return escapeHtml(params.value || '—');
+                const value = escapeHtml(params.value || '—');
+                if (!(params.data && params.data.customs_value_provisional)) return value;
+                return value + '<span class="badge text-bg-warning text-dark ms-1">' + escapeHtml(i18n.provisional) + '</span>';
             }}
         }},
         {{
@@ -7879,7 +7953,9 @@ def _build_review_grid_script(
             cellClass: 'cell-numeric batch-review-duty-rate-cell',
             cellRenderer: function(params) {{
                 if (isProcessingRow(params) && (!params.value || params.value === '—')) return skeleton('w-duty');
-                return escapeHtml(params.value || '—');
+                const value = escapeHtml(params.value || '—');
+                if (!(params.data && params.data.duty_provisional)) return value;
+                return '<span title="' + escapeHtml(i18n.provisional) + '">' + value + '</span>';
             }}
         }},
         {{
@@ -7895,7 +7971,9 @@ def _build_review_grid_script(
             cellClass: 'cell-numeric font-weight-semibold batch-review-duty-cell',
             cellRenderer: function(params) {{
                 if (isProcessingRow(params) && (!params.value || params.value === '—')) return skeleton('w-duty');
-                return escapeHtml(params.value || '—');
+                const value = escapeHtml(params.value || '—');
+                if (!(params.data && params.data.duty_provisional)) return value;
+                return value + '<span class="badge text-bg-warning text-dark ms-1">' + escapeHtml(i18n.provisional) + '</span>';
             }}
         }}
     ];
@@ -18320,6 +18398,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                             items,
                             is_progressive=True,
                             packet_review_summary=result_review_packet_summary(job),
+                            customs_decisions_by_line=_current_customs_decisions_by_line(job),
                         )
                     ),
                     cls="flex-1 overflow-auto ag-grid-container",
