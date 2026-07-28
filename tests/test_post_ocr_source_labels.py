@@ -45,6 +45,36 @@ def test_source_label_prefers_actual_filename_and_page() -> None:
     assert ">file-32-pages-1, p.1<" not in html
 
 
+def test_source_label_removes_internal_page_fragment_from_filename() -> None:
+    set_lang("bg")
+    html = _render(
+        SourceLink(
+            document_id="file-32-pages-1",
+            document_label="commercial_invoice.pdf#pages=1",
+            page_number=1,
+            field_key="invoice.number",
+        )
+    )
+
+    assert "commercial_invoice.pdf, Стр. 1" in html
+    assert "#pages=" not in html
+
+
+def test_source_label_extracts_filename_from_localized_source_caption() -> None:
+    set_lang("bg")
+    html = _render(
+        SourceLink(
+            document_id="file-32-pages-1",
+            document_label="Фактура (commercial_invoice.pdf, стр. 1)",
+            page_number=1,
+            field_key="invoice.number",
+        )
+    )
+
+    assert "commercial_invoice.pdf, Стр. 1" in html
+    assert "Фактура (" not in html
+
+
 def test_opaque_file_id_degrades_to_localized_document_number() -> None:
     set_lang("bg")
     html = _render(

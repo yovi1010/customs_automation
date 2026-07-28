@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Literal
 
 from fasthtml.common import (
@@ -970,8 +971,21 @@ def _fact_source_anchor(source: SourceLink) -> object:
 def _source_document_label(source: SourceLink) -> str:
     """Return a human label without exposing generated document identifiers."""
 
-    if source.document_label.strip():
-        return source.document_label.strip()
+    document_label = source.document_label.strip()
+    if document_label:
+        filename_match = re.search(
+            r"\(([^()]+\.pdf)(?:,\s*(?:стр\.?|p\.?|page)\s*\d+)?\)",
+            document_label,
+            re.IGNORECASE,
+        )
+        if filename_match:
+            return filename_match.group(1).strip()
+        return re.sub(
+            r"#pages?=\d+(?:-\d+)?$",
+            "",
+            document_label,
+            flags=re.IGNORECASE,
+        ).strip()
     parts = source.document_id.split("-")
     if len(parts) >= 2 and parts[0].casefold() == "file" and parts[1].isdigit():
         return t("batch.packet_workspace_source_document_number").format(number=parts[1])
