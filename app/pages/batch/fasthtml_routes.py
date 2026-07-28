@@ -17376,40 +17376,32 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
     return Div(
         Input(type="hidden", name="check_origin", value="true"),
         Div(
-            H5(
-                t("batch.regulatory_context_title"),
-                cls="h6 fw-semibold text-slate-900 mb-1",
-            ),
-            P(t("batch.regulatory_context_copy"), cls="small text-slate-500 mb-3"),
             Div(
-                Div(
-                    Span(
-                        t("batch.origin_auto_label"),
-                        id="batch-origin-status-label",
-                        cls="fw-semibold text-slate-900",
-                    ),
-                    P(
-                        t("batch.origin_auto_copy"),
-                        id="batch-origin-auto-copy",
-                        cls="small text-slate-500 mb-0",
-                    ),
-                    cls="vibe-batch-origin-toggle-copy",
+                Span(
+                    t("batch.origin_auto_label"),
+                    id="batch-origin-status-label",
+                    cls="fw-semibold text-slate-900",
                 ),
-                Label(
-                    Input(
-                        type="checkbox",
-                        id="batch-origin-auto-detect",
-                        checked=True,
-                        role="switch",
-                        cls="vibe-origin-switch-input",
-                        onchange=origin_mode_script,
-                        aria_controls="batch-regulatory-context-fields",
-                    ),
-                    Span(cls="vibe-origin-switch-track"),
-                    cls="vibe-origin-switch",
-                    title=t("batch.origin_auto_label"),
+                P(
+                    t("batch.origin_auto_copy"),
+                    id="batch-origin-auto-copy",
+                    cls="small text-slate-500 mb-0",
                 ),
-                cls="vibe-batch-origin-toggle-row",
+                cls="vibe-batch-origin-toggle-copy",
+            ),
+            Label(
+                Input(
+                    type="checkbox",
+                    id="batch-origin-auto-detect",
+                    checked=True,
+                    role="switch",
+                    cls="vibe-origin-switch-input",
+                    onchange=origin_mode_script,
+                    aria_controls="batch-regulatory-context-fields",
+                ),
+                Span(cls="vibe-origin-switch-track"),
+                cls="vibe-origin-switch",
+                title=t("batch.origin_auto_label"),
             ),
             cls="vibe-batch-origin-toggle-card mb-3",
             id="batch-origin-mode-box",

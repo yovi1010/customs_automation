@@ -6650,24 +6650,26 @@ button.vibe-approve-selected-btn {
     gap: 16px !important;
     justify-content: space-between !important;
     padding: 16px !important;
-}
-
-.vibe-batch-origin-toggle-row {
-    align-items: center !important;
-    display: flex !important;
-    gap: 16px !important;
-    justify-content: space-between !important;
     width: 100% !important;
 }
 
 .vibe-batch-origin-toggle-copy {
+    flex: 1 1 auto !important;
     min-width: 0 !important;
+    padding-right: 24px !important;
+}
+
+#batch-origin-status-label {
+    display: block !important;
+    font-size: 16px !important;
+    line-height: 1.4 !important;
 }
 
 #batch-origin-auto-copy {
     color: #64748B !important;
-    font-size: 12px !important;
-    line-height: 1.45 !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+    margin-top: 4px !important;
 }
 
 .vibe-origin-switch {
