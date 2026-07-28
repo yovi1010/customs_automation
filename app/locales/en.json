@@ -877,6 +877,8 @@
         "packet_workspace_value": "Value",
         "packet_workspace_status": "Status",
         "packet_workspace_source": "Source",
+        "packet_workspace_source_reference": "{document}, Page {page}",
+        "packet_workspace_source_document_number": "Document {number}",
         "packet_workspace_action": "Action",
         "packet_workspace_edit": "Edit",
         "packet_workspace_confirm_value": "Confirm value",

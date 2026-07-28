@@ -450,6 +450,7 @@ def _packet_review_decision_from_blocker(
     document_id = document_ids.get(document, document)
     source = SourceLink(
         document_id=document_id or "packet",
+        document_label=document,
         page_number=blocker.page_number or 1,
         field_key=field_key,
     )
@@ -514,6 +515,7 @@ def _packet_review_decision_evidence(
             document_id = document_ids.get(document, document)
             source = SourceLink(
                 document_id=document_id or "packet",
+                document_label=document,
                 page_number=page_number or 1,
                 field_key=field_key,
                 excerpt=value[:200],
@@ -658,6 +660,7 @@ def _packet_review_decision_focus_href(
         document_id = document_ids.get(document, document)
         return SourceLink(
             document_id=document_id,
+            document_label=document,
             page_number=(reference.page_range[0] if reference and reference.page_range else 1),
             field_key=next(iter(item.field_keys), ""),
         ).href
@@ -1177,6 +1180,7 @@ def _candidate_source_links(
         links.append(
             SourceLink(
                 document_id=document_id,
+                document_label=provenance.source_document,
                 page_number=provenance.page_number,
                 field_key=provenance.field_path or f"line_items[{candidate.candidate_id}]",
                 excerpt=provenance.excerpt,
@@ -2328,6 +2332,7 @@ def _review_fact(
                 getattr(anchor, "source_document_id", "")
                 or document_ids.get(anchor.source_document, anchor.source_document)
             ),
+            document_label=anchor.source_document,
         )
         for anchor in anchors
         if anchor.source_document
@@ -2467,6 +2472,7 @@ def _source_link(
     artifact: OcrLayoutArtifact | None,
     *,
     document_id: str,
+    document_label: str,
 ) -> SourceLink:
     span = None
     polygon = None
@@ -2486,6 +2492,7 @@ def _source_link(
             table_id = table_id or inferred_table
     return SourceLink(
         document_id=document_id,
+        document_label=document_label,
         page_number=anchor.page_number,
         field_key=fact.key,
         excerpt=anchor.excerpt,
