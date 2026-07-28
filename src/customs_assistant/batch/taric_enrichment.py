@@ -38,6 +38,7 @@ from customs_assistant.observability import (
     DeclarationWorkflowStep,
     TelemetryStatus,
     emit_declaration_step_event,
+    record_metric_tag,
 )
 
 logger = logging.getLogger(__name__)
@@ -1304,6 +1305,7 @@ def _emit_taric_enrichment_telemetry(
 ) -> DeclarationTaricEnrichment:
     """Emit one PII-safe step event and return the enrichment unchanged."""
 
+    record_metric_tag("taric.lookup.outcome", enrichment.lookup_outcome.value)
     if enrichment.lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION:
         telemetry_status = TelemetryStatus.SUCCESS
     elif enrichment.lookup_outcome is TaricDutyLookupOutcome.UPSTREAM_FAILURE:

@@ -13,6 +13,7 @@ from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
 )
 from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.observability.metrics import metrics_registry
 
 
 def _fact(key: str, value: str) -> DeclarationFact:
@@ -56,6 +57,7 @@ def _reviewed_observations(bundle: DocumentBundle) -> tuple[str, ...]:
 
 
 def test_explicit_candidate_lineage_survives_candidate_reordering() -> None:
+    metrics_registry.reset()
     bundle = DocumentBundle(merged_goods_candidates=[
         _candidate("candidate-other", "obs-other", description="Other goods"),
         _candidate("candidate-source", "obs-source"),
@@ -63,9 +65,13 @@ def test_explicit_candidate_lineage_survives_candidate_reordering() -> None:
     bundle.declaration_facts.goods.lines = [_line(candidate_ids=["candidate-source"])]
 
     assert _reviewed_observations(bundle) == ("obs-source",)
+    assert "document_ai.goods_source_relink.success" not in (
+        metrics_registry.snapshot().counters
+    )
 
 
 def test_legacy_line_relinks_only_one_normalized_exact_match() -> None:
+    metrics_registry.reset()
     bundle = DocumentBundle(merged_goods_candidates=[
         _candidate("candidate-other", "obs-other", description="Other goods"),
         _candidate("candidate-source", "obs-source", description="  pvc resin  "),
@@ -73,9 +79,16 @@ def test_legacy_line_relinks_only_one_normalized_exact_match() -> None:
     bundle.declaration_facts.goods.lines = [_line()]
 
     assert _reviewed_observations(bundle) == ("obs-source",)
+    assert (
+        metrics_registry.snapshot().counters[
+            "document_ai.goods_source_relink.success"
+        ]
+        == 1
+    )
 
 
 def test_ambiguous_legacy_line_is_not_linked_by_array_position() -> None:
+    metrics_registry.reset()
     bundle = DocumentBundle(merged_goods_candidates=[
         _candidate("candidate-a", "obs-a"),
         _candidate("candidate-b", "obs-b"),
@@ -83,3 +96,9 @@ def test_ambiguous_legacy_line_is_not_linked_by_array_position() -> None:
     bundle.declaration_facts.goods.lines = [_line()]
 
     assert _reviewed_observations(bundle) == ()
+    assert (
+        metrics_registry.snapshot().counters[
+            "document_ai.goods_source_relink.failure"
+        ]
+        == 1
+    )

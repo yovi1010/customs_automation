@@ -8,6 +8,10 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
+from customs_assistant.observability.decision import (
+    record_metric_count,
+    record_metric_tag,
+)
 from customs_assistant.observability.logger import emit_event
 from customs_assistant.observability.models import (
     TelemetryContext,
@@ -36,6 +40,9 @@ PACKET_CONSISTENCY_REVIEW_COMPLETED = (
 )
 PACKET_REVIEW_QUEUE_BUILT = "document_ai.packet_review_queue_built"
 PACKET_READINESS_RESOLVED = "document_ai.packet_readiness_resolved"
+EFFECTIVE_CONFIRMATIONS_RESOLVED = (
+    "document_ai.effective_confirmations_resolved"
+)
 EXTRACTION_RUN_COMPLETED = "document_ai.extraction_run_completed"
 EXTRACTION_SHADOW_COMPLETED = "document_ai.extraction_shadow_completed"
 
@@ -391,11 +398,82 @@ def emit_packet_review_queue_built(
         if _int_metadata(metadata, "review_required_count") > 0
         else TelemetryStatus.SUCCESS
     )
+    record_metric_count(
+        "document_ai.packet_review.genuine_decisions",
+        _int_metadata(metadata, "blocking_count")
+        + _int_metadata(metadata, "review_required_count"),
+    )
     return emit_document_ai_event(
         PACKET_REVIEW_QUEUE_BUILT,
         context=context,
         status=status,
         metadata=metadata,
+    )
+
+
+def emit_effective_confirmations_resolved(
+    requests: Iterable[object],
+    *,
+    context: TelemetryContext | None = None,
+) -> TelemetryEvent | None:
+    """Emit count-only confirmation disposition telemetry.
+
+    Request questions, proposed values, document names, evidence, and source
+    excerpts are intentionally excluded from the event and counters.
+    """
+
+    request_items = list(requests)
+    status_counts = Counter(
+        safe_label(_mapping_or_attr(request, "status", "pending")) or "pending"
+        for request in request_items
+    )
+    superseded_count = status_counts.get("superseded", 0)
+    pending_count = status_counts.get("pending", 0)
+    record_metric_count(
+        "document_ai.confirmations.superseded",
+        superseded_count,
+    )
+    record_metric_count(
+        "document_ai.confirmations.genuine_decisions",
+        pending_count,
+    )
+    return emit_document_ai_event(
+        EFFECTIVE_CONFIRMATIONS_RESOLVED,
+        context=context,
+        status=(
+            TelemetryStatus.HUMAN_REVIEW
+            if pending_count
+            else TelemetryStatus.SUCCESS
+        ),
+        metadata={
+            "confirmation_count": len(request_items),
+            "superseded_count": superseded_count,
+            "genuine_decision_count": pending_count,
+            "confirmed_count": status_counts.get("confirmed", 0),
+            "rejected_count": status_counts.get("rejected", 0),
+        },
+    )
+
+
+def record_goods_source_relink(outcome: str) -> str:
+    """Count one automatic goods-source relink outcome.
+
+    Args:
+        outcome: Low-cardinality ``success`` or ``failure`` outcome.
+
+    Returns:
+        Concrete counter name incremented by the observability registry.
+
+    Raises:
+        ValueError: If an unsupported outcome is supplied.
+    """
+
+    normalized = safe_label(outcome)
+    if normalized not in {"success", "failure"}:
+        raise ValueError("goods source relink outcome must be success or failure")
+    return record_metric_tag(
+        "document_ai.goods_source_relink",
+        normalized,
     )
 
 
