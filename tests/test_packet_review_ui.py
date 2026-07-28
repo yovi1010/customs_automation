@@ -1099,6 +1099,33 @@ def test_packet_review_fallback_prefers_linked_primary_ocr_source(
     assert app_main._packet_review_fallback_document_file_id(job) == 22
 
 
+def test_packet_review_surface_action_uses_full_page_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opening the review workspace must not swap a full page into its summary."""
+
+    from app.pages.batch import fasthtml_routes as review_routes
+
+    job = BatchJob(job_id="packet-surface-navigation", status=JobStatus.AWAITING_REVIEW)
+    monkeypatch.setattr(
+        review_routes,
+        "_packet_review_surface_available",
+        lambda _job: True,
+    )
+
+    html = to_xml(
+        review_routes._packet_review_source_action(
+            job,
+            fallback_document_file_id=None,
+        )
+    )
+
+    assert 'href="/batch/packet-review/packet-surface-navigation/surface"' in html
+    assert "hx-get=" not in html
+    assert "hx-target=" not in html
+    assert "hx-swap=" not in html
+
+
 def test_orphan_packet_action_opens_linked_document_in_place(
     packet_review_client: tuple[TestClient, object],
     monkeypatch: pytest.MonkeyPatch,
