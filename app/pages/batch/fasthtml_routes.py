@@ -15588,9 +15588,6 @@ def _packet_review_source_action(
         return A(
             t("batch.packet_review_open_surface"),
             href=target,
-            hx_get=target,
-            hx_target="#packet-review-summary",
-            hx_swap="outerHTML",
             cls="btn btn-outline-primary my-3",
         )
     if fallback_document_file_id is None:
