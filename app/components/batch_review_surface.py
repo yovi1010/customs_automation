@@ -175,6 +175,7 @@ class PacketReviewDecisionEvidence(_SurfaceModel):
     value: str
     source: SourceLink
     recommended: bool = False
+    source_candidate_id: str = ""
 
 
 class PacketReviewDecision(_SurfaceModel):
@@ -183,7 +184,8 @@ class PacketReviewDecision(_SurfaceModel):
     decision_id: str
     issue_ids: tuple[str, ...]
     severity: Literal["blocking", "review"] = "review"
-    kind: Literal["choose_value", "correct_value", "choose_document"]
+    kind: Literal["choose_value", "enter_value", "choose_document", "repair_provenance"]
+    target_id: str = ""
     field_key: str = ""
     field_label: str
     title: str
@@ -192,6 +194,7 @@ class PacketReviewDecision(_SurfaceModel):
     focus_href: str = "#packet-facts-table"
     correction_href: str = ""
     supports_manual_correction: bool = False
+    searched_document_roles: tuple[str, ...] = ()
 
 
 class PacketReviewDecisionHistory(_SurfaceModel):
@@ -505,16 +508,25 @@ def _packet_review_decision_card(
     target = f"#packet-review-surface-{_fragment(surface.packet_id)}"
     controls = []
     for evidence in decision.evidence:
+        if not evidence.value and decision.kind == "enter_value":
+            continue
         evidence_link = _packet_review_decision_evidence_link(evidence)
         action = (
             Form(
                 Button(
-                    t("batch.packet_decision_use_value"),
+                    t(
+                        "batch.packet_decision_link_source"
+                        if decision.kind == "repair_provenance"
+                        else "batch.packet_decision_use_value"
+                    ),
                     type="submit",
                     cls="btn btn-sm btn-primary",
                 ),
                 Hidden(name="decision_id", value=decision.decision_id),
-                Hidden(name="action", value="select"),
+                Hidden(
+                    name="action",
+                    value="link_source" if decision.kind == "repair_provenance" else "select",
+                ),
                 Hidden(name="option_id", value=evidence.option_id),
                 Hidden(name="expected_revision", value=str(surface.revision)),
                 hx_post=f"/batch/packet-review/{surface.packet_id}/decision-action",
@@ -522,7 +534,7 @@ def _packet_review_decision_card(
                 hx_swap="outerHTML",
                 cls="vibe-packet-decision-choice-form",
             )
-            if decision.kind == "choose_value"
+            if decision.kind in {"choose_value", "repair_provenance"}
             else None
         )
         controls.append(
@@ -578,6 +590,7 @@ def _packet_review_decision_card(
                 data_packet_decision_focus=decision.decision_id,
             )
         )
+    source_control = _packet_review_decision_source_control(surface, decision)
     return Article(
         Div(
             Div(
@@ -595,18 +608,19 @@ def _packet_review_decision_card(
             cls="vibe-packet-triage-card-heading",
         ),
         P(decision.instruction, cls="vibe-packet-triage-guidance"),
-        Div(*controls, cls="vibe-packet-decision-options") if controls else None,
-        Div(
-            _packet_review_decision_source_control(surface, decision),
-            Button(
-                t("batch.blocked_packet_resolve_issue"),
-                type="button",
-                cls="btn btn-primary btn-sm",
-                data_packet_decision_resolve=decision.decision_id,
-                onclick="window.resolvePacketReviewDecision(this)",
+        P(t("batch.packet_decision_no_exact_value"), cls="vibe-packet-source-fallback")
+        if not any(item.value for item in decision.evidence) and decision.kind == "enter_value"
+        else None,
+        P(
+            t("batch.packet_decision_searched_roles").format(
+                roles=", ".join(decision.searched_document_roles)
             ),
-            cls="vibe-packet-decision-actions",
-        ),
+            cls="vibe-packet-triage-guidance",
+        )
+        if decision.searched_document_roles
+        else None,
+        Div(*controls, cls="vibe-packet-decision-options") if controls else None,
+        Div(source_control, cls="vibe-packet-decision-actions") if source_control else None,
         cls="vibe-packet-workspace-triage-card vibe-packet-decision-card",
         data_packet_decision=decision.decision_id,
         data_packet_decision_issue_ids=",".join(decision.issue_ids),
@@ -616,7 +630,7 @@ def _packet_review_decision_card(
 def _packet_review_decision_source_control(
     surface: PacketReviewSurface,
     decision: PacketReviewDecision,
-) -> object:
+) -> object | None:
     """Render source navigation only when its exact in-workspace page exists."""
 
     source = next(
@@ -629,10 +643,7 @@ def _packet_review_decision_source_control(
         None,
     )
     if source is None:
-        return Span(
-            t("batch.packet_workspace_source_fallback"),
-            cls="vibe-packet-source-fallback",
-        )
+        return None
     return A(
         f"↗ {t('batch.packet_workspace_open_source')}",
         href=source.href,

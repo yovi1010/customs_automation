@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -16,11 +17,47 @@ from app.pages.batch.fasthtml_routes import (
     review_grid_row_payload,
 )
 from customs_assistant.batch.customs_decision_table import build_customs_decision_table
-from customs_assistant.batch.document_intelligence.snapshots import DerivedArtifactKind
 from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
+from customs_assistant.batch.document_intelligence.snapshots import DerivedArtifactKind
+from customs_assistant.batch.domain_confirmation_models import (
+    DomainConfirmationDomain,
+    DomainConfirmationRequest,
+)
+from customs_assistant.batch.domain_confirmations import (
+    build_domain_confirmation_panel_state,
+    record_domain_confirmation,
+)
 from customs_assistant.batch.models import BatchJob, JobStatus
 
 from .test_customs_decision_table_projection import _mark_current_artifacts, _resolved_job
+
+
+def _confirm_domain(job: BatchJob, domain: DomainConfirmationDomain) -> None:
+    """Record one explicit domain approval from its authoritative action."""
+
+    line_id = job.items[0].line_id
+    assert line_id is not None
+    action = next(
+        item
+        for item in build_domain_confirmation_panel_state(job, line_id=line_id).actions
+        if item.domain is domain
+    )
+    assert action.source_snapshot_id is not None
+    assert action.source_snapshot_sha256 is not None
+    assert action.decision_id is not None
+    result = record_domain_confirmation(
+        job,
+        request=DomainConfirmationRequest(
+            domain=domain,
+            line_id=line_id,
+            source_snapshot_id=action.source_snapshot_id,
+            source_snapshot_sha256=action.source_snapshot_sha256,
+            decision_id=action.decision_id,
+        ),
+        actor_id="browser-reviewer",
+        occurred_at=datetime(2026, 7, 28, tzinfo=UTC),
+    )
+    assert result.accepted is True
 
 
 def test_rendered_table_keeps_all_four_decision_columns_visible() -> None:
@@ -42,6 +79,31 @@ def test_rendered_table_keeps_all_four_decision_columns_visible() -> None:
     assert "DE — Germany" in html
     assert "0%" in html
     assert "125.50 EUR" in html
+
+
+def test_browser_workflow_renders_final_table_after_explicit_approvals(
+    monkeypatch,
+) -> None:
+    """The browser route exposes the filing outputs after explicit approvals."""
+
+    job = _resolved_job()
+    _confirm_domain(job, DomainConfirmationDomain.CLASSIFICATION)
+    _confirm_domain(job, DomainConfirmationDomain.VALUATION)
+    job.items[0] = job.items[0].model_copy(update={"approved": True})
+    monkeypatch.setattr(app_main, "_authorized_batch_job", lambda *_args, **_kwargs: job)
+
+    response = TestClient(app_main.app).get(f"/batch/review/{job.job_id}")
+
+    assert response.status_code == 200
+    assert 'id="customs-decisions-table"' in response.text
+    assert "3901209000" in response.text
+    assert "DE — Germany" in response.text
+    assert "125.50 EUR" in response.text
+    assert "0%" in response.text
+    assert {item.domain for item in job.domain_confirmations} >= {
+        DomainConfirmationDomain.CLASSIFICATION,
+        DomainConfirmationDomain.VALUATION,
+    }
 
 
 def test_rendered_cells_expose_text_status_reason_domain_links_and_source_view() -> None:

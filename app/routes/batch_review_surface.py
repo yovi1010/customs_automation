@@ -31,6 +31,7 @@ from customs_assistant.batch.document_intelligence.approval_gate import (
     MaterialApprovalBlocker,
     build_material_approval_gate,
 )
+from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
 from customs_assistant.batch.document_intelligence.entity_graph import (
     InvoiceRelationshipDecision,
     approve_candidate_allocation,
@@ -340,13 +341,15 @@ def _packet_review_correction_source_label(event: HumanCorrectionEvent) -> str:
 
 
 def _effective_review_queue(job: BatchJob) -> ReviewQueue | None:
-    """Return current queue state with validation replayed when available."""
+    """Return persisted queue state without mutating decisions during a read."""
 
-    if job.document_validation_report is None:
+    if job.packet_review_queue is not None:
         return job.packet_review_queue
+    if job.document_validation_report is None:
+        return None
     return rebuild_review_queue_after_validation(
         job.document_validation_report,
-        job.packet_review_queue,
+        None,
     )
 
 
@@ -389,7 +392,7 @@ def _packet_review_decision_from_items(
         if document_target
         else "choose_value"
         if field_key and evidence
-        else "correct_value"
+        else "enter_value"
         if field_key
         else "choose_document"
     )
@@ -405,12 +408,12 @@ def _packet_review_decision_from_items(
     correction_href = _packet_review_document_correction_href(first, job=job)
     title_key = {
         "choose_value": "batch.packet_decision_choose_value_title",
-        "correct_value": "batch.packet_decision_correct_value_title",
+        "enter_value": "batch.packet_decision_correct_value_title",
         "choose_document": "batch.packet_decision_choose_document_title",
     }[kind]
     instruction_key = {
         "choose_value": "batch.packet_decision_choose_value_instruction",
-        "correct_value": "batch.packet_decision_correct_value_instruction",
+        "enter_value": "batch.packet_decision_correct_value_instruction",
         "choose_document": "batch.packet_decision_choose_document_instruction",
     }[kind]
     return PacketReviewDecision(
@@ -418,6 +421,7 @@ def _packet_review_decision_from_items(
         issue_ids=tuple(sorted(item.issue_id for item in items)),
         severity=("blocking" if any(item.severity == "blocking" for item in items) else "review"),
         kind=kind,
+        target_id=field_key,
         field_key=field_key,
         field_label=field_label,
         title=t(title_key).format(field=field_label),
@@ -439,6 +443,40 @@ def _packet_review_decision_from_blocker(
 
     field_key = blocker.field_key.strip()
     document = blocker.document_id.strip()
+    line_id = next(
+        (
+            item
+            for item in blocker.affected_ids
+            if item and item not in {field_key, document}
+        ),
+        "",
+    )
+    if blocker.issue_id.startswith("reviewed_row_source_anchor_missing:") and line_id:
+        evidence, row_label = _packet_review_provenance_evidence(
+            job,
+            line_id=line_id,
+            document_ids=document_ids,
+        )
+        return PacketReviewDecision(
+            decision_id=_packet_review_decision_id(
+                kind="repair_provenance",
+                field_key=line_id,
+                issue_ids=(blocker.issue_id,),
+            ),
+            issue_ids=(blocker.issue_id,),
+            severity="blocking",
+            kind="repair_provenance",
+            target_id=line_id,
+            field_key="goods.line_items",
+            field_label=row_label or line_id,
+            title=t("batch.packet_decision_repair_source_title").format(
+                field=row_label or line_id
+            ),
+            instruction=t("batch.packet_decision_repair_source_instruction"),
+            evidence=evidence,
+            focus_href=evidence[0].source.href if evidence else f"#line-{_review_fragment(line_id)}",
+            supports_manual_correction=False,
+        )
     field_label = (
         _packet_review_decision_field_label_from_key(field_key)
         if field_key
@@ -446,7 +484,7 @@ def _packet_review_decision_from_blocker(
         or t("batch.packet_decision_packet_evidence")
     )
     document_target = field_key.startswith("document.")
-    kind = "choose_document" if document_target or not field_key else "correct_value"
+    kind = "choose_document" if document_target or not field_key else "enter_value"
     document_id = document_ids.get(document, document)
     source = SourceLink(
         document_id=document_id or "packet",
@@ -471,6 +509,7 @@ def _packet_review_decision_from_blocker(
         issue_ids=(blocker.issue_id,),
         severity=blocker.severity,
         kind=kind,
+        target_id=field_key or document,
         field_key=field_key,
         field_label=field_label,
         title=t(
@@ -495,6 +534,85 @@ def _packet_review_decision_from_blocker(
     )
 
 
+def _packet_review_provenance_evidence(
+    job: BatchJob,
+    *,
+    line_id: str,
+    document_ids: dict[str, str],
+) -> tuple[tuple[PacketReviewDecisionEvidence, ...], str]:
+    """Return exact candidate sources matching a reviewed row without positional joins."""
+
+    ledger = job.packet_snapshot_ledger
+    bundle = job.document_bundle
+    if ledger is None or not ledger.snapshots or bundle is None:
+        return (), ""
+    row = next(
+        (item for item in ledger.current_snapshot.reviewed_rows if item.line_id == line_id),
+        None,
+    )
+    if row is None:
+        return (), ""
+    row_key = normalize_conflict_value("goods.description", row.description).key
+    candidates = tuple(
+        bundle.merged_goods_candidates
+        or bundle.invoice_line_extraction.candidates
+        or bundle.goods_candidates
+    )
+    matching_candidates = [
+        candidate
+        for candidate in candidates
+        if candidate.candidate_id == line_id
+        or normalize_conflict_value("goods.description", candidate.description).key == row_key
+    ]
+    options: list[PacketReviewDecisionEvidence] = []
+    for candidate in sorted(matching_candidates, key=lambda item: item.candidate_id):
+        for index, provenance in enumerate(candidate.provenance, start=1):
+            observation_ids = tuple(
+                dict.fromkeys(provenance.observation_ids or candidate.observation_ids)
+            )
+            if (
+                not observation_ids
+                or provenance.page_number is None
+                or not any(
+                    (
+                        provenance.row_number is not None,
+                        provenance.line_number is not None,
+                    )
+                )
+            ):
+                continue
+            document_label = provenance.source_document or provenance.source_document_id
+            document_id = provenance.source_document_id or document_ids.get(
+                document_label,
+                document_label,
+            )
+            source = SourceLink(
+                document_id=document_id,
+                document_label=document_label,
+                page_number=provenance.page_number,
+                field_key=provenance.field_path or "goods.line_items",
+                excerpt=candidate.description[:200],
+                table_id=provenance.table_id,
+                row_number=provenance.row_number,
+                line_number=provenance.line_number,
+                observation_ids=observation_ids,
+            )
+            options.append(
+                PacketReviewDecisionEvidence(
+                    option_id=_packet_review_decision_option_id(
+                        issue_id=f"{line_id}:{candidate.candidate_id}",
+                        index=index,
+                        value="|".join(observation_ids),
+                    ),
+                    document_label=document_label,
+                    value=candidate.description,
+                    source=source,
+                    source_candidate_id=candidate.candidate_id,
+                )
+            )
+    return tuple(options), row.description
+
+
 def _packet_review_decision_evidence(
     items: list[ReviewQueueItem],
     *,
@@ -506,6 +624,23 @@ def _packet_review_decision_evidence(
     evidence: list[PacketReviewDecisionEvidence] = []
     seen: set[tuple[str, str, int]] = set()
     for item in items:
+        typed_options = _packet_review_typed_evidence_options(
+            item,
+            document_ids=document_ids,
+            field_key=field_key,
+        )
+        for option in typed_options:
+            identity = (
+                option.document_label.casefold(),
+                option.value.casefold(),
+                option.source.page_number or 1,
+            )
+            if identity in seen:
+                continue
+            seen.add(identity)
+            evidence.append(option)
+        if typed_options:
+            continue
         pairs = _packet_review_source_value_pairs(item, field_key=field_key)
         for index, (document, value, page_number) in enumerate(pairs, start=1):
             identity = (document.casefold(), value.casefold(), page_number)
@@ -540,6 +675,50 @@ def _packet_review_decision_evidence(
     )
 
 
+def _packet_review_typed_evidence_options(
+    item: ReviewQueueItem,
+    *,
+    document_ids: dict[str, str],
+    field_key: str,
+) -> tuple[PacketReviewDecisionEvidence, ...]:
+    """Project stable source-bound options without interpreting issue prose."""
+
+    projected: list[PacketReviewDecisionEvidence] = []
+    for option in item.evidence_options:
+        reference = option.source_reference
+        value = option.value
+        if (
+            not field_key
+            or reference.field_key.strip() != field_key
+            or not reference.document.strip()
+            or not reference.page_range
+            or value is None
+            or isinstance(value, (dict, list))
+        ):
+            continue
+        rendered_value = str(value).strip()
+        if not rendered_value or len(rendered_value) > 200:
+            continue
+        document = reference.document.strip()
+        source = SourceLink(
+            document_id=document_ids.get(document, document),
+            document_label=document,
+            page_number=reference.page_range[0],
+            field_key=field_key,
+            excerpt=option.safe_excerpt.strip()[:200],
+            observation_ids=tuple(reference.observation_ids),
+        )
+        projected.append(
+            PacketReviewDecisionEvidence(
+                option_id=option.option_id,
+                document_label=document,
+                value=rendered_value,
+                source=source,
+            )
+        )
+    return tuple(projected)
+
+
 def _packet_review_source_value_pairs(
     item: ReviewQueueItem,
     *,
@@ -565,13 +744,6 @@ def _packet_review_source_value_pairs(
             expected_document=reference.document,
         )
         if parsed is None:
-            pairs.append(
-                (
-                    reference.document,
-                    value,
-                    reference.page_range[0] if reference.page_range else 1,
-                )
-            )
             continue
         document, parsed_value, parsed_page = parsed
         pairs.append(
@@ -1324,6 +1496,7 @@ def append_packet_review_command(
     before_value: str | None = None,
     observation_ids: tuple[str, ...] = (),
     invalidated_domains: tuple[ReviewImpactDomain, ...] = (),
+    explicit_source_references: tuple[ReviewCommandSourceReference, ...] = (),
 ) -> bool:
     """Append a command, returning false only for an accepted identical retry."""
 
@@ -1339,7 +1512,7 @@ def append_packet_review_command(
         base_artifact_sha256=next(iter(previous.base_artifact_hashes.values()), previous.content_sha256)
     )
     candidate = _candidate_for_review(job.document_bundle, target_id)
-    source_references = _candidate_command_source_references(
+    source_references = explicit_source_references or _candidate_command_source_references(
         job.document_bundle,
         (target_id, *related_target_ids),
     )
@@ -1397,6 +1570,13 @@ def append_packet_review_command(
                 and existing.goods_rows == goods_rows
                 and existing.manual_entry is manual_entry
                 and existing.before_value == before_value
+                and (
+                    command_type is not ReviewCommandType.LINK_GOODS_ROW_SOURCE
+                    or (
+                        existing.observation_ids == observation_ids
+                        and existing.source_references == source_references
+                    )
+                )
                 and (
                     command_type is not ReviewCommandType.RESOLVE_ISSUE
                     or (
@@ -1619,6 +1799,15 @@ def append_packet_review_command(
     }:
         if row is not None:
             rows[target_id] = row
+    elif command_type is ReviewCommandType.LINK_GOODS_ROW_SOURCE:
+        prior = rows.get(target_id)
+        if prior is None:
+            raise ValueError("unknown reviewed goods row")
+        if not command.observation_ids or not command.source_references:
+            raise ValueError("source linking requires immutable source evidence")
+        rows[target_id] = prior.model_copy(
+            update={"observation_ids": tuple(command.observation_ids)}
+        )
     elif command_type == ReviewCommandType.DELETE_GOODS_ROW or command_type == ReviewCommandType.REJECT_CANDIDATE:
         rows.pop(target_id, None)
     elif command_type == ReviewCommandType.SPLIT_CANDIDATE:
