@@ -1,0 +1,924 @@
+"""Route handlers for the agentic 4-screen batch flow.
+
+Registered from ``app.main`` via :func:`register_batch_flow_routes`. Handlers
+lazily import ``app.main`` (safe at request time) to reuse the existing
+upload repository, OCR queue, packet finalization, review command log, and
+BG415A export services without duplicating that machinery.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import uuid
+from typing import TYPE_CHECKING
+
+from fasthtml.common import Div, P
+from starlette.datastructures import UploadFile
+from starlette.responses import PlainTextResponse, RedirectResponse, Response
+
+from app.components.runtime_readiness import RuntimeReadinessBanner
+from app.i18n import get_lang, t
+from app.pages.batch_flow.declaration import (
+    EDITABLE_XML_PATHS,
+    build_declaration_field_views,
+    render_declaration_body,
+    render_export_modal,
+    render_flow_declaration_page,
+    state_form_values,
+    xml_path_values,
+)
+from app.pages.batch_flow.diffs import (
+    UnknownDocumentCard,
+    render_flow_diffs_body,
+    render_flow_diffs_page,
+)
+from app.pages.batch_flow.draft import (
+    render_closed_sheet,
+    render_flow_draft_body,
+    render_flow_draft_page,
+    render_flow_draft_pending,
+    render_origin_sheet,
+    render_taric_sheet,
+    render_value_sheet,
+)
+from app.pages.batch_flow.scan import (
+    ScanView,
+    build_scan_view,
+    render_flow_scan_page,
+    render_scan_log_panel,
+)
+from app.pages.batch_flow.upload import render_flow_file_list, render_flow_upload_page
+from app.routes.batch_flow_resolution import (
+    apply_diff_value_pick,
+    comparison_matrix_for_job,
+)
+from app.routes.batch_review_surface import append_packet_review_command
+from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandType,
+)
+from customs_assistant.batch.document_intelligence.review_questions import (
+    ReviewImpactDomain,
+)
+
+if TYPE_CHECKING:
+    from customs_assistant.batch.models import BatchJob
+
+_FLOW_JOB_SESSION_KEY = "flow_job_id"
+_FLOW_FLAGGED_SESSION_KEY = "flow_flagged_jobs"
+
+
+def _appmain():
+    """Return the fully initialized ``app.main`` module."""
+
+    import app.main as appmain
+
+    return appmain
+
+
+def _session_id(session) -> str:
+    return str(session.get("session_id") or "")
+
+
+def _session_files(session) -> list[dict[str, object]]:
+    appmain = _appmain()
+    return list(appmain.get_session_batch_files(_session_id(session)))
+
+
+def _flow_job(session, job_id: str) -> BatchJob | None:
+    return _appmain()._authorized_batch_job(job_id, session)
+
+
+def _log_revision(job: BatchJob) -> int:
+    log = job.packet_review_command_log
+    return log.revision if log is not None else 0
+
+
+def _unknown_document_cards(job: BatchJob) -> tuple[UnknownDocumentCard, ...]:
+    """Return unknown-document cards with the latest reviewer role choice."""
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return ()
+    chosen: dict[str, str] = {}
+    log = job.packet_review_command_log
+    if log is not None:
+        for command in log.commands:
+            if (
+                command.command_type is ReviewCommandType.CONFIRM_DOCUMENT
+                and command.field_key == "document.role"
+                and command.after_value
+            ):
+                chosen[command.target_id] = command.after_value
+    cards: list[UnknownDocumentCard] = []
+    for record in bundle.documents:
+        doc_type = getattr(getattr(record, "document_type", None), "value", "")
+        role = getattr(getattr(record, "role", None), "value", "")
+        if doc_type != "unknown" and role != "unknown":
+            continue
+        document_id = str(getattr(record, "document_id", "") or "")
+        cards.append(
+            UnknownDocumentCard(
+                document_id=document_id,
+                filename=str(getattr(record, "filename", "") or document_id),
+                chosen_role=chosen.get(document_id, "ignore"),
+            )
+        )
+    return tuple(cards)
+
+
+def _ocr_file_states(appmain, files: list[dict[str, object]]) -> tuple[tuple[str, str, bool], ...]:
+    """Return (filename, ocr_status, is_primary) per OCR-relevant file."""
+
+    states: list[tuple[str, str, bool]] = []
+    for row in appmain._ordered_ocr_batch_files(files):
+        file_id = appmain._batch_row_id(row)
+        if file_id is None:
+            continue
+        execution = appmain._ocr_execution_state.get(file_id)
+        status = getattr(getattr(execution, "status", None), "value", "queued")
+        states.append(
+            (
+                str(appmain._batch_row_value(row, "filename", "") or ""),
+                str(status),
+                bool(appmain._batch_row_value(row, "is_primary", False)),
+            )
+        )
+    return tuple(states)
+
+
+def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) -> str | None:
+    """Confirm every readable document and launch packet finalization.
+
+    The agentic flow has no per-page confirmation step: once OCR is terminal
+    and the primary invoice is readable, every completed document is marked
+    reviewer-confirmed in mode ``agentic_auto`` and the confirmed-packet
+    finalization worker is launched. Failed supporting documents stay
+    unconfirmed so validation can flag them.
+
+    Returns:
+        The reserved job id, or None when the packet cannot start.
+    """
+
+    session_id = _session_id(session)
+    review_state = appmain._stored_review_state(files)
+    confirmed_at = datetime.datetime.now(datetime.UTC).isoformat()
+    completed_status = appmain.OcrExecutionStatus.COMPLETED
+    for row in appmain._ordered_ocr_batch_files(files):
+        file_id = appmain._batch_row_id(row)
+        if file_id is None:
+            continue
+        execution = appmain._ocr_execution_state.get(file_id)
+        if execution is None or execution.status is not completed_status:
+            continue
+        fields = dict(review_state.get(file_id, {}))
+        fields.update(
+            {
+                "field_document_review_confirmed": "true",
+                "field_document_review_confirmation_mode": "agentic_auto",
+                "field_document_review_confirmation_actor": "reviewer",
+                "field_document_review_confirmation_at": confirmed_at,
+            }
+        )
+        review_state[file_id] = fields
+    appmain._persist_review_state(session_id, files, review_state)
+    files = list(appmain.get_session_batch_files(session_id))
+
+    stored_origin = session.get(appmain._BATCH_ORIGIN_CONFIG_SESSION_KEY)
+    origin_config = dict(stored_origin) if isinstance(stored_origin, dict) else {}
+    stored_regulatory = session.get(appmain._BATCH_REGULATORY_CONTEXT_SESSION_KEY)
+    regulatory_context = appmain._batch_regulatory_context_from_form(
+        {},
+        fallback=stored_regulatory if isinstance(stored_regulatory, dict) else None,
+    )
+    form_snapshot: dict[str, object] = {
+        "field_review_state_json": json.dumps(
+            review_state,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    }
+    packet_input_hash = appmain._confirmed_packet_hash(files, form_snapshot, "")
+    idempotency_key = appmain._confirmed_intake_idempotency_key(
+        packet_input_hash=packet_input_hash,
+        origin_config=origin_config,
+        regulatory_context=regulatory_context,
+    )
+    language = get_lang()
+    reservation = appmain.batch_processor.reserve_job(
+        origin_config=origin_config,
+        regulatory_context=regulatory_context,
+        language=language,
+        owner_id=session_id,
+        tenant_id="default",
+        intake_idempotency_key=idempotency_key,
+        packet_input_hash=packet_input_hash,
+        source_file_ids=tuple(
+            file_id
+            for row in files
+            if (file_id := appmain._batch_row_id(row)) is not None
+        ),
+    )
+    finalization_request = appmain._ConfirmedBatchFinalizationRequest(
+        job_id=reservation.job_id,
+        session_id=session_id,
+        files=tuple(dict(row) if isinstance(row, dict) else row for row in files),
+        form=form_snapshot,
+        ocr_text="",
+        origin_config=origin_config,
+        regulatory_context=regulatory_context,
+        language=language,
+        packet_input_hash=packet_input_hash,
+        retention_epoch=appmain._retention_epoch_by_job.get(reservation.job_id, 0),
+    )
+    if reservation.created:
+        appmain._launch_confirmed_batch_finalization(finalization_request)
+    return reservation.job_id
+
+
+def _scan_view(session) -> ScanView:
+    """Build the current scan projection, auto-starting finalization."""
+
+    appmain = _appmain()
+    session_id = _session_id(session)
+    files = list(appmain.get_session_batch_files(session_id))
+    ocr_files = _ocr_file_states(appmain, files)
+    ocr_terminal = bool(ocr_files) and all(
+        status in {"completed", "failed", "timed_out"} for _, status, _ in ocr_files
+    )
+    primary_failed = any(
+        is_primary and status in {"failed", "timed_out"}
+        for _, status, is_primary in ocr_files
+    )
+
+    job_id = str(session.get(_FLOW_JOB_SESSION_KEY) or "")
+    job = _flow_job(session, job_id) if job_id else None
+    if job is None and ocr_terminal and not primary_failed and files:
+        started_job_id = _auto_confirm_and_start(appmain, session, files)
+        if started_job_id:
+            session[_FLOW_JOB_SESSION_KEY] = started_job_id
+            job = _flow_job(session, started_job_id)
+
+    matrix = None
+    unknown_documents: tuple[str, ...] = ()
+    if job is not None and job.document_bundle is not None:
+        matrix = comparison_matrix_for_job(job)
+        unknown_documents = tuple(
+            card.filename for card in _unknown_document_cards(job)
+        )
+    return build_scan_view(
+        ocr_files=ocr_files,
+        job=job,
+        matrix=matrix,
+        unknown_documents=unknown_documents,
+    )
+
+
+def _flagged_job_ids(session) -> set[str]:
+    raw = session.get(_FLOW_FLAGGED_SESSION_KEY)
+    return set(raw) if isinstance(raw, list) else set()
+
+
+def _draft_ready(job: BatchJob) -> bool:
+    status = getattr(getattr(job, "status", None), "value", "")
+    return bool(job.items) and status in {"complete", "awaiting_review"}
+
+
+def _draft_body(session, job: BatchJob) -> object:
+    if not _draft_ready(job):
+        return render_flow_draft_pending(job.job_id)
+    from customs_assistant.misv.bg415a.job_adapter import bg415a_export_state_for_job
+
+    state = bg415a_export_state_for_job(job)
+    lodging_office = (
+        state.lodging_office_code or state.reviewer_profile.lodging_office_code or ""
+    )
+    matrix = comparison_matrix_for_job(job)
+    return render_flow_draft_body(
+        job.job_id,
+        items=list(job.items),
+        matrix=matrix,
+        worksheet=job.declaration_valuation_worksheet,
+        flagged=job.job_id in _flagged_job_ids(session),
+        lodging_office=lodging_office,
+    )
+
+
+def _line_item(job: BatchJob, line_number: int) -> object | None:
+    return next(
+        (
+            item
+            for item in job.items
+            if int(getattr(item, "line_number", -1)) == line_number
+        ),
+        None,
+    )
+
+
+def _declaration_context(job: BatchJob) -> tuple[object, dict[str, str], dict[str, object]]:
+    """Return (readiness_check, xml values per path, field source records)."""
+
+    from customs_assistant.misv.bg415a.export_service import (
+        check_bg415a_draft_export_readiness,
+    )
+    from customs_assistant.misv.bg415a.job_adapter import (
+        build_bg415a_field_source_records,
+        build_bg415a_mapping_context_for_job,
+        build_bg415a_metadata_profile_payload_for_job,
+    )
+
+    readiness_check = check_bg415a_draft_export_readiness(
+        batch_id=job.job_id,
+        lines=job.normalized_declaration_lines or None,
+        metadata_profile_data=build_bg415a_metadata_profile_payload_for_job(job),
+        mapping_context=build_bg415a_mapping_context_for_job(job),
+    )
+    xml_values: dict[str, str] = {}
+    declaration = readiness_check.mapping_result.declaration
+    if declaration is not None:
+        from customs_assistant.misv.bg415a.xml_writer import write_bg415a_draft_xml
+
+        try:
+            xml_values = xml_path_values(write_bg415a_draft_xml(declaration))
+        except (ValueError, TypeError):
+            xml_values = {}
+    return readiness_check, xml_values, build_bg415a_field_source_records(job)
+
+
+def _reviewer_edited_paths(job: BatchJob) -> frozenset[str]:
+    state = job.bg415a_export_state
+    if state is None:
+        return frozenset()
+    edited_keys = {command.field_key for command in state.setup_audit_commands}
+    return frozenset(
+        xml_path
+        for xml_path, form_key in EDITABLE_XML_PATHS.items()
+        if form_key in edited_keys
+    )
+
+
+def _declaration_body(job: BatchJob) -> object:
+    readiness_check, xml_values, records = _declaration_context(job)
+    from customs_assistant.misv.bg415a.field_catalog import get_bg415a_field_catalog
+
+    sections = build_declaration_field_views(
+        get_bg415a_field_catalog(),
+        xml_values=xml_values,
+        field_sources=records,
+        reviewer_edited_paths=_reviewer_edited_paths(job),
+    )
+    missing_required = sum(
+        1
+        for _, views in sections
+        for view in views
+        if view.status == "missing"
+    )
+    return render_declaration_body(
+        job.job_id, sections, missing_required=missing_required
+    )
+
+
+def _persist_declaration_field(session, job: BatchJob, xml_path: str, value: str) -> bool:
+    """Persist one reviewer edit into the BG415A export state with audit."""
+
+    form_key = EDITABLE_XML_PATHS.get(xml_path)
+    if form_key is None:
+        return False
+    from customs_assistant.misv.bg415a.export_state import (
+        Bg415ASetupAuditCommand,
+        merge_bg415a_state_values,
+    )
+    from customs_assistant.misv.bg415a.job_adapter import bg415a_export_state_for_job
+
+    appmain = _appmain()
+    state = bg415a_export_state_for_job(job)
+    values = state_form_values(state)
+    values[form_key] = value
+    updated_state = merge_bg415a_state_values(state, values)
+    setup_commands = list(updated_state.setup_audit_commands)
+    setup_commands.append(
+        Bg415ASetupAuditCommand(
+            command_id=f"bg415a-setup:{job.job_id}:{uuid.uuid4().hex}",
+            actor_id=_session_id(session) or "reviewer",
+            field_key=form_key,
+            value_sha256=hashlib.sha256(value.strip().encode()).hexdigest(),
+            occurred_at=datetime.datetime.now(datetime.UTC),
+        )
+    )
+    job.bg415a_export_state = updated_state.model_copy(
+        update={"setup_audit_commands": tuple(setup_commands)}
+    )
+    appmain.batch_processor.save_authorized_job(job)
+    return True
+
+
+def _export_modal(job: BatchJob) -> object:
+    readiness_check, _xml_values, _records = _declaration_context(job)
+    readiness = readiness_check.readiness
+    can_download = bool(getattr(readiness, "can_download", False))
+    blocking = tuple(
+        str(getattr(issue, "message", "") or getattr(issue, "issue_id", ""))
+        for issue in getattr(readiness, "issues", ())
+        if str(getattr(issue, "severity", "")) == "blocking"
+    )
+    lodging_missing = any("lodging" in label.lower() for label in blocking) or any(
+        "lodging_office" in str(getattr(issue, "issue_id", ""))
+        for issue in getattr(readiness, "issues", ())
+    )
+    warnings_left = any(
+        str(getattr(issue, "severity", "")) != "blocking"
+        for issue in getattr(readiness, "issues", ())
+    )
+    return render_export_modal(
+        job.job_id,
+        can_download=can_download,
+        missing_labels=blocking,
+        has_warnings=warnings_left,
+        lodging_office_missing=lodging_missing or not can_download,
+        filename_hint=f"BG415A_{job.job_id[:8]}_draft.xml",
+    )
+
+
+def render_flow_entry_page(session) -> object:
+    """Render the upload entry wrapped in the app layout and readiness banner.
+
+    ``GET /batch`` and ``GET /batch/flow`` share this so the landing-page
+    Batch Mode link opens the agentic flow without dropping the runtime
+    readiness banner that existing tests and operators rely on.
+    """
+
+    appmain = _appmain()
+    return appmain.layout(
+        Div(
+            RuntimeReadinessBanner(appmain._current_runtime_readiness()),
+            Div(
+                render_flow_upload_page(_session_files(session)),
+                id="batch-view",
+            ),
+        ),
+        show_demo_banner=False,
+        show_new_session=False,
+    )
+
+
+def _error_fragment(message: str) -> object:
+    return Div(P(message), cls="flow-banner flow-banner-err")
+
+
+def register_batch_flow_routes(rt) -> None:
+    """Register all agentic batch-flow routes on the FastHTML router.
+
+    Args:
+        rt: The FastHTML route decorator from ``create_app``.
+    """
+
+    @rt("/batch/flow")
+    async def get(session):
+        return render_flow_entry_page(session)
+
+    @rt("/batch/flow/upload")
+    async def post(files: list[UploadFile], session):
+        appmain = _appmain()
+        session_id = _session_id(session)
+        upload_files = files if isinstance(files, list) else [files]
+        existing = list(appmain.get_session_batch_files(session_id))
+        current_session_bytes = sum(
+            len(row.get("content", b"") or b"") for row in existing
+        )
+        existing_upload_keys = appmain._batch_upload_keys(existing)
+        upload_sequence = len(existing)
+        intake_job_id = appmain.declaration_intake_job_id(session_id)
+        upload_actor = appmain.declaration_upload_actor(session_id)
+        for upload in upload_files:
+            if not isinstance(upload, UploadFile) or not upload.filename:
+                continue
+            content = await upload.read()
+            incoming_key = appmain._batch_upload_key(
+                upload.filename, hashlib.sha256(content).hexdigest()
+            )
+            if incoming_key is not None and incoming_key in existing_upload_keys:
+                continue
+            try:
+                validated = appmain.validate_upload(
+                    upload.filename, content, current_session_bytes
+                )
+            except appmain.UploadValidationError as exc:
+                return Div(
+                    _error_fragment(str(exc)),
+                    render_flow_file_list(
+                        list(appmain.get_session_batch_files(session_id))
+                    ),
+                    id="flow-file-list",
+                )
+            upload_sequence += 1
+            intake_record = appmain.create_declaration_intake_record(
+                filename=validated.filename,
+                content=validated.content,
+                mime_type=validated.mime_type,
+                session_id=session_id,
+                upload_actor=upload_actor,
+                intake_job_id=intake_job_id,
+                upload_sequence=upload_sequence,
+            )
+            current_session_bytes += validated.size_bytes
+            appmain.batch_files.insert(
+                filename=validated.filename,
+                content=validated.content,
+                is_primary=False,
+                session_id=session_id,
+                checksum_sha256=intake_record.checksum_sha256,
+                source_type=intake_record.source_type,
+                upload_actor=intake_record.upload_actor,
+                intake_job_id=intake_record.intake_job_id,
+                evidence_id=intake_record.evidence_id,
+                mime_type=intake_record.mime_type,
+                size_bytes=intake_record.size_bytes,
+                storage_uri=intake_record.storage_uri or "",
+                immutable_lineage_json=intake_record.lineage_json(),
+                ocr_artifact_ref_json="",
+                ocr_review_draft_ref_json="",
+                review_state_json="",
+            )
+            if incoming_key is not None:
+                existing_upload_keys.add(incoming_key)
+        return Response(
+            content="",
+            media_type="text/html",
+            headers={"HX-Redirect": "/batch/flow"},
+        )
+
+    @rt("/batch/flow/file/{file_id}/primary")
+    async def post(file_id: int, session):
+        appmain = _appmain()
+        appmain._set_primary_batch_file(_session_id(session), file_id)
+        return Response(
+            content="",
+            media_type="text/html",
+            headers={"HX-Redirect": "/batch/flow"},
+        )
+
+    @rt("/batch/flow/file/{file_id}")
+    async def delete(file_id: int, session):
+        appmain = _appmain()
+        appmain.batch_files.delete_for_owner(_session_id(session), file_id)
+        return Response(
+            content="",
+            media_type="text/html",
+            headers={"HX-Redirect": "/batch/flow"},
+        )
+
+    @rt("/batch/flow/analyze")
+    async def post(session):
+        appmain = _appmain()
+        session_id = _session_id(session)
+        files = list(appmain.get_session_batch_files(session_id))
+        if not files:
+            return _error_fragment(t("flow.error_no_files"))
+        primary = appmain._explicit_primary_batch_file(files)
+        if primary is None:
+            return _error_fragment(t("flow.error_no_primary"))
+        session.pop(_FLOW_JOB_SESSION_KEY, None)
+        if appmain._ordered_ocr_batch_files(files):
+            appmain._start_ocr_batch_tasks(files, session_id)
+        else:
+            job_id = _auto_confirm_and_start(appmain, session, files)
+            if job_id:
+                session[_FLOW_JOB_SESSION_KEY] = job_id
+        return Response(
+            content="",
+            media_type="text/html",
+            headers={"HX-Redirect": "/batch/flow/scan"},
+        )
+
+    @rt("/batch/flow/scan")
+    async def get(session):
+        appmain = _appmain()
+        view = _scan_view(session)
+        return appmain.layout(
+            render_flow_scan_page(view),
+            show_new_session=False,
+        )
+
+    @rt("/batch/flow/scan/log")
+    async def get(session):
+        return render_scan_log_panel(_scan_view(session))
+
+    @rt("/batch/flow/ocr/retry")
+    async def post(session):
+        appmain = _appmain()
+        files = list(appmain.get_session_batch_files(_session_id(session)))
+        appmain._start_ocr_batch_tasks(files, _session_id(session), retry_failed=True)
+        return render_scan_log_panel(_scan_view(session))
+
+    @rt("/batch/flow/{job_id}/diffs")
+    async def get(job_id: str, session):
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        matrix = comparison_matrix_for_job(job)
+        return appmain.layout(
+            render_flow_diffs_page(job_id, matrix, _unknown_document_cards(job)),
+            show_new_session=False,
+        )
+
+    @rt("/batch/flow/{job_id}/diffs/pick")
+    async def post(request, job_id: str, session):
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        form = await request.form()
+        field_key = str(form.get("field_key") or "")
+        value = str(form.get("value") or "")
+        expected_revision = _log_revision(job)
+        try:
+            appended = apply_diff_value_pick(
+                job,
+                field_key=field_key,
+                value=value,
+                actor_id=_session_id(session) or "reviewer",
+            )
+        except ValueError as exc:
+            return _error_fragment(str(exc))
+        if appended:
+            appmain.batch_processor.save_reviewed_job(
+                job, expected_revision=expected_revision
+            )
+            job = _flow_job(session, job_id) or job
+        matrix = comparison_matrix_for_job(job)
+        return render_flow_diffs_body(job_id, matrix, _unknown_document_cards(job))
+
+    @rt("/batch/flow/{job_id}/document/{document_id}/role")
+    async def post(request, job_id: str, document_id: str, session):
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        form = await request.form()
+        role = str(form.get("role") or "ignore")
+        if role not in {"ignore", "support"}:
+            role = "ignore"
+        expected_revision = _log_revision(job)
+        try:
+            appended = append_packet_review_command(
+                job,
+                actor_id=_session_id(session) or "reviewer",
+                expected_revision=expected_revision,
+                command_type=ReviewCommandType.CONFIRM_DOCUMENT,
+                target_id=document_id,
+                reason="unknown_document_role_choice",
+                field_key="document.role",
+                after_value=role,
+                idempotency_key=f"flow_doc_role:{document_id}:{role}",
+            )
+        except ValueError as exc:
+            return _error_fragment(str(exc))
+        if appended:
+            appmain.batch_processor.save_reviewed_job(
+                job, expected_revision=expected_revision
+            )
+            job = _flow_job(session, job_id) or job
+        matrix = comparison_matrix_for_job(job)
+        return render_flow_diffs_body(job_id, matrix, _unknown_document_cards(job))
+
+    @rt("/batch/flow/{job_id}/proceed")
+    async def post(request, job_id: str, session):
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        form = await request.form()
+        mode = str(form.get("mode") or "resolve")
+
+        if not appmain._initialize_completed_pre_snapshot_packet_review(job):
+            return _error_fragment(t("flow.error_review_pending"))
+
+        if mode == "flag":
+            snapshot_ledger = job.packet_snapshot_ledger
+            snapshot = (
+                snapshot_ledger.current_snapshot
+                if snapshot_ledger is not None and snapshot_ledger.snapshots
+                else None
+            )
+            open_issues = tuple(
+                issue
+                for issue in (getattr(snapshot, "issues", ()) or ())
+                if not getattr(issue, "resolved", False)
+                and str(getattr(issue, "severity", "")) != "blocking"
+            )
+            for issue in open_issues:
+                expected_revision = _log_revision(job)
+                try:
+                    appended = append_packet_review_command(
+                        job,
+                        actor_id=_session_id(session) or "reviewer",
+                        expected_revision=expected_revision,
+                        command_type=ReviewCommandType.RESOLVE_ISSUE,
+                        target_id=str(getattr(issue, "issue_id", "")),
+                        reason="flow_continue_with_flagged_differences",
+                        field_key=str(getattr(issue, "field_key", "") or "packet"),
+                        after_value="acknowledged",
+                        observation_ids=("flow:flagged",),
+                        invalidated_domains=(ReviewImpactDomain.READINESS,),
+                        idempotency_key=(
+                            f"flow_flag:{getattr(issue, 'issue_id', '')}"
+                        ),
+                    )
+                except ValueError:
+                    continue
+                if appended:
+                    appmain.batch_processor.save_reviewed_job(
+                        job, expected_revision=expected_revision
+                    )
+                    job = _flow_job(session, job_id) or job
+            flagged = _flagged_job_ids(session)
+            flagged.add(job_id)
+            session[_FLOW_FLAGGED_SESSION_KEY] = sorted(flagged)
+
+        expected_revision = _log_revision(job)
+        try:
+            appended = append_packet_review_command(
+                job,
+                actor_id=_session_id(session) or "reviewer",
+                expected_revision=expected_revision,
+                command_type=ReviewCommandType.APPROVE_DOMAIN,
+                target_id="packet",
+                reason=(
+                    "flow_proceed_with_flags" if mode == "flag" else "flow_proceed"
+                ),
+                idempotency_key=f"flow_approve:{job_id}:{expected_revision}",
+            )
+        except ValueError as exc:
+            return _error_fragment(str(exc))
+        if appended:
+            appmain.batch_processor.save_reviewed_job(
+                job, expected_revision=expected_revision
+            )
+        try:
+            appmain.batch_processor.schedule_approved_job_resume(
+                job.job_id,
+                owner_id=job.owner_id,
+                tenant_id=job.tenant_id,
+            )
+        except RuntimeError as exc:
+            return _error_fragment(str(exc))
+        return Response(
+            content="",
+            media_type="text/html",
+            headers={"HX-Redirect": f"/batch/flow/{job_id}/draft"},
+        )
+
+    @rt("/batch/flow/{job_id}/draft")
+    async def get(job_id: str, session):
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        page = render_flow_draft_page(job_id, _draft_body(session, job))
+        return appmain.layout(page, show_new_session=False)
+
+    @rt("/batch/flow/{job_id}/draft/body")
+    async def get(job_id: str, session):
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        return _draft_body(session, job)
+
+    @rt("/batch/flow/sheet/close")
+    async def get(session):
+        return render_closed_sheet()
+
+    @rt("/batch/flow/{job_id}/sheet/{kind}/{line_number}")
+    async def get(job_id: str, kind: str, line_number: int, session):
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        item = _line_item(job, line_number)
+        if item is None:
+            return PlainTextResponse("Line not found", status_code=404)
+        if kind == "taric":
+            workbenches = (
+                job.declaration_classification_workbenches
+                or job.classification_workbenches
+            )
+            workbench = None
+            if workbenches:
+                workbench = next(iter(workbenches.values()), None) if isinstance(
+                    workbenches, dict
+                ) else next(iter(workbenches), None)
+            return render_taric_sheet(job_id, item, workbench=workbench)
+        if kind == "origin":
+            return render_origin_sheet(job_id, item)
+        return render_value_sheet(
+            job_id, item, worksheet=job.declaration_valuation_worksheet
+        )
+
+    @rt("/batch/flow/{job_id}/line/{line_number}/override")
+    async def post(request, job_id: str, line_number: int, session):
+        from customs_assistant.batch.models import BatchReviewerOverrideRecord
+
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        item = _line_item(job, line_number)
+        if item is None:
+            return PlainTextResponse("Line not found", status_code=404)
+        form = await request.form()
+        kind = str(form.get("kind") or "")
+        value = str(form.get("value") or "").strip()
+        if not value:
+            return _error_fragment(t("flow.error_empty_override"))
+
+        field_path = ""
+        old_value: str | None = None
+        if kind == "taric":
+            digits = "".join(ch for ch in value if ch.isdigit())
+            if len(digits) != 10:
+                return _error_fragment(t("flow.error_invalid_taric"))
+            field_path = "taric_code"
+            old_value = item.taric_code
+            item.taric_code = digits
+            item.classification_candidate_confirmed = True
+        elif kind == "origin":
+            country = value.upper()
+            if len(country) != 2 or not country.isalpha():
+                return _error_fragment(t("flow.error_invalid_origin"))
+            field_path = "origin_country"
+            old_value = item.origin_country
+            item.origin_country = country
+        elif kind == "value":
+            try:
+                amount = float(value.replace(",", "."))
+            except ValueError:
+                return _error_fragment(t("flow.error_invalid_value"))
+            if amount < 0:
+                return _error_fragment(t("flow.error_invalid_value"))
+            field_path = "customs_value"
+            old_value = (
+                f"{item.customs_value:.2f}" if item.customs_value is not None else None
+            )
+            item.customs_value = amount
+        else:
+            return _error_fragment(t("flow.error_invalid_override_kind"))
+
+        record = BatchReviewerOverrideRecord(
+            override_id=f"flow-override:{uuid.uuid4().hex}",
+            field_path=field_path,
+            old_value=old_value,
+            new_value=value,
+            scope="item",
+            reviewer_identity=_session_id(session) or "reviewer",
+            reason="flow_draft_manual_override",
+        )
+        if kind == "origin":
+            item.origin_override_records.append(record)
+        else:
+            item.valuation_override_records.append(record)
+        item.user_edited = True
+        item_index = job.items.index(item)
+        appmain.batch_processor.save_authorized_item(job, item_index=item_index)
+        return _draft_body(session, job)
+
+    @rt("/batch/flow/{job_id}/declaration")
+    async def get(job_id: str, session):
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        page = render_flow_declaration_page(job_id, _declaration_body(job))
+        return appmain.layout(page, show_new_session=False)
+
+    @rt("/batch/flow/{job_id}/declaration/field")
+    async def post(request, job_id: str, session):
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        form = await request.form()
+        xml_path = str(form.get("xml_path") or "")
+        value = str(form.get("value") or "").strip()
+        reopen_export = str(form.get("reopen_export") or "") == "true"
+        if not _persist_declaration_field(session, job, xml_path, value):
+            return _error_fragment(t("flow.error_field_not_editable"))
+        job = _flow_job(session, job_id) or job
+        if reopen_export:
+            return _export_modal(job)
+        return _declaration_body(job)
+
+    @rt("/batch/flow/{job_id}/export/modal")
+    async def get(job_id: str, session):
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        return _export_modal(job)
+
+    @rt("/batch/flow/modal/close")
+    async def get(session):
+        return Div()
+
+    @rt("/batch/flow/{job_id}/export/xml")
+    async def get(job_id: str, session):
+        return RedirectResponse(url=f"/batch/export/{job_id}/xml", status_code=303)

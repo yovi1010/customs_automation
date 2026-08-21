@@ -151,11 +151,15 @@ def test_batch_workflow_hides_global_draft_notice() -> None:
 
     set_lang("en")
     upload_html = to_xml(render_batch_page(session_id="batch-ui-polish"))
+    flow_source = (ROOT_DIR / "app" / "pages" / "batch_flow" / "routes.py").read_text(
+        encoding="utf-8"
+    )
     main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
 
     assert "AI draft only" not in upload_html
     assert "responsibility-notice" not in upload_html
-    assert "show_demo_banner=False" in main_source.split('@rt("/batch")', 1)[1]
+    assert "show_demo_banner=False" in flow_source
+    assert "render_flow_entry_page" in main_source.split('@rt("/batch")', 1)[1]
 
 
 def test_batch_upload_stepper_uses_shared_content_rhythm() -> None:

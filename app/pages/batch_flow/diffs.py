@@ -1,0 +1,327 @@
+"""Screen 3 — packet differences: pick values, decide unknown documents."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from fasthtml.common import H1, A, Button, Div, Input, Label, P, Span, Strong
+
+from app.i18n import get_lang, t
+from app.pages.batch_flow.ui import (
+    flow_badge,
+    flow_footer,
+    flow_stepper,
+    flow_styles,
+)
+
+
+@dataclass(frozen=True)
+class UnknownDocumentCard:
+    """One unresolved document shown on the diffs screen."""
+
+    document_id: str
+    filename: str
+    chosen_role: str = "ignore"
+
+
+def _field_label(field_item: object) -> str:
+    lang = get_lang()
+    return str(
+        getattr(field_item, "label_bg", "")
+        if lang == "bg"
+        else getattr(field_item, "label_en", "")
+    )
+
+
+def _source_card(source: object) -> object:
+    pages = getattr(source, "page_range", None) or []
+    page_suffix = f" · {t('flow.diffs_page')} {pages[0]}" if pages else ""
+    suggested = bool(getattr(source, "suggested", False))
+    return Div(
+        Div(
+            f"{getattr(source, 'source_document', '')}{page_suffix}",
+            cls="doc",
+        ),
+        Div(str(getattr(source, "value_text", "") or "—"), cls="val"),
+        Div(f"„{getattr(source, 'excerpt', '')}“", cls="quote")
+        if getattr(source, "excerpt", "")
+        else None,
+        cls=f"flow-src-card{' is-suggested' if suggested else ''}",
+    )
+
+
+def _choice_row(job_id: str, field_item: object, option: object) -> object:
+    field_key = str(getattr(field_item, "field_key", ""))
+    value_text = str(getattr(option, "value_text", ""))
+    selected = str(getattr(field_item, "selected_value", "")) == value_text
+    suggested = bool(getattr(option, "suggested", False))
+    source_docs = ", ".join(getattr(option, "source_documents", ()) or ())
+    source_line = source_docs
+    if suggested:
+        source_line = f"{source_docs} · {t('flow.diffs_suggested')}"
+    return Label(
+        Input(
+            type="radio",
+            name=f"pick-{field_key}",
+            cls="flow-radio",
+            checked=selected,
+            hx_post=f"/batch/flow/{job_id}/diffs/pick",
+            hx_vals=(
+                '{"field_key": "' + field_key.replace('"', "") + '", '
+                '"value": "' + value_text.replace('"', "'") + '"}'
+            ),
+            hx_target="#flow-diffs-body",
+            hx_swap="outerHTML",
+        ),
+        Div(
+            Div(
+                t("flow.diffs_use_value").format(value=value_text),
+                style="font-weight:600;color:#0F172A",
+            ),
+            Div(source_line, cls="flow-muted", style="font-size:12px"),
+            Div(
+                str(getattr(option, "note", "") or ""),
+                cls="flow-muted",
+                style="font-size:12px;margin-top:4px",
+            )
+            if getattr(option, "note", "")
+            else None,
+        ),
+        cls=f"flow-choice{' is-picked' if selected else ''}",
+    )
+
+
+def _conflict_card(job_id: str, field_item: object) -> object:
+    label = _field_label(field_item)
+    sources = list(getattr(field_item, "sources", ()) or ())
+    options = list(getattr(field_item, "options", ()) or ())
+    return Div(
+        Div(
+            flow_badge(label, "warn"),
+            Strong(t("flow.diffs_conflict_title").format(field=label)),
+            cls="flow-conflict-h",
+        ),
+        Div(*(_source_card(source) for source in sources[:3]), cls="flow-compare"),
+        *(_choice_row(job_id, field_item, option) for option in options),
+        cls="flow-card",
+        style="overflow:hidden",
+    )
+
+
+def _missing_card(field_item: object) -> object:
+    label = _field_label(field_item)
+    return Div(
+        Div(
+            flow_badge(f"{t('flow.diffs_missing_badge')} · {label}", "err"),
+            Strong(t("flow.diffs_missing_title").format(field=label)),
+            cls="flow-conflict-h",
+        ),
+        P(
+            t("flow.diffs_missing_note"),
+            cls="flow-pad",
+            style="padding-top:0;margin:0",
+        ),
+        cls="flow-card",
+        style="overflow:hidden",
+    )
+
+
+def _unknown_document_card(job_id: str, card: UnknownDocumentCard) -> object:
+    def role_choice(role: str, title_key: str, note_key: str) -> object:
+        checked = card.chosen_role == role
+        return Label(
+            Input(
+                type="radio",
+                name=f"unknown-{card.document_id}",
+                cls="flow-radio",
+                checked=checked,
+                hx_post=f"/batch/flow/{job_id}/document/{card.document_id}/role",
+                hx_vals='{"role": "' + role + '"}',
+                hx_target="#flow-diffs-body",
+                hx_swap="outerHTML",
+            ),
+            Div(
+                Div(t(title_key), style="font-weight:600;color:#0F172A"),
+                Div(t(note_key), cls="flow-muted", style="font-size:12px"),
+            ),
+            cls=f"flow-choice{' is-picked' if checked else ''}",
+        )
+
+    return Div(
+        Div(
+            flow_badge(t("flow.diffs_document_badge"), "warn"),
+            Strong(t("flow.diffs_unknown_title").format(filename=card.filename)),
+            cls="flow-conflict-h",
+        ),
+        Div(
+            P(t("flow.diffs_unknown_note")),
+            role_choice(
+                "ignore",
+                "flow.diffs_unknown_ignore",
+                "flow.diffs_unknown_ignore_note",
+            ),
+            role_choice(
+                "support",
+                "flow.diffs_unknown_support",
+                "flow.diffs_unknown_support_note",
+            ),
+            cls="flow-pad",
+            style="padding-top:0",
+        ),
+        cls="flow-card",
+        style="overflow:hidden",
+    )
+
+
+def render_flow_diffs_body(
+    job_id: str,
+    matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+) -> object:
+    """Render the diffs body partial (conflict cards, matched list, footer).
+
+    Args:
+        job_id: Batch job identifier.
+        matrix: ``PacketComparisonMatrix`` with current selections.
+        unknown_documents: Unrecognized documents awaiting a role choice.
+
+    Returns:
+        FastHTML div with id ``flow-diffs-body`` for HTMX swaps.
+    """
+
+    fields = list(getattr(matrix, "fields", ()) or ())
+    mismatches = [f for f in fields if getattr(f, "status", "") == "mismatch"]
+    missing = [
+        f
+        for f in fields
+        if getattr(f, "status", "") == "missing" and getattr(f, "required", True)
+    ]
+    matched = [f for f in fields if getattr(f, "status", "") == "match"]
+    unresolved = [
+        f for f in mismatches if not str(getattr(f, "selected_value", "") or "")
+    ]
+
+    summary_badges = Div(
+        flow_badge(
+            t("flow.diffs_count_diffs").format(count=len(mismatches)),
+            "warn",
+        ),
+        flow_badge(
+            t("flow.diffs_count_missing").format(count=len(missing)),
+            "err",
+        ),
+        flow_badge(
+            t("flow.diffs_count_matched").format(count=len(matched)),
+            "ok",
+        ),
+        flow_badge(
+            t("flow.diffs_count_unknown").format(count=len(unknown_documents)),
+            "warn",
+        )
+        if unknown_documents
+        else None,
+        style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap",
+    )
+
+    matched_section = Div(
+        Div(t("flow.diffs_matched_title"), cls="flow-label"),
+        *(
+            Div(
+                Span(_field_label(field_item)),
+                Span(
+                    str(
+                        getattr(field_item, "agreed_value", "")
+                        or (
+                            getattr(field_item, "sources")[0].value_text
+                            if getattr(field_item, "sources", None)
+                            else ""
+                        )
+                    ),
+                    cls="flow-mono",
+                ),
+                flow_badge(t("flow.diffs_match_badge"), "ok"),
+                cls="flow-matched",
+            )
+            for field_item in matched
+        ),
+        cls="flow-card flow-pad",
+    )
+
+    footer = flow_footer(
+        Span(t("flow.diffs_footer_hint"), cls="flow-hint"),
+        Div(cls="flow-spacer"),
+        A(
+            t("flow.diffs_back"),
+            href="/batch/flow/scan",
+            cls="flow-btn flow-btn-secondary",
+            style="text-decoration:none",
+        ),
+        Button(
+            t("flow.diffs_continue_flagged"),
+            cls="flow-btn flow-btn-ghost",
+            hx_post=f"/batch/flow/{job_id}/proceed",
+            hx_vals='{"mode": "flag"}',
+            hx_target="#flow-diffs-error",
+            hx_swap="innerHTML",
+        ),
+        Button(
+            t("flow.diffs_to_draft"),
+            cls="flow-btn flow-btn-primary",
+            disabled=bool(unresolved),
+            title=t("flow.diffs_to_draft_blocked") if unresolved else "",
+            hx_post=f"/batch/flow/{job_id}/proceed",
+            hx_vals='{"mode": "resolve"}',
+            hx_target="#flow-diffs-error",
+            hx_swap="innerHTML",
+        ),
+    )
+
+    return Div(
+        Div(
+            H1(
+                t("flow.diffs_title").format(
+                    diffs=len(mismatches), missing=len(missing)
+                )
+            ),
+            P(t("flow.diffs_lead"), cls="flow-lead"),
+            summary_badges,
+            Div(
+                *(
+                    _unknown_document_card(job_id, card)
+                    for card in unknown_documents
+                ),
+                *(_conflict_card(job_id, field_item) for field_item in mismatches),
+                *(_missing_card(field_item) for field_item in missing),
+                matched_section,
+                cls="flow-stack",
+            ),
+            Div(id="flow-diffs-error"),
+            cls="flow-stage",
+        ),
+        footer,
+        id="flow-diffs-body",
+    )
+
+
+def render_flow_diffs_page(
+    job_id: str,
+    matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+) -> object:
+    """Render the full diffs screen (screen 3).
+
+    Args:
+        job_id: Batch job identifier.
+        matrix: Comparison matrix with current selections.
+        unknown_documents: Unrecognized documents awaiting a role choice.
+
+    Returns:
+        FastHTML element tree.
+    """
+
+    return Div(
+        flow_styles(),
+        flow_stepper("diffs"),
+        render_flow_diffs_body(job_id, matrix, unknown_documents),
+        id="flow-root",
+    )

@@ -1,0 +1,204 @@
+"""Shared UI primitives for the agentic 4-screen batch flow.
+
+Mirrors the ``docs/prototypes/batch-80-20.html`` prototype using DESIGN.md
+tokens: stepper, badges, banners, source cards, and the sticky footer bar.
+All user-facing text comes through the ``flow.*`` locale namespace.
+"""
+
+from __future__ import annotations
+
+from fasthtml.common import Div, Span, Style
+
+from app.i18n import t
+
+FLOW_STEP_ORDER: tuple[str, ...] = ("upload", "scan", "diffs", "draft")
+
+FLOW_CSS = """
+.flow-stage { max-width: 1120px; margin: 0 auto; padding: 24px; font-size: 14px; }
+.flow-stage h1 { font-size: 24px; line-height: 1.2; font-weight: 700; color: #0F172A; margin: 0 0 8px; letter-spacing: -0.02em; }
+.flow-stage h2 { font-size: 16px; font-weight: 600; color: #0F172A; margin: 0 0 8px; }
+.flow-lead { margin: 0 0 24px; color: #334155; }
+.flow-label { font-size: 12px; font-weight: 500; color: #64748B; text-transform: uppercase; letter-spacing: 0.04em; }
+.flow-muted { color: #64748B; }
+.flow-mono { font-family: "JetBrains Mono", "SF Mono", monospace; }
+.flow-stepper { background: #FFFFFF; border-bottom: 1px solid #E2E8F0; padding: 16px 24px; display: flex; align-items: center; gap: 12px; }
+.flow-step { display: flex; align-items: center; gap: 8px; color: #64748B; font-weight: 500; font-size: 13px; }
+.flow-step-num { width: 22px; height: 22px; border-radius: 999px; display: flex; align-items: center; justify-content: center; line-height: 1; font-size: 11px; font-weight: 700; border: 1px solid #E2E8F0; }
+.flow-step.is-active { color: #0F172A; }
+.flow-step.is-active .flow-step-num { background: #2563EB; color: #fff; border-color: #2563EB; }
+.flow-step.is-done { color: #166534; }
+.flow-step.is-done .flow-step-num { background: #DCFCE7; border-color: #86EFAC; color: #166534; }
+.flow-step-line { flex: 1; max-width: 48px; height: 1px; background: #E2E8F0; }
+.flow-card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; box-shadow: 0 1px 2px 0 rgba(0,0,0,.05); }
+.flow-pad { padding: 16px; }
+.flow-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.flow-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
+.flow-stack { display: flex; flex-direction: column; gap: 16px; }
+.flow-btn { border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; font: inherit; font-weight: 600; }
+.flow-btn-primary { background: #2563EB; color: #fff; }
+.flow-btn-primary:hover { background: #1D4ED8; }
+.flow-btn-secondary { background: #FFFFFF; color: #0F172A; border: 1px solid #E2E8F0; padding: 7px 14px; }
+.flow-btn-ghost { background: transparent; color: #2563EB; padding: 7px 14px; }
+.flow-btn:disabled { opacity: .5; cursor: not-allowed; }
+.flow-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
+.flow-badge-ok { background: #DCFCE7; color: #166534; }
+.flow-badge-warn { background: #FEF9C3; color: #854D0E; }
+.flow-badge-err { background: #FEE2E2; color: #991B1B; }
+.flow-badge-info { background: #EFF6FF; color: #2563EB; }
+.flow-badge-muted { background: #F1F5F9; color: #64748B; }
+.flow-banner { border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; line-height: 1.5; }
+.flow-banner-ok { background: #DCFCE7; color: #166534; }
+.flow-banner-warn { background: #FEF9C3; color: #854D0E; }
+.flow-banner-err { background: #FEE2E2; color: #991B1B; }
+.flow-banner-info { background: #EFF6FF; color: #1E40AF; }
+.flow-drop { text-align: center; padding: 48px 24px; border: 1px dashed #CBD5E1; border-radius: 8px; background: #FFFFFF; }
+.flow-file-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #E2E8F0; margin: 0; }
+.flow-file-row:last-child { border-bottom: 0; }
+.flow-file-row.is-primary { background: #F8FAFC; }
+.flow-radio { accent-color: #2563EB; width: 16px; height: 16px; }
+.flow-log-line { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; padding: 10px 0; border-bottom: 1px solid #E2E8F0; }
+.flow-log-line:last-child { border-bottom: 0; }
+.flow-log-line.is-pending { opacity: .4; }
+.flow-compare { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 16px 12px; }
+.flow-src-card { border: 1px solid #E2E8F0; border-radius: 6px; padding: 10px 12px; background: #F8FAFC; }
+.flow-src-card.is-suggested { border-color: #93C5FD; background: #EFF6FF; }
+.flow-src-card .doc { font-size: 12px; font-weight: 500; color: #64748B; text-transform: uppercase; letter-spacing: 0.04em; }
+.flow-src-card .val { font-family: "JetBrains Mono", monospace; font-weight: 600; font-size: 15px; color: #0F172A; margin: 6px 0; }
+.flow-src-card .quote { font-size: 12px; font-style: italic; color: #334155; }
+.flow-choice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; border-top: 1px solid #E2E8F0; cursor: pointer; margin: 0; }
+.flow-choice:hover { background: #F8FAFC; }
+.flow-choice.is-picked { background: #EFF6FF; }
+.flow-conflict-h { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
+table.flow-data { width: 100%; border-collapse: collapse; }
+table.flow-data th { text-align: left; font-size: 12px; font-weight: 600; color: #64748B; background: #F8FAFC; padding: 10px 12px; border-bottom: 1px solid #E2E8F0; }
+table.flow-data td { padding: 12px; border-bottom: 1px solid #E2E8F0; vertical-align: top; }
+table.flow-data td.flow-click { color: #2563EB; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+table.flow-data td.flow-click:hover { background: #EFF6FF; }
+.flow-kv { display: grid; grid-template-columns: 150px 1fr; gap: 8px 16px; }
+.flow-kv .k { color: #64748B; }
+.flow-source-card { background: #F8FAFC; border-left: 3px solid #2563EB; border-radius: 0 6px 6px 0; padding: 12px; margin-bottom: 8px; }
+.flow-source-meta { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #64748B; font-weight: 600; margin-bottom: 4px; }
+.flow-source-quote { font-size: 14px; color: #0F172A; font-weight: 500; line-height: 1.5; }
+.flow-source-note { font-size: 12px; color: #64748B; margin-top: 4px; line-height: 1.5; }
+.flow-taric-code { display: inline-flex; gap: 0.35em; font-family: "JetBrains Mono", "SF Mono", monospace; font-weight: 700; font-variant-numeric: tabular-nums; }
+.flow-taric-code.is-lg { font-size: 20px; color: #0F172A; }
+.flow-taric-code.is-muted { font-weight: 600; color: #64748B; font-size: 13px; }
+.flow-candidate { padding: 10px 0; border-bottom: 1px solid #E2E8F0; }
+.flow-candidate:last-of-type { border-bottom: 0; }
+.flow-candidate-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.flow-candidate-reason { font-size: 12px; color: #64748B; margin-top: 4px; line-height: 1.5; }
+.flow-ledger { margin: 12px 0 16px; font-variant-numeric: tabular-nums; }
+.flow-ledger-row { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: baseline; padding: 6px 0; }
+.flow-ledger-row span:last-child { font-family: "JetBrains Mono", "SF Mono", monospace; text-align: right; color: #0F172A; }
+.flow-ledger-row .op { color: #64748B; margin-right: 8px; font-weight: 500; }
+.flow-ledger-row.is-total { border-top: 1px solid #E2E8F0; margin-top: 4px; padding-top: 10px; font-weight: 600; color: #0F172A; }
+.flow-footer-bar { position: sticky; bottom: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 12px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
+.flow-hint { font-size: 12px; color: #64748B; }
+.flow-spacer { flex: 1; }
+.flow-sheet { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; background: #FFFFFF; border-left: 1px solid #E2E8F0; display: none; flex-direction: column; z-index: 1050; box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08); }
+.flow-sheet.is-open { display: flex; }
+.flow-sheet-h { padding: 24px 24px 16px; border-bottom: 1px solid #E2E8F0; }
+.flow-sheet-b { padding: 16px 24px; overflow: auto; flex: 1; }
+.flow-sheet-f { padding: 16px 24px; border-top: 1px solid #E2E8F0; display: flex; gap: 8px; }
+.flow-sheet-f .flow-btn { flex: 1; white-space: nowrap; }
+input.flow-text, select.flow-text { width: 100%; border: 1px solid #E2E8F0; border-radius: 6px; padding: 8px 10px; font: inherit; }
+input.flow-text:focus { outline: 2px solid #2563EB; outline-offset: 1px; }
+.flow-modal-back { position: fixed; inset: 0; background: rgba(15,23,42,.4); display: flex; align-items: center; justify-content: center; z-index: 1060; padding: 24px; }
+.flow-modal { width: min(560px, 100%); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 24px; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
+.flow-matched { padding: 8px 0; border-bottom: 1px solid #E2E8F0; display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.flow-matched:last-child { border-bottom: 0; }
+.flow-field-row { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr auto; gap: 12px; padding: 10px 12px; border-bottom: 1px solid #E2E8F0; align-items: center; }
+.flow-field-row:last-child { border-bottom: 0; }
+@media (max-width: 900px) {
+  .flow-grid-2, .flow-grid-3, .flow-compare { grid-template-columns: 1fr; }
+  .flow-sheet { width: 100%; }
+}
+"""
+
+
+def flow_styles() -> object:
+    """Return the scoped style block for flow pages."""
+
+    return Style(FLOW_CSS)
+
+
+def flow_badge(label: str, tone: str = "muted") -> object:
+    """Render a pill badge with a semantic tone (ok/warn/err/info/muted)."""
+
+    return Span(label, cls=f"flow-badge flow-badge-{tone}")
+
+
+def flow_banner(text: object, tone: str = "info") -> object:
+    """Render a full-width banner with a semantic tone."""
+
+    return Div(text, cls=f"flow-banner flow-banner-{tone}")
+
+
+def flow_stepper(active: str, *, skip_diffs: bool = False) -> object:
+    """Render the 4-step progress header.
+
+    Args:
+        active: Active step key from ``FLOW_STEP_ORDER``.
+        skip_diffs: Mark the diffs step as skipped (no differences found).
+
+    Returns:
+        FastHTML nav element with numbered steps.
+    """
+
+    labels = {
+        "upload": t("flow.step_upload"),
+        "scan": t("flow.step_scan"),
+        "diffs": t("flow.step_diffs"),
+        "draft": t("flow.step_draft"),
+    }
+    active_index = FLOW_STEP_ORDER.index(active) if active in FLOW_STEP_ORDER else 0
+    children: list[object] = []
+    for index, key in enumerate(FLOW_STEP_ORDER):
+        cls = "flow-step"
+        suffix = ""
+        if index < active_index:
+            cls += " is-done"
+        if index == active_index:
+            cls += " is-active"
+        if key == "diffs" and skip_diffs and active == "draft":
+            cls = "flow-step is-done"
+            suffix = f" · {t('flow.step_diffs_none')}"
+        children.append(
+            Div(
+                Span(str(index + 1), cls="flow-step-num"),
+                f"{labels[key]}{suffix}",
+                cls=cls,
+            )
+        )
+        if index < len(FLOW_STEP_ORDER) - 1:
+            children.append(Div(cls="flow-step-line"))
+    return Div(*children, cls="flow-stepper")
+
+
+def flow_footer(*children: object) -> object:
+    """Render the sticky footer action bar."""
+
+    return Div(*children, cls="flow-footer-bar")
+
+
+def taric_code_html(code: str | None, *, size: str = "") -> object:
+    """Render a TARIC code in grouped 4-2-2-2 monospace segments."""
+
+    digits = "".join(ch for ch in str(code or "") if ch.isdigit())
+    if not digits:
+        return Span("—", cls="flow-muted")
+    digits = digits.ljust(10, "0")[:10]
+    parts = (digits[0:4], digits[4:6], digits[6:8], digits[8:10])
+    cls = f"flow-taric-code {size}".strip()
+    return Span(*(Span(part) for part in parts), cls=cls)
+
+
+def source_card(meta: str, quote: str, note: str = "") -> object:
+    """Render an evidence source card with document meta and quote."""
+
+    return Div(
+        Div(meta, cls="flow-source-meta"),
+        Div(f"„{quote}“" if quote else "—", cls="flow-source-quote"),
+        Div(note, cls="flow-source-note") if note else None,
+        cls="flow-source-card",
+    )

@@ -686,6 +686,189 @@ def test_contradictory_party_identifiers_remain_reviewable() -> None:
     }
 
 
+def test_packet_consistency_reviewer_flags_incoterm_mismatch() -> None:
+    """Different Incoterm codes across documents create a delivery-terms issue."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "incoterm.code",
+            DeclarationFactCategory.INCOTERM,
+            "CIF Burgas",
+            "synthetic_freight_invoice.pdf",
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert [issue.issue_id for issue in report.issues] == [
+        "incoterm_mismatch:delivery_terms"
+    ]
+    issue = report.issues[0]
+    assert issue.issue_type == PacketConsistencyIssueType.INCOTERM_MISMATCH
+    assert issue.field_keys == ["incoterm.code"]
+    _assert_reviewable_issue(issue)
+
+
+def test_incoterm_same_code_with_named_place_does_not_mismatch() -> None:
+    """The same Incoterm code with and without a named place reconciles."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "incoterm.code",
+            DeclarationFactCategory.INCOTERM,
+            "DAP Sofia",
+            "synthetic_transport_document.pdf",
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "incoterm_mismatch:delivery_terms" not in {
+        issue.issue_id for issue in report.issues
+    }
+
+
+def test_packet_consistency_reviewer_flags_vehicle_mismatch() -> None:
+    """Different vehicle identifiers across documents create a transport issue."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.extend(
+        [
+            _fact(
+                "transport.vessel_or_vehicle",
+                DeclarationFactCategory.TRANSPORT,
+                "34 ABC 198",
+                "synthetic_invoice.pdf",
+            ),
+            _fact(
+                "transport.vessel_or_vehicle",
+                DeclarationFactCategory.TRANSPORT,
+                "06 XYZ 442",
+                "synthetic_cmr.pdf",
+            ),
+        ]
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert [issue.issue_id for issue in report.issues] == [
+        "transport_mismatch:vessel_or_vehicle"
+    ]
+    issue = report.issues[0]
+    assert issue.issue_type == PacketConsistencyIssueType.TRANSPORT_MISMATCH
+    assert issue.field_keys == ["transport.vessel_or_vehicle"]
+    assert issue.affected_documents == [
+        "synthetic_cmr.pdf",
+        "synthetic_invoice.pdf",
+    ]
+    _assert_reviewable_issue(issue)
+
+
+def test_transport_vehicle_overlapping_sets_do_not_mismatch() -> None:
+    """A shared vehicle identifier across documents reconciles even with extras."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.extend(
+        [
+            _fact(
+                "transport.vessel_or_vehicle",
+                DeclarationFactCategory.TRANSPORT,
+                "34 ABC 198",
+                "synthetic_invoice.pdf",
+            ),
+            _fact(
+                "transport.vessel_or_vehicle",
+                DeclarationFactCategory.TRANSPORT,
+                "34ABC198",
+                "synthetic_cmr.pdf",
+            ),
+            _fact(
+                "transport.vessel_or_vehicle",
+                DeclarationFactCategory.TRANSPORT,
+                "34 TRL 55",
+                "synthetic_cmr.pdf",
+            ),
+        ]
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "transport_mismatch:vessel_or_vehicle" not in {
+        issue.issue_id for issue in report.issues
+    }
+
+
+def test_transport_mode_synonyms_do_not_mismatch() -> None:
+    """Road/truck wording differences reconcile while road/sea conflicts flag."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.extend(
+        [
+            _fact(
+                "transport.mode",
+                DeclarationFactCategory.TRANSPORT,
+                "Road",
+                "synthetic_invoice.pdf",
+            ),
+            _fact(
+                "transport.mode",
+                DeclarationFactCategory.TRANSPORT,
+                "Truck",
+                "synthetic_cmr.pdf",
+            ),
+        ]
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "transport_mismatch:mode" not in {issue.issue_id for issue in report.issues}
+
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "transport.mode",
+            DeclarationFactCategory.TRANSPORT,
+            "Sea freight",
+            "synthetic_bill_of_lading.pdf",
+        )
+    )
+
+    conflicting = PacketConsistencyReviewer().review(bundle)
+
+    assert "transport_mismatch:mode" in {
+        issue.issue_id for issue in conflicting.issues
+    }
+
+
+def test_transport_container_reference_alias_reconciles() -> None:
+    """reference.container_number and transport.container_number compare together."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.extend(
+        [
+            _fact(
+                "reference.container_number",
+                DeclarationFactCategory.REFERENCE_NUMBER,
+                "MSKU 123456-7",
+                "synthetic_invoice.pdf",
+            ),
+            _fact(
+                "transport.container_number",
+                DeclarationFactCategory.TRANSPORT,
+                "MSKU1234567",
+                "synthetic_bill_of_lading.pdf",
+            ),
+        ]
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "transport_mismatch:container_number" not in {
+        issue.issue_id for issue in report.issues
+    }
+
+
 def test_packet_consistency_reviewer_missing_evidence_does_not_block() -> None:
     """Missing packet evidence alone must not create false blocking issues."""
 

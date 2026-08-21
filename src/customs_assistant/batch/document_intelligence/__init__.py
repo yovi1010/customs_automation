@@ -134,6 +134,14 @@ from customs_assistant.batch.document_intelligence.models import (
     TriageSignalExplanation,
     ValuationEvidence,
 )
+from customs_assistant.batch.document_intelligence.packet_comparison import (
+    ComparisonFieldStatus,
+    ComparisonSourceValue,
+    ComparisonValueOption,
+    PacketComparisonField,
+    PacketComparisonMatrix,
+    build_packet_comparison_matrix,
+)
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyIssue,
     PacketConsistencyIssueType,
@@ -337,6 +345,12 @@ __all__ = [
     "OcrTableRow",
     "PackageContainerRow",
     "PackageDeclarationFacts",
+    "ComparisonFieldStatus",
+    "ComparisonSourceValue",
+    "ComparisonValueOption",
+    "PacketComparisonField",
+    "PacketComparisonMatrix",
+    "build_packet_comparison_matrix",
     "PacketConsistencyIssue",
     "PacketConsistencyIssueType",
     "PacketConsistencyReport",

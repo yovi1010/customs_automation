@@ -1,0 +1,474 @@
+"""Full BG415A field-catalog view with per-field readiness and export gate."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+
+from fasthtml.common import (
+    H1,
+    H2,
+    A,
+    Button,
+    Div,
+    Form,
+    Input,
+    P,
+    Span,
+)
+
+from app.i18n import t
+from app.pages.batch_flow.ui import (
+    flow_badge,
+    flow_banner,
+    flow_footer,
+    flow_stepper,
+    flow_styles,
+)
+
+# XML catalog path -> merge_bg415a_state_values form key for reviewer edits.
+EDITABLE_XML_PATHS: dict[str, str] = {
+    "BG415A/Sender": "sender",
+    "BG415A/SenderCode": "sender_code",
+    "BG415A/Recipient": "recipient",
+    "BG415A/RecipientCode": "recipient_code",
+    "BG415A/TestIndicator": "test_indicator",
+    "BG415A/MessageId": "message_id",
+    "BG415A/DECHEA/Lrn": "lrn",
+    "BG415A/DECHEA/DeclarationCode": "declaration_code",
+    "BG415A/DECHEA/DeclarationType": "declaration_type",
+    "BG415A/DECHEA/AddDeclarationType": "additional_declaration_type",
+    "BG415A/DECHEA/InvoiceCurrency": "invoice_currency",
+    "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode": "lodging_office_code",
+    "BG415A/CUSDEC/DECLARANT/TIN": "declarant_tin",
+    "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN": "importer_tin",
+    "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/Name": "importer_name",
+    "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure/requestedProcedure": "requested_procedure",
+    "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure/previousProcedure": "previous_procedure",
+    (
+        "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure/AdditionalProcedure/"
+        "additionalProcedure"
+    ): "additional_procedures",
+}
+
+_SECTION_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM", "flow.decl_section_gooditem"),
+    ("BG415A/CUSDEC/GOODSSHIPMENT", "flow.decl_section_shipment"),
+    ("BG415A/CUSDEC/LODGINGOFFICE", "flow.decl_section_office"),
+    ("BG415A/CUSDEC/DECLARANT", "flow.decl_section_declarant"),
+    ("BG415A/CUSDEC", "flow.decl_section_cusdec"),
+    ("BG415A/DECHEA", "flow.decl_section_dechea"),
+    ("BG415A", "flow.decl_section_message"),
+)
+
+FieldStatus = str  # "packet" | "user" | "generated" | "missing" | "optional_empty"
+
+
+@dataclass(frozen=True)
+class DeclarationFieldView:
+    """One catalog field with value, provenance status, and edit key."""
+
+    xml_path: str
+    display_name: str
+    value: str
+    status: FieldStatus
+    required: bool
+    form_key: str | None
+    format_type: str | None = None
+
+
+def state_form_values(state: object) -> dict[str, str]:
+    """Reconstruct the full form mapping expected by ``merge_bg415a_state_values``.
+
+    The merge helper treats absent keys as cleared values, so single-field
+    edits must be overlaid on the complete current mapping.
+
+    Args:
+        state: ``Bg415AExportJobState`` for the job.
+
+    Returns:
+        Flat form-style mapping mirroring the current state.
+    """
+
+    profile = state.reviewer_profile
+    template = state.procedure_template
+    values: dict[str, str] = {
+        "profile_id": profile.profile_id,
+        "profile_label": profile.label,
+        "sender": profile.sender or "",
+        "sender_code": profile.sender_code or "",
+        "recipient": profile.recipient or "",
+        "recipient_code": profile.recipient_code or "",
+        "test_indicator": profile.test_indicator or "",
+        "lodging_office_code": state.lodging_office_code
+        or profile.lodging_office_code
+        or "",
+        "lodging_office_country": state.lodging_office_country
+        or profile.lodging_office_country
+        or "",
+        "declaration_code": template.declaration_code,
+        "declaration_type": template.declaration_type,
+        "additional_declaration_type": template.additional_declaration_type,
+        "requested_procedure": template.requested_procedure,
+        "previous_procedure": template.previous_procedure,
+        "additional_procedures": " ".join(template.additional_procedures),
+        "lrn": state.lrn or "",
+        "message_id": state.message_id or "",
+        "invoice_currency": state.invoice_currency or "",
+        "delivery_incoterm": state.delivery_incoterm or "",
+        "delivery_place": state.delivery_place or "",
+        "delivery_country": state.delivery_country or "",
+        "transport_mode": state.transport_mode or "",
+        "transport_reference": state.transport_reference or "",
+    }
+    if state.acknowledgement_recorded:
+        values["acknowledge_review"] = "true"
+    for prefix, party in (
+        ("declarant", profile.declarant),
+        ("importer", profile.importer),
+        ("exporter", profile.exporter),
+        ("representative", profile.representative),
+    ):
+        values[f"{prefix}_name"] = party.name or ""
+        values[f"{prefix}_tin"] = party.tin or ""
+        values[f"{prefix}_eori"] = party.eori or ""
+        values[f"{prefix}_country"] = party.country or ""
+        values[f"{prefix}_address"] = party.address or ""
+    return values
+
+
+def xml_path_values(xml_bytes: bytes | None) -> dict[str, str]:
+    """Extract first-occurrence text per element path from draft XML.
+
+    Args:
+        xml_bytes: Serialized BG415A draft XML, or None when mapping failed.
+
+    Returns:
+        Mapping of slash-joined element paths (rooted at ``BG415A``) to the
+        first non-empty text value found at that path.
+    """
+
+    if not xml_bytes:
+        return {}
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        return {}
+
+    values: dict[str, str] = {}
+
+    def _strip(tag: str) -> str:
+        return tag.split("}", 1)[-1]
+
+    def walk(element: ET.Element, path: str) -> None:
+        text = (element.text or "").strip()
+        if text and path not in values:
+            values[path] = text
+        for child in element:
+            walk(child, f"{path}/{_strip(child.tag)}")
+
+    walk(root, _strip(root.tag))
+    return values
+
+
+def build_declaration_field_views(
+    catalog: tuple[object, ...],
+    *,
+    xml_values: dict[str, str],
+    field_sources: dict[str, object],
+    reviewer_edited_paths: frozenset[str] = frozenset(),
+) -> list[tuple[str, list[DeclarationFieldView]]]:
+    """Group catalog fields into ordered sections with values and statuses.
+
+    Args:
+        catalog: BG415A field catalog entries.
+        xml_values: Mapped draft XML values per path.
+        field_sources: ``Bg415AFieldSourceRecord`` per path from the job.
+        reviewer_edited_paths: Paths saved by the reviewer in this job.
+
+    Returns:
+        Ordered (section title key, field views) pairs.
+    """
+
+    sections: dict[str, list[DeclarationFieldView]] = {}
+    order: list[str] = []
+    for entry in catalog:
+        kind = getattr(entry, "kind", "element")
+        if kind in {"message", "xsd_group"}:
+            continue
+        xml_path = str(getattr(entry, "xml_path", ""))
+        record = field_sources.get(xml_path)
+        record_value = str(getattr(record, "value", "") or "") if record else ""
+        record_category = str(getattr(record, "source_category", "") or "")
+        value = xml_values.get(xml_path, "") or record_value
+        required = bool(
+            getattr(entry, "workbook_required", False)
+            or getattr(entry, "xsd_required", False)
+        )
+        if xml_path in reviewer_edited_paths and value:
+            status: FieldStatus = "user"
+        elif record_category == "reviewer_input" and value:
+            status = "user"
+        elif value and record_category in {"generated", "procedure_template"}:
+            status = "generated"
+        elif value:
+            status = "packet"
+        elif required:
+            status = "missing"
+        else:
+            status = "optional_empty"
+        section_key = next(
+            (
+                title_key
+                for prefix, title_key in _SECTION_PREFIXES
+                if xml_path.startswith(prefix)
+            ),
+            "flow.decl_section_message",
+        )
+        if section_key not in sections:
+            sections[section_key] = []
+            order.append(section_key)
+        sections[section_key].append(
+            DeclarationFieldView(
+                xml_path=xml_path,
+                display_name=str(getattr(entry, "display_name", xml_path)),
+                value=value,
+                status=status,
+                required=required,
+                form_key=EDITABLE_XML_PATHS.get(xml_path),
+                format_type=getattr(entry, "format_type", None),
+            )
+        )
+    return [(key, sections[key]) for key in order]
+
+
+def _status_badge(view: DeclarationFieldView) -> object:
+    if view.status == "user":
+        return flow_badge(t("flow.decl_status_user"), "info")
+    if view.status == "generated":
+        return flow_badge(t("flow.decl_status_generated"), "muted")
+    if view.status == "packet":
+        return flow_badge(t("flow.decl_status_packet"), "ok")
+    if view.status == "missing":
+        return flow_badge(t("flow.decl_status_missing"), "err")
+    return flow_badge(t("flow.decl_status_empty"), "muted")
+
+
+def _field_row(job_id: str, view: DeclarationFieldView) -> object:
+    if view.form_key:
+        value_cell: object = Form(
+            Input(
+                cls="flow-text",
+                name="value",
+                value=view.value,
+                placeholder=view.format_type or "",
+            ),
+            Input(type="hidden", name="xml_path", value=view.xml_path),
+            Button(
+                t("flow.decl_save"),
+                type="submit",
+                cls="flow-btn flow-btn-secondary",
+            ),
+            style="display:flex;gap:8px",
+            hx_post=f"/batch/flow/{job_id}/declaration/field",
+            hx_target="#flow-decl-body",
+            hx_swap="outerHTML",
+        )
+    else:
+        value_cell = Span(
+            view.value or "—",
+            cls="flow-mono" if view.value else "flow-muted",
+        )
+    return Div(
+        Div(
+            Div(view.display_name, style="font-weight:600;color:#0F172A"),
+            Div(view.xml_path, cls="flow-muted flow-mono", style="font-size:11px"),
+        ),
+        value_cell,
+        _status_badge(view),
+        cls="flow-field-row",
+    )
+
+
+def render_declaration_body(
+    job_id: str,
+    sections: list[tuple[str, list[DeclarationFieldView]]],
+    *,
+    missing_required: int,
+) -> object:
+    """Render the declaration field sections partial."""
+
+    banner = (
+        flow_banner(
+            t("flow.decl_missing_banner").format(count=missing_required),
+            "warn",
+        )
+        if missing_required
+        else flow_banner(t("flow.decl_ready_banner"), "ok")
+    )
+    children: list[object] = [banner]
+    for section_key, views in sections:
+        children.append(
+            Div(
+                Div(t(section_key), cls="flow-label", style="margin-bottom:4px"),
+                *(_field_row(job_id, view) for view in views),
+                cls="flow-card flow-pad",
+            )
+        )
+    return Div(*children, cls="flow-stack", id="flow-decl-body")
+
+
+def render_flow_declaration_page(
+    job_id: str,
+    body: object,
+) -> object:
+    """Render the full-declaration screen shell."""
+
+    return Div(
+        flow_styles(),
+        flow_stepper("draft"),
+        Div(
+            H1(t("flow.decl_title")),
+            P(t("flow.decl_lead"), cls="flow-lead"),
+            body,
+            cls="flow-stage",
+        ),
+        flow_footer(
+            Span(t("flow.decl_footer_hint"), cls="flow-hint"),
+            Div(cls="flow-spacer"),
+            A(
+                t("flow.decl_back_to_draft"),
+                href=f"/batch/flow/{job_id}/draft",
+                cls="flow-btn flow-btn-secondary",
+                style="text-decoration:none",
+            ),
+            Button(
+                t("flow.draft_export_xml"),
+                cls="flow-btn flow-btn-primary",
+                hx_get=f"/batch/flow/{job_id}/export/modal",
+                hx_target="#flow-modal",
+                hx_swap="innerHTML",
+            ),
+        ),
+        Div(id="flow-modal"),
+        id="flow-root",
+    )
+
+
+def render_export_modal(
+    job_id: str,
+    *,
+    can_download: bool,
+    missing_labels: tuple[str, ...],
+    has_warnings: bool,
+    lodging_office_missing: bool,
+    filename_hint: str,
+) -> object:
+    """Render the export modal: missing-field gate or download confirmation.
+
+    Args:
+        job_id: Batch job identifier.
+        can_download: Whether readiness allows XML generation.
+        missing_labels: Blocking readiness issue labels.
+        has_warnings: Whether non-blocking packet warnings remain.
+        lodging_office_missing: Whether the lodging office gate applies.
+        filename_hint: Expected draft XML filename.
+
+    Returns:
+        FastHTML modal element for the ``#flow-modal`` target.
+    """
+
+    close_button = Button(
+        t("flow.export_back"),
+        cls="flow-btn flow-btn-secondary",
+        hx_get="/batch/flow/modal/close",
+        hx_target="#flow-modal",
+        hx_swap="innerHTML",
+    )
+    if not can_download:
+        gate_body: list[object] = [
+            H2(t("flow.export_gate_title")),
+            P(t("flow.export_gate_lead")),
+        ]
+        if missing_labels:
+            gate_body.append(
+                Div(
+                    *(
+                        Div(flow_badge(label, "err"), style="margin-bottom:6px")
+                        for label in missing_labels[:8]
+                    ),
+                    style="margin:8px 0",
+                )
+            )
+        if lodging_office_missing:
+            gate_body.append(
+                Form(
+                    Div(t("flow.export_office_label"), cls="flow-label"),
+                    Input(
+                        cls="flow-text",
+                        name="value",
+                        placeholder="BG003240",
+                        style="margin:8px 0 16px",
+                    ),
+                    Input(
+                        type="hidden",
+                        name="xml_path",
+                        value="BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode",
+                    ),
+                    Input(type="hidden", name="reopen_export", value="true"),
+                    Button(
+                        t("flow.export_fill_and_download"),
+                        type="submit",
+                        cls="flow-btn flow-btn-primary",
+                    ),
+                    hx_post=f"/batch/flow/{job_id}/declaration/field",
+                    hx_target="#flow-modal",
+                    hx_swap="innerHTML",
+                )
+            )
+        gate_body.append(P(t("flow.export_unsigned_note"), cls="flow-muted"))
+        gate_body.append(
+            Div(
+                close_button,
+                A(
+                    t("flow.export_open_declaration"),
+                    href=f"/batch/flow/{job_id}/declaration",
+                    cls="flow-btn flow-btn-secondary",
+                    style="text-decoration:none",
+                ),
+                style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px",
+            )
+        )
+        return Div(Div(*gate_body, cls="flow-modal"), cls="flow-modal-back")
+
+    return Div(
+        Div(
+            H2(t("flow.export_title")),
+            P(t("flow.export_lead")),
+            flow_banner(t("flow.export_warnings_note"), "warn") if has_warnings else None,
+            Div(
+                Div(t("flow.export_file_label"), cls="k"),
+                Div(filename_hint, cls="flow-mono"),
+                cls="flow-kv",
+            ),
+            P(t("flow.export_unsigned_note"), cls="flow-muted", style="margin-top:8px"),
+            Div(
+                close_button,
+                A(
+                    "Excel",
+                    href=f"/batch/export/{job_id}/excel",
+                    cls="flow-btn flow-btn-secondary",
+                    style="text-decoration:none",
+                ),
+                A(
+                    t("flow.export_download_xml"),
+                    href=f"/batch/flow/{job_id}/export/xml",
+                    cls="flow-btn flow-btn-primary",
+                    style="text-decoration:none",
+                ),
+                style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px",
+            ),
+            cls="flow-modal",
+        ),
+        cls="flow-modal-back",
+    )

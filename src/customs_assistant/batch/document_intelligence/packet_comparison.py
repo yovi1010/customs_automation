@@ -1,0 +1,653 @@
+"""Packet comparison matrix powering the diffs review screen.
+
+Projects reconciled bundle facts plus packet consistency issues into one
+deterministic, per-field comparison contract: which documents state which
+value, whether the values agree, which value is suggested for the draft
+declaration, and which fields matched with no action required.
+
+The field list follows the broker checklist: consignor, consignee, goods
+description, transport means and identifier, delivery terms, value, gross
+and net weight, packages, and origin.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, Field
+
+from customs_assistant.batch.document_intelligence.conflicts import (
+    party_identities_match,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    DocumentRole,
+)
+from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketConsistencyReport,
+    _canonical_field_key,
+    _collect_observations,
+    _FactObservation,
+    _normalize_country,
+    _normalize_incoterm,
+    _normalize_transport_identity,
+    _normalize_transport_mode,
+    _normalized_text_value,
+    _weight_kg_from_value,
+    _decimal_from_value,
+    _short_excerpt,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
+
+class ComparisonFieldStatus(StrEnum):
+    """Cross-document agreement status for one checklist field."""
+
+    MATCH = "match"
+    MISMATCH = "mismatch"
+    MISSING = "missing"
+    NOT_CHECKED = "not_checked"
+
+
+class ComparisonSourceValue(BaseModel):
+    """One document's stated value for a checklist field.
+
+    Args:
+        source_document: Source document filename or stable label.
+        page_range: One-based page range where the value was found.
+        value_text: Normalized display text of the stated value.
+        excerpt: Short safe evidence excerpt from the source.
+        suggested: Whether this source supports the suggested value.
+    """
+
+    source_document: str = Field(min_length=1)
+    page_range: list[int] = Field(default_factory=list)
+    value_text: str = ""
+    excerpt: str = ""
+    suggested: bool = False
+
+
+class ComparisonValueOption(BaseModel):
+    """One selectable value for a mismatched checklist field.
+
+    Args:
+        option_id: Stable option identifier within the field.
+        value_text: Display text of the candidate value.
+        source_documents: Documents supporting this value.
+        suggested: Whether this option is the deterministic suggestion.
+        note: Short reviewer-facing note explaining the suggestion ranking.
+    """
+
+    option_id: str = Field(min_length=1)
+    value_text: str = ""
+    source_documents: list[str] = Field(default_factory=list)
+    suggested: bool = False
+    note: str = ""
+
+
+class PacketComparisonField(BaseModel):
+    """Comparison result for one checklist field across the packet.
+
+    Args:
+        field_key: Canonical declaration field key for this row.
+        label_en: English reviewer-facing label.
+        label_bg: Bulgarian reviewer-facing label.
+        status: Cross-document agreement status.
+        required: Whether a missing value should be surfaced prominently.
+        issue_ids: Related packet consistency issue IDs when present.
+        sources: Per-document stated values with provenance.
+        options: Selectable values when the field mismatches.
+        suggested_option_id: Deterministically suggested option when mismatched.
+        selected_value: Reviewer-chosen value text when already resolved.
+        agreed_value: The single agreed value when the field matches.
+    """
+
+    field_key: str = Field(min_length=1)
+    label_en: str = Field(min_length=1)
+    label_bg: str = Field(min_length=1)
+    status: ComparisonFieldStatus = ComparisonFieldStatus.NOT_CHECKED
+    required: bool = True
+    issue_ids: list[str] = Field(default_factory=list)
+    sources: list[ComparisonSourceValue] = Field(default_factory=list)
+    options: list[ComparisonValueOption] = Field(default_factory=list)
+    suggested_option_id: str = ""
+    selected_value: str = ""
+    agreed_value: str = ""
+
+
+class PacketComparisonMatrix(BaseModel):
+    """Deterministic packet comparison matrix for the diffs screen.
+
+    Args:
+        fields: Ordered checklist field comparisons.
+        match_count: Number of fields whose evidence agrees.
+        mismatch_count: Number of fields with conflicting evidence.
+        missing_count: Number of required fields with no evidence.
+    """
+
+    fields: list[PacketComparisonField] = Field(default_factory=list)
+    match_count: int = Field(default=0, ge=0)
+    mismatch_count: int = Field(default=0, ge=0)
+    missing_count: int = Field(default=0, ge=0)
+
+    @property
+    def mismatched_fields(self) -> list[PacketComparisonField]:
+        """Return fields that need a reviewer value choice."""
+
+        return [
+            field
+            for field in self.fields
+            if field.status == ComparisonFieldStatus.MISMATCH
+        ]
+
+    @property
+    def matched_fields(self) -> list[PacketComparisonField]:
+        """Return fields whose evidence agrees with no action required."""
+
+        return [
+            field
+            for field in self.fields
+            if field.status == ComparisonFieldStatus.MATCH
+        ]
+
+    @property
+    def missing_fields(self) -> list[PacketComparisonField]:
+        """Return required fields with no evidence in the packet."""
+
+        return [
+            field
+            for field in self.fields
+            if field.status == ComparisonFieldStatus.MISSING
+        ]
+
+
+class _FieldSpec:
+    """Internal comparison field specification."""
+
+    def __init__(
+        self,
+        *,
+        field_key: str,
+        label_en: str,
+        label_bg: str,
+        source_keys: tuple[str, ...],
+        normalizer: Callable[[object], str],
+        required: bool = True,
+        issue_prefixes: tuple[str, ...] = (),
+        conservative: bool = False,
+        numeric_tolerance: tuple[Decimal, Decimal] | None = None,
+        numeric_value: Callable[[object], Decimal | None] | None = None,
+    ) -> None:
+        self.field_key = field_key
+        self.label_en = label_en
+        self.label_bg = label_bg
+        self.source_keys = source_keys
+        self.normalizer = normalizer
+        self.required = required
+        self.issue_prefixes = issue_prefixes
+        # Conservative fields (free text such as goods descriptions) only
+        # mismatch when a related consistency issue exists; wording variants
+        # alone must not force a reviewer choice.
+        self.conservative = conservative
+        # Numeric fields cluster values within the same absolute/relative
+        # tolerances the packet consistency reviewer uses, so the matrix and
+        # the issue report never disagree on what counts as a mismatch.
+        self.numeric_tolerance = numeric_tolerance
+        self.numeric_value = numeric_value
+
+
+_WEIGHT_TOLERANCE = (Decimal("0.50"), Decimal("0.01"))
+_VALUE_TOLERANCE = (Decimal("1.00"), Decimal("0.02"))
+_COUNT_TOLERANCE = (Decimal("0"), Decimal("0"))
+
+
+def _normalize_amount(value: object) -> str:
+    amount = _decimal_from_value(value)
+    if amount is None:
+        return ""
+    text = format(amount.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _normalize_weight(value: object) -> str:
+    amount = _weight_kg_from_value(value)
+    if amount is None:
+        return ""
+    text = format(amount.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _normalize_text(value: object) -> str:
+    text = _normalized_text_value(value).casefold()
+    return "".join(character for character in text if character.isalnum())
+
+
+def _normalize_currency(value: object) -> str:
+    text = _normalized_text_value(value).strip().upper()
+    aliases = {"€": "EUR", "ЕВРО": "EUR", "ЛВ": "BGN", "ЛВ.": "BGN", "$": "USD"}
+    return aliases.get(text, text)
+
+
+def _party_spec_normalizer(value: object) -> str:
+    return _normalize_text(value)
+
+
+_FIELD_SPECS: tuple[_FieldSpec, ...] = (
+    _FieldSpec(
+        field_key="party.seller",
+        label_en="Consignor / Seller",
+        label_bg="Изпращач / Продавач",
+        source_keys=("party.seller", "party.exporter", "party.shipper", "party.consignor"),
+        normalizer=_party_spec_normalizer,
+        issue_prefixes=("party_mismatch:seller",),
+    ),
+    _FieldSpec(
+        field_key="party.buyer",
+        label_en="Consignee / Buyer",
+        label_bg="Получател / Купувач",
+        source_keys=("party.buyer", "party.importer", "party.consignee"),
+        normalizer=_party_spec_normalizer,
+        issue_prefixes=("party_mismatch:buyer",),
+    ),
+    _FieldSpec(
+        field_key="goods.description",
+        label_en="Goods description",
+        label_bg="Описание на стоките",
+        source_keys=("goods.description",),
+        normalizer=_normalize_text,
+        issue_prefixes=("semantic_goods_conflict", "line_item_mismatch"),
+        conservative=True,
+    ),
+    _FieldSpec(
+        field_key="transport.mode",
+        label_en="Transport mode",
+        label_bg="Вид транспорт",
+        source_keys=("transport.mode",),
+        normalizer=_normalize_transport_mode,
+        required=False,
+        issue_prefixes=("transport_mismatch:mode",),
+    ),
+    _FieldSpec(
+        field_key="transport.vessel_or_vehicle",
+        label_en="Vehicle / vessel identifier",
+        label_bg="Превозно средство (номер)",
+        source_keys=("transport.vessel_or_vehicle",),
+        normalizer=_normalize_transport_identity,
+        required=False,
+        issue_prefixes=("transport_mismatch:vessel_or_vehicle",),
+    ),
+    _FieldSpec(
+        field_key="incoterm.code",
+        label_en="Delivery terms (Incoterms)",
+        label_bg="Условия на доставка (Инкотермс)",
+        source_keys=("incoterm.code",),
+        normalizer=_normalize_incoterm,
+        issue_prefixes=("incoterm_mismatch",),
+    ),
+    _FieldSpec(
+        field_key="invoice.total_amount",
+        label_en="Invoice value",
+        label_bg="Стойност на фактурата",
+        source_keys=("invoice.total_amount",),
+        normalizer=_normalize_amount,
+        issue_prefixes=("value_mismatch", "total_scope_mismatch"),
+        numeric_tolerance=_VALUE_TOLERANCE,
+        numeric_value=_decimal_from_value,
+    ),
+    _FieldSpec(
+        field_key="currency.transaction_currency",
+        label_en="Currency",
+        label_bg="Валута",
+        source_keys=("currency.transaction_currency",),
+        normalizer=_normalize_currency,
+    ),
+    _FieldSpec(
+        field_key="package.gross_weight",
+        label_en="Gross weight",
+        label_bg="Бруто тегло",
+        source_keys=("package.gross_weight",),
+        normalizer=_normalize_weight,
+        issue_prefixes=("weight_mismatch:gross_weight",),
+        numeric_tolerance=_WEIGHT_TOLERANCE,
+        numeric_value=_weight_kg_from_value,
+    ),
+    _FieldSpec(
+        field_key="package.net_weight",
+        label_en="Net weight",
+        label_bg="Нето тегло",
+        source_keys=("package.net_weight",),
+        normalizer=_normalize_weight,
+        issue_prefixes=("weight_mismatch:net_weight",),
+        numeric_tolerance=_WEIGHT_TOLERANCE,
+        numeric_value=_weight_kg_from_value,
+    ),
+    _FieldSpec(
+        field_key="package.package_count",
+        label_en="Packages",
+        label_bg="Колети",
+        source_keys=("package.package_count",),
+        normalizer=_normalize_amount,
+        issue_prefixes=("package_total_mismatch", "package_total_scope_gap"),
+        numeric_tolerance=_COUNT_TOLERANCE,
+        numeric_value=_decimal_from_value,
+    ),
+    _FieldSpec(
+        field_key="country.origin_country",
+        label_en="Country of origin",
+        label_bg="Държава на произход",
+        source_keys=("country.origin_country",),
+        normalizer=_normalize_country,
+        issue_prefixes=("origin_mismatch",),
+    ),
+    _FieldSpec(
+        field_key="valuation.freight_amount",
+        label_en="Freight to EU border",
+        label_bg="Транспортни разходи до граница",
+        source_keys=("valuation.freight_amount",),
+        normalizer=_normalize_amount,
+        required=False,
+    ),
+    _FieldSpec(
+        field_key="valuation.insurance_amount",
+        label_en="Insurance",
+        label_bg="Застраховка",
+        source_keys=("valuation.insurance_amount", "insurance.insured_value"),
+        normalizer=_normalize_amount,
+        required=False,
+    ),
+)
+
+
+def build_packet_comparison_matrix(
+    bundle: DocumentBundle,
+    *,
+    consistency_report: PacketConsistencyReport | None = None,
+    selected_values: Mapping[str, str] | None = None,
+) -> PacketComparisonMatrix:
+    """Build the deterministic packet comparison matrix.
+
+    Args:
+        bundle: Reconciled shipment document bundle.
+        consistency_report: Optional packet consistency report used to link
+            issue IDs and to drive conservative free-text field statuses.
+        selected_values: Optional reviewer selections keyed by field key.
+
+    Returns:
+        Ordered, deterministic comparison matrix for the diffs screen.
+    """
+
+    observations = _collect_observations(bundle)
+    issue_ids = [issue.issue_id for issue in (consistency_report.issues if consistency_report else [])]
+    primary_documents = {
+        record.filename
+        for record in bundle.documents
+        if record.role == DocumentRole.PRIMARY_GOODS_INVOICE and record.filename
+    }
+    selected_values = selected_values or {}
+
+    fields: list[PacketComparisonField] = []
+    for spec in _FIELD_SPECS:
+        fields.append(
+            _build_field(
+                spec,
+                observations=observations,
+                issue_ids=issue_ids,
+                primary_documents=primary_documents,
+                selected_value=selected_values.get(spec.field_key, ""),
+            )
+        )
+
+    return PacketComparisonMatrix(
+        fields=fields,
+        match_count=sum(
+            1 for field in fields if field.status == ComparisonFieldStatus.MATCH
+        ),
+        mismatch_count=sum(
+            1 for field in fields if field.status == ComparisonFieldStatus.MISMATCH
+        ),
+        missing_count=sum(
+            1 for field in fields if field.status == ComparisonFieldStatus.MISSING
+        ),
+    )
+
+
+def _build_field(
+    spec: _FieldSpec,
+    *,
+    observations: list[_FactObservation],
+    issue_ids: list[str],
+    primary_documents: set[str],
+    selected_value: str,
+) -> PacketComparisonField:
+    """Build one checklist field comparison from packet observations."""
+
+    field_observations = [
+        observation
+        for observation in observations
+        if _canonical_field_key(observation.field_key) in spec.source_keys
+        and spec.normalizer(observation.value)
+    ]
+    related_issue_ids = [
+        issue_id
+        for issue_id in issue_ids
+        if any(issue_id.startswith(prefix) for prefix in spec.issue_prefixes)
+    ]
+
+    if not field_observations:
+        return PacketComparisonField(
+            field_key=spec.field_key,
+            label_en=spec.label_en,
+            label_bg=spec.label_bg,
+            status=ComparisonFieldStatus.MISSING,
+            required=spec.required,
+            issue_ids=related_issue_ids,
+        )
+
+    groups = _group_observations(spec, field_observations)
+    is_mismatch = len(groups) > 1 and (not spec.conservative or bool(related_issue_ids))
+    suggested_key = _suggested_group_key(groups, primary_documents)
+
+    sources = _sources_from_groups(groups, suggested_key if is_mismatch else "")
+    field = PacketComparisonField(
+        field_key=spec.field_key,
+        label_en=spec.label_en,
+        label_bg=spec.label_bg,
+        status=(
+            ComparisonFieldStatus.MISMATCH
+            if is_mismatch
+            else ComparisonFieldStatus.MATCH
+        ),
+        required=spec.required,
+        issue_ids=related_issue_ids,
+        sources=sources,
+        selected_value=selected_value,
+    )
+    if is_mismatch:
+        field.options = _options_from_groups(spec, groups, suggested_key, primary_documents)
+        field.suggested_option_id = f"{spec.field_key}:{suggested_key}"
+    else:
+        field.agreed_value = _display_value(groups[suggested_key][0])
+    return field
+
+
+def _group_observations(
+    spec: _FieldSpec,
+    observations: list[_FactObservation],
+) -> dict[str, list[_FactObservation]]:
+    """Group observations by normalized value, with fuzzy party grouping."""
+
+    if spec.field_key.startswith("party."):
+        return _group_party_observations(observations)
+    if spec.numeric_tolerance is not None and spec.numeric_value is not None:
+        return _group_numeric_observations(
+            observations,
+            numeric_value=spec.numeric_value,
+            tolerance=spec.numeric_tolerance,
+        )
+    grouped: dict[str, list[_FactObservation]] = {}
+    for observation in observations:
+        normalized = spec.normalizer(observation.value)
+        grouped.setdefault(normalized, []).append(observation)
+    return {key: _sorted_observations(items) for key, items in sorted(grouped.items())}
+
+
+def _group_numeric_observations(
+    observations: list[_FactObservation],
+    *,
+    numeric_value: Callable[[object], Decimal | None],
+    tolerance: tuple[Decimal, Decimal],
+) -> dict[str, list[_FactObservation]]:
+    """Cluster numeric observations within reviewer-aligned tolerances."""
+
+    absolute_tolerance, relative_tolerance = tolerance
+    clusters: list[tuple[Decimal, list[_FactObservation]]] = []
+    valued = [
+        (amount, observation)
+        for observation in _sorted_observations(observations)
+        if (amount := numeric_value(observation.value)) is not None
+    ]
+    for amount, observation in sorted(valued, key=lambda item: item[0]):
+        for representative, members in clusters:
+            allowed = max(
+                absolute_tolerance,
+                max(abs(representative), abs(amount)) * relative_tolerance,
+            )
+            if abs(representative - amount) <= allowed:
+                members.append(observation)
+                break
+        else:
+            clusters.append((amount, [observation]))
+    return {
+        _format_amount_key(representative): _sorted_observations(members)
+        for representative, members in clusters
+    }
+
+
+def _format_amount_key(amount: Decimal) -> str:
+    text = format(amount.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _group_party_observations(
+    observations: list[_FactObservation],
+) -> dict[str, list[_FactObservation]]:
+    """Group party observations using identity-aware fuzzy matching."""
+
+    groups: list[tuple[object, list[_FactObservation]]] = []
+    for observation in _sorted_observations(observations):
+        for representative, members in groups:
+            if party_identities_match(representative, observation.value):
+                members.append(observation)
+                break
+        else:
+            groups.append((observation.value, [observation]))
+    return {
+        _normalize_text(representative) or f"group-{index}": members
+        for index, (representative, members) in enumerate(groups)
+    }
+
+
+def _sorted_observations(
+    observations: list[_FactObservation],
+) -> list[_FactObservation]:
+    return sorted(
+        observations,
+        key=lambda observation: (
+            observation.source_document,
+            observation.field_key,
+            observation.line_id,
+            observation.page_range,
+        ),
+    )
+
+
+def _suggested_group_key(
+    groups: dict[str, list[_FactObservation]],
+    primary_documents: set[str],
+) -> str:
+    """Return the deterministically suggested value group.
+
+    Ranking: most distinct supporting documents first, then primary-invoice
+    support, then highest confidence, then stable key order.
+    """
+
+    def rank(key: str) -> tuple[int, int, float, str]:
+        members = groups[key]
+        documents = {member.source_document for member in members}
+        primary_support = 1 if documents & primary_documents else 0
+        confidence = max((member.confidence for member in members), default=0.0)
+        return (-len(documents), -primary_support, -confidence, key)
+
+    return sorted(groups, key=rank)[0]
+
+
+def _sources_from_groups(
+    groups: dict[str, list[_FactObservation]],
+    suggested_key: str,
+) -> list[ComparisonSourceValue]:
+    """Return one source card per document per distinct value."""
+
+    sources: list[ComparisonSourceValue] = []
+    for key in sorted(groups):
+        seen_documents: set[str] = set()
+        for observation in groups[key]:
+            document = observation.source_document or "bundle"
+            if document in seen_documents:
+                continue
+            seen_documents.add(document)
+            sources.append(
+                ComparisonSourceValue(
+                    source_document=document,
+                    page_range=list(observation.page_range),
+                    value_text=_display_value(observation),
+                    excerpt=_short_excerpt(observation.excerpt),
+                    suggested=bool(suggested_key) and key == suggested_key,
+                )
+            )
+    return sources
+
+
+def _options_from_groups(
+    spec: _FieldSpec,
+    groups: dict[str, list[_FactObservation]],
+    suggested_key: str,
+    primary_documents: set[str],
+) -> list[ComparisonValueOption]:
+    """Return selectable options ordered with the suggestion first."""
+
+    ordered_keys = sorted(groups, key=lambda key: (key != suggested_key, key))
+    options: list[ComparisonValueOption] = []
+    for key in ordered_keys:
+        members = groups[key]
+        documents = sorted({member.source_document or "bundle" for member in members})
+        suggested = key == suggested_key
+        note = ""
+        if suggested:
+            if len(documents) > 1:
+                note = f"Supported by {len(documents)} documents."
+            elif set(documents) & primary_documents:
+                note = "Supported by the primary invoice."
+        options.append(
+            ComparisonValueOption(
+                option_id=f"{spec.field_key}:{key}",
+                value_text=_display_value(members[0]),
+                source_documents=documents,
+                suggested=suggested,
+                note=note,
+            )
+        )
+    return options
+
+
+def _display_value(observation: _FactObservation) -> str:
+    return _short_excerpt(_normalized_text_value(observation.value))

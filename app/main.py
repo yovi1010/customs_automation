@@ -4555,6 +4555,15 @@ app, rt = create_app(
     before_hook=set_lang_hook,
     secret_key=_SESSION_SECRET,
 )
+
+# Agentic 4-screen batch flow (Upload → Scan → Diffs → Draft → BG415A).
+from app.pages.batch_flow import (  # noqa: E402
+    register_batch_flow_routes,
+    render_flow_entry_page,
+)
+
+register_batch_flow_routes(rt)
+
 _recover_pending_batch_jobs = getattr(batch_processor, "recover_pending_jobs", None)
 _retention_maintenance_task: asyncio.Task[None] | None = None
 
@@ -5622,16 +5631,9 @@ def get(session=None):
 
 @rt("/batch")
 async def get_batch(session):
-    session_id = session.get("session_id") or ""
-    trade_direction = _validated_trade_direction(session.get("trade_direction")) or "import"
-    return layout(
-        render_batch_page(
-            session_id=session_id,
-            trade_direction=trade_direction,
-            runtime_readiness=_current_runtime_readiness(),
-        ),
-        show_demo_banner=False,
-    )
+    """Serve the agentic 4-screen packet flow as the batch entry point."""
+
+    return render_flow_entry_page(session)
 
 
 def _batch_row_value(row: object, key: str, default: object = None) -> object:

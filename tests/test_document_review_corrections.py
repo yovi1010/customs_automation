@@ -402,13 +402,13 @@ def test_unsupported_corrections_are_rejected_with_reason() -> None:
 
     result = apply_review_corrections(
         bundle,
-        [_correction("currency.transaction_currency", "EUR")],
+        [_correction("reference.shipment_reference", "SHIP-9")],
     )
 
     assert result.applied_corrections == []
     assert len(result.rejected_corrections) == 1
     rejection = result.rejected_corrections[0]
-    assert rejection.field_key == "currency.transaction_currency"
+    assert rejection.field_key == "reference.shipment_reference"
     assert "Unsupported" in rejection.reason
     assert result.updated_bundle.model_dump(mode="json") == bundle.model_dump(mode="json")
 

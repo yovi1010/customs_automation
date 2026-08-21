@@ -96,6 +96,7 @@ class PacketConsistencyIssueType(StrEnum):
     PACKAGE_TOTAL_MISMATCH = "package_total_mismatch"
     PARTY_MISMATCH = "party_mismatch"
     INCOTERM_MISMATCH = "incoterm_mismatch"
+    TRANSPORT_MISMATCH = "transport_mismatch"
     SEMANTIC_GOODS_CONFLICT = "semantic_goods_conflict"
     CLASSIFICATION_EVIDENCE_GAP = "classification_evidence_gap"
     ORIGIN_PROOF_LIMITATION = "origin_proof_limitation"
@@ -189,6 +190,8 @@ class PacketConsistencyReviewer:
         issues.extend(self._weight_issues(observations))
         issues.extend(self._origin_issues(bundle, observations))
         issues.extend(self._party_issues(observations))
+        issues.extend(self._incoterm_issues(observations))
+        issues.extend(self._transport_issues(observations))
         report = _report_from_issues(issues)
         emit_packet_consistency_review_completed(report)
         return report
@@ -754,6 +757,123 @@ class PacketConsistencyReviewer:
                     ),
                     evidence_snippets=[
                         _text_snippet(observation) for observation in issue_observations
+                    ],
+                )
+            )
+        return issues
+
+    def _incoterm_issues(
+        self,
+        observations: list[_FactObservation],
+    ) -> list[PacketConsistencyIssue]:
+        """Return delivery-term (Incoterm) mismatches across packet documents."""
+
+        incoterm_observations = [
+            observation
+            for observation in observations
+            if _canonical_field_key(observation.field_key) == "incoterm.code"
+            and _normalize_incoterm(observation.value)
+        ]
+        grouped = _text_observations_by_value(
+            incoterm_observations,
+            normalizer=_normalize_incoterm,
+        )
+        if len(grouped) <= 1:
+            return []
+
+        issue_observations = _first_observation_per_value(grouped)
+        return [
+            _build_issue(
+                issue_id="incoterm_mismatch:delivery_terms",
+                severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                issue_type=PacketConsistencyIssueType.INCOTERM_MISMATCH,
+                field_keys=["incoterm.code"],
+                observations=issue_observations,
+                explanation=(
+                    "Delivery terms (Incoterms) evidence differs across packet documents."
+                ),
+                suggested_action=(
+                    "Confirm the contractual delivery term before customs valuation; "
+                    "freight and insurance additions depend on it."
+                ),
+                evidence_snippets=[
+                    _text_snippet(observation) for observation in issue_observations
+                ],
+            )
+        ]
+
+    def _transport_issues(
+        self,
+        observations: list[_FactObservation],
+    ) -> list[PacketConsistencyIssue]:
+        """Return transport identity mismatches across packet documents.
+
+        Compares vehicle/vessel identifiers, transport document references,
+        container numbers, and transport mode across documents. An issue is
+        raised only when two documents provide fully disjoint value sets for
+        the same field, so legitimately repeated identifiers (for example a
+        tractor plus trailer plate on one document) do not false-positive.
+        """
+
+        issues: list[PacketConsistencyIssue] = []
+        comparisons: list[tuple[str, str, str, Callable[[object], str]]] = [
+            (
+                "transport.vessel_or_vehicle",
+                "transport_mismatch:vessel_or_vehicle",
+                "Vehicle or vessel identifier",
+                _normalize_transport_identity,
+            ),
+            (
+                "reference.transport_reference",
+                "transport_mismatch:transport_reference",
+                "Transport document reference",
+                _normalize_transport_identity,
+            ),
+            (
+                "transport.container_number",
+                "transport_mismatch:container_number",
+                "Container number",
+                _normalize_transport_identity,
+            ),
+            (
+                "transport.mode",
+                "transport_mismatch:mode",
+                "Transport mode",
+                _normalize_transport_mode,
+            ),
+        ]
+        for field_key, issue_id, label, normalizer in comparisons:
+            by_document: dict[str, dict[str, _FactObservation]] = {}
+            for observation in observations:
+                if _canonical_field_key(observation.field_key) != field_key:
+                    continue
+                normalized = normalizer(observation.value)
+                if not normalized:
+                    continue
+                document = observation.source_document or "bundle"
+                by_document.setdefault(document, {}).setdefault(normalized, observation)
+            if len(by_document) < 2:
+                continue
+            conflict = _disjoint_document_conflict(by_document)
+            if conflict is None:
+                continue
+            issues.append(
+                _build_issue(
+                    issue_id=issue_id,
+                    severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                    issue_type=PacketConsistencyIssueType.TRANSPORT_MISMATCH,
+                    field_keys=[field_key],
+                    observations=list(conflict),
+                    explanation=(
+                        f"{label} evidence differs across packet documents."
+                    ),
+                    suggested_action=(
+                        "Confirm the transport means, document references, and "
+                        "container identifiers against the CMR/B(L)/AWB before "
+                        "declaration preparation."
+                    ),
+                    evidence_snippets=[
+                        _text_snippet(observation) for observation in conflict
                     ],
                 )
             )
@@ -2250,11 +2370,21 @@ def _canonical_field_key(field_key: str) -> str:
         "consignee": "party.consignee",
         "consignor": "party.consignor",
         "shipper": "party.shipper",
+        "incoterm.incoterm": "incoterm.code",
+        "incoterms.incoterm": "incoterm.code",
+        "incoterms.code": "incoterm.code",
+        "incoterms.named_place": "incoterm.named_place",
+        "incoterm": "incoterm.code",
+        "reference.container_number": "transport.container_number",
+        "transport.transport_reference": "reference.transport_reference",
     }
     if normalized in aliases:
         return aliases[normalized]
     if normalized.endswith(".origin_country"):
         return "country.origin_country"
+    parts = normalized.split(".")
+    if len(parts) >= 3 and parts[0] == "goods" and parts[-1] == "description":
+        return "goods.description"
     if normalized in {
         "package.gross_weight",
         "packing.gross_weight",
@@ -2371,6 +2501,84 @@ def _normalized_text_value(value: object) -> str:
 def _normalize_country(value: object) -> str:
     text = _normalized_text_value(value).casefold()
     return re.sub(r"[^a-z0-9]+", "", text)
+
+
+_INCOTERM_CODES = {
+    "exw", "fca", "fas", "fob", "cfr", "cif", "cpt", "cip",
+    "dap", "dpu", "ddp", "dat", "daf", "des", "deq", "ddu",
+}
+
+_TRANSPORT_MODE_SYNONYMS = {
+    "road": "road",
+    "truck": "road",
+    "lorry": "road",
+    "camion": "road",
+    "highway": "road",
+    "sea": "sea",
+    "maritime": "sea",
+    "vessel": "sea",
+    "ship": "sea",
+    "ocean": "sea",
+    "air": "air",
+    "flight": "air",
+    "plane": "air",
+    "aircraft": "air",
+    "rail": "rail",
+    "train": "rail",
+    "railway": "rail",
+    "inlandwaterway": "inland_waterway",
+    "barge": "inland_waterway",
+    "multimodal": "multimodal",
+    "combined": "multimodal",
+}
+
+
+def _normalize_incoterm(value: object) -> str:
+    """Return the three-letter Incoterm code embedded in a fact value."""
+
+    text = _normalized_text_value(value).casefold()
+    for token in re.findall(r"[a-z]{3}", text):
+        if token in _INCOTERM_CODES:
+            return token
+    return ""
+
+
+def _normalize_transport_identity(value: object) -> str:
+    """Return an alphanumeric-only identity key for transport identifiers."""
+
+    text = _normalized_text_value(value).casefold()
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def _normalize_transport_mode(value: object) -> str:
+    """Return a canonical transport mode, or empty when not recognized."""
+
+    text = _normalized_text_value(value).casefold()
+    collapsed = re.sub(r"[^a-z]+", "", text)
+    if collapsed in _TRANSPORT_MODE_SYNONYMS:
+        return _TRANSPORT_MODE_SYNONYMS[collapsed]
+    for marker, mode in _TRANSPORT_MODE_SYNONYMS.items():
+        if marker in collapsed:
+            return mode
+    return ""
+
+
+def _disjoint_document_conflict(
+    by_document: dict[str, dict[str, _FactObservation]],
+) -> tuple[_FactObservation, _FactObservation] | None:
+    """Return one representative observation pair from disjoint document sets."""
+
+    documents = sorted(by_document)
+    for index, left_document in enumerate(documents):
+        left_values = set(by_document[left_document])
+        for right_document in documents[index + 1 :]:
+            right_values = set(by_document[right_document])
+            if left_values & right_values:
+                continue
+            left_observation = by_document[left_document][sorted(left_values)[0]]
+            right_observation = by_document[right_document][sorted(right_values)[0]]
+            return (left_observation, right_observation)
+    return None
 
 
 def _is_atr_reference_value(value: object) -> bool:
