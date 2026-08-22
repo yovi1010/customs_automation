@@ -47,6 +47,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     normalize_language_codes,
     party_aliases,
 )
+from customs_assistant.batch.document_intelligence.table_columns import resolve_table_column_role
 from customs_assistant.batch.language_detection import (
     DocumentLanguageContext,
     detect_document_languages,
@@ -197,6 +198,13 @@ class ShipmentFactExtractorMixin:
                 following_line=following_line,
             )
 
+        self._extract_numbered_box_band_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=applied_language_codes,
+        )
         self._extract_package_container_rows(
             bundle,
             normalized_text,
@@ -586,6 +594,7 @@ class ShipmentFactExtractorMixin:
                 line_number=line_number,
                 language_codes=language_codes,
                 currency_hint=currency_hint,
+                following_line=following_line,
             )
         self._extract_incoterm_facts(
             bundle,
@@ -1006,6 +1015,159 @@ class ShipmentFactExtractorMixin:
             for anchor in fact.anchors
         ) or self._line_has_proforma_reference_label(fact.notes or "")
 
+    def _extract_numbered_box_band_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        language_codes: list[str],
+    ) -> None:
+        """Bind numbered form-box headers to the following value or TOTAL band."""
+
+        lines = [
+            (line_number, re.sub(r"\s+", " ", line).strip())
+            for line_number, line in enumerate(normalized_text.splitlines(), 1)
+            if line.strip()
+        ]
+        if not lines:
+            return
+        header_roles: list[str] = []
+        header_end_index = 0
+        box_pattern = re.compile(
+            r"(?P<box>\d{1,2})\)\s*(?P<label>[^0-9]+?)(?=(?:\d{1,2}\)|$))"
+        )
+        for index, (_line_number, line) in enumerate(lines):
+            for match in box_pattern.finditer(line):
+                role = resolve_table_column_role(match.group("label"))
+                if role in {"net_weight", "gross_weight", "description", "quantity", "line_value"}:
+                    header_roles.append(role)
+                    header_end_index = index + 1
+        if "net_weight" not in header_roles and "gross_weight" not in header_roles:
+            return
+        total_index: int | None = None
+        for index in range(header_end_index, len(lines)):
+            if re.match(r"^total\b", lines[index][1].casefold()):
+                total_index = index
+                break
+        value_lines = lines[header_end_index:total_index] if total_index is not None else lines[header_end_index:]
+        total_lines = lines[total_index + 1 : total_index + 8] if total_index is not None else []
+        amount_source = total_lines or value_lines
+        amounts = self._mass_amounts_from_numbered_band(
+            amount_source,
+            language_codes=language_codes,
+            allow_unitless="net_weight" in header_roles or "gross_weight" in header_roles,
+        )
+        if "net_weight" in header_roles and "gross_weight" in header_roles and len(amounts) >= 2:
+            net_amount, net_unit, net_line, net_number = amounts[0]
+            gross_amount, gross_unit, gross_line, gross_number = amounts[-1]
+            self._assign_package_weight_fact(
+                bundle,
+                "net_weight",
+                net_amount,
+                net_unit,
+                filename=filename,
+                source_type=source_type,
+                line=net_line,
+                line_number=net_number,
+                replace=True,
+            )
+            self._assign_package_weight_fact(
+                bundle,
+                "gross_weight",
+                gross_amount,
+                gross_unit,
+                filename=filename,
+                source_type=source_type,
+                line=gross_line,
+                line_number=gross_number,
+                replace=True,
+            )
+            return
+        if "net_weight" in header_roles and amounts:
+            amount, unit, line, line_number = amounts[0]
+            self._assign_package_weight_fact(
+                bundle,
+                "net_weight",
+                amount,
+                unit,
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                replace=bundle.packages.net_weight is None,
+            )
+        if "gross_weight" in header_roles and len(amounts) >= (2 if "net_weight" in header_roles else 1):
+            amount, unit, line, line_number = amounts[-1]
+            self._assign_package_weight_fact(
+                bundle,
+                "gross_weight",
+                amount,
+                unit,
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                replace=bundle.packages.gross_weight is None,
+            )
+
+    def _mass_amounts_from_numbered_band(
+        self,
+        lines: Sequence[tuple[int, str]],
+        *,
+        language_codes: list[str],
+        allow_unitless: bool,
+    ) -> list[tuple[str, str, str, int]]:
+        """Return mass amounts from a numbered-form value or TOTAL band."""
+
+        amounts: list[tuple[str, str, str, int]] = []
+        for line_number, line in lines:
+            if re.search(r"\b(?:bags?|pallets?|packages?|pkgs?|drums?)\b", line, re.IGNORECASE):
+                continue
+            matches = self._weight_amount_unit_matches(line, allow_unitless=allow_unitless)
+            for match in matches:
+                amounts.append(
+                    (match.group("amount"), match.group("unit") or "KG", line, line_number)
+                )
+        return amounts
+
+    def _assign_package_weight_fact(
+        self,
+        bundle: DeclarationFactBundle,
+        key: str,
+        amount: str,
+        unit: str,
+        *,
+        filename: str,
+        source_type: str,
+        line: str,
+        line_number: int,
+        replace: bool,
+    ) -> None:
+        """Write or replace one package mass fact."""
+
+        if getattr(bundle.packages, key) is not None and not replace:
+            return
+        setattr(
+            bundle.packages,
+            key,
+            self._make_declaration_fact(
+                key=f"package.{key}",
+                category=DeclarationFactCategory.PACKAGE,
+                value=f"{amount} {unit.upper()}",
+                label="Gross weight" if key == "gross_weight" else "Net weight",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_transport_mode"),
+                material=True,
+                requires_confirmation=True,
+                notes="Resolved from numbered packing-list headers.",
+            ),
+        )
+
     def _extract_package_declaration_facts(
         self,
         bundle: DeclarationFactBundle,
@@ -1077,7 +1239,9 @@ class ShipmentFactExtractorMixin:
             )
             return
         for key, amount, unit in weight_values:
-            if getattr(bundle.packages, key) is not None:
+            complete_pair = {item[0] for item in weight_values} >= {"net_weight", "gross_weight"}
+            existing = getattr(bundle.packages, key)
+            if existing is not None and not complete_pair:
                 continue
             setattr(
                 bundle.packages,
@@ -1094,6 +1258,11 @@ class ShipmentFactExtractorMixin:
                     confidence=reconciler_confidence("shipment_transport_mode"),
                     material=True,
                     requires_confirmation=True,
+                    notes=(
+                        "Resolved from a complete net/gross packing pair."
+                        if complete_pair
+                        else ""
+                    ),
                 ),
             )
 
@@ -2489,7 +2658,12 @@ class ShipmentFactExtractorMixin:
             )
         )
 
-    def _weight_amount_unit_matches(self, line: str) -> list[re.Match[str]]:
+    def _weight_amount_unit_matches(
+        self,
+        line: str,
+        *,
+        allow_unitless: bool = False,
+    ) -> list[re.Match[str]]:
         """Return mass amount/unit matches that are not form-box numbers."""
 
         matches = list(
@@ -2499,10 +2673,29 @@ class ShipmentFactExtractorMixin:
                 re.IGNORECASE,
             )
         )
-        return [
+        filtered = [
             match
             for match in matches
             if not self._amount_match_is_form_box(line, match)
+        ]
+        if filtered or not allow_unitless:
+            return filtered
+        unitless = list(
+            re.finditer(
+                rf"(?P<amount>{self._AMOUNT_PATTERN})(?P<unit>)(?!\s*(?:EUR|USD|GBP|BGN)\b)",
+                line,
+                re.IGNORECASE,
+            )
+        )
+        return [
+            match
+            for match in unitless
+            if not self._amount_match_is_form_box(line, match)
+            and (
+                "," in match.group("amount")
+                or "." in match.group("amount")
+                or len(re.sub(r"\D", "", match.group("amount"))) >= 4
+            )
         ]
 
     @staticmethod
@@ -2537,7 +2730,10 @@ class ShipmentFactExtractorMixin:
             return line
         if self._weight_amount_unit_matches(line):
             return line
-        if not self._weight_amount_unit_matches(following_line):
+        if not self._weight_amount_unit_matches(
+            following_line,
+            allow_unitless=has_net or has_gross,
+        ):
             return line
         return f"{line} {following_line}"
 
@@ -2552,12 +2748,15 @@ class ShipmentFactExtractorMixin:
 
         combined = self._joined_weight_line(line, following_line)
         has_net, has_gross = self._weight_header_flags(combined)
-        amount_matches = self._weight_amount_unit_matches(combined)
+        amount_matches = self._weight_amount_unit_matches(
+            combined,
+            allow_unitless=has_net or has_gross,
+        )
         if has_net and has_gross and len(amount_matches) >= 2:
             first, last = amount_matches[0], amount_matches[-1]
             return [
-                ("net_weight", first.group("amount"), first.group("unit")),
-                ("gross_weight", last.group("amount"), last.group("unit")),
+                ("net_weight", first.group("amount"), first.group("unit") or "KG"),
+                ("gross_weight", last.group("amount"), last.group("unit") or "KG"),
             ]
 
         values: list[tuple[str, str, str]] = []
@@ -2601,7 +2800,7 @@ class ShipmentFactExtractorMixin:
         else:
             key = "gross_weight"
         match = amount_matches[0]
-        return [(key, match.group("amount"), match.group("unit"))]
+        return [(key, match.group("amount"), match.group("unit") or "KG")]
 
     def _weight_value_from_line(
         self,

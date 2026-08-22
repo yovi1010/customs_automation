@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
-from customs_assistant.batch.document_intelligence.models import DocumentType
+from customs_assistant.batch.document_intelligence.models import (
+    CURRENT_SHIPMENT_LINKAGES,
+    DocumentRole,
+    DocumentShipmentLinkage,
+    DocumentType,
+)
 from customs_assistant.batch.document_intelligence.packet_consistency import _FactObservation
 from customs_assistant.batch.document_intelligence.primary_pinning import (
     filenames_match_upload,
@@ -88,6 +93,9 @@ _SAMPLE_WEIGHT_TYPES = frozenset(
         DocumentType.HEALTH_CERTIFICATE,
     }
 )
+_GATED_CURRENT_SHIPMENT_FIELDS = (
+    _GOODS_VALUE_FIELDS | _TRANSPORT_IDENTITY_FIELDS | _WEIGHT_PACKAGE_FIELDS
+)
 _INVOICE_PARTY_TYPES = frozenset(
     {
         DocumentType.COMMERCIAL_INVOICE,
@@ -147,18 +155,71 @@ def checklist_source_rank(
     return 1
 
 
+def source_shipment_linkages(bundle: object) -> dict[str, DocumentShipmentLinkage]:
+    """Map source filenames to shipment linkage for the current packet.
+
+    Args:
+        bundle: Reconciled document bundle.
+
+    Returns:
+        Filename to shipment-linkage mapping. Empty when no entity links exist.
+    """
+
+    from customs_assistant.batch.document_intelligence.models import DocumentBundle
+
+    if not isinstance(bundle, DocumentBundle):
+        return {}
+    mapping: dict[str, DocumentShipmentLinkage] = {}
+    for record in bundle.documents:
+        if record.role == DocumentRole.PRIMARY_GOODS_INVOICE and record.filename:
+            mapping[record.filename] = DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+    records_by_id = {
+        record.document_id or record.segment_id: record
+        for record in bundle.documents
+        if record.document_id or record.segment_id
+    }
+    primary_ids = {
+        record.document_id or record.segment_id
+        for record in bundle.documents
+        if record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        and (record.document_id or record.segment_id)
+    }
+    for link in bundle.entity_graph.links:
+        record = records_by_id.get(link.source_entity_id)
+        if record is None or not record.filename:
+            continue
+        if primary_ids and link.target_entity_id not in primary_ids:
+            continue
+        try:
+            mapping[record.filename] = DocumentShipmentLinkage(link.shipment_linkage)
+        except ValueError:
+            continue
+    if bundle.primary_goods_document:
+        mapping.setdefault(
+            bundle.primary_goods_document,
+            DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT,
+        )
+    return mapping
+
+
 def filter_checklist_observations(
     field_key: str,
     observations: Sequence[_FactObservation],
     *,
     primary_documents: set[str],
+    source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
 ) -> list[_FactObservation]:
     """Return observations allowed to compete on one checklist field."""
 
     allowed = [
         observation
         for observation in observations
-        if _observation_allowed(field_key, observation, primary_documents=primary_documents)
+        if _observation_allowed(
+            field_key,
+            observation,
+            primary_documents=primary_documents,
+            source_linkages=source_linkages,
+        )
     ]
     if field_key in _WEIGHT_PACKAGE_FIELDS:
         preferred = [
@@ -181,9 +242,19 @@ def _observation_allowed(
     observation: _FactObservation,
     *,
     primary_documents: set[str],
+    source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
 ) -> bool:
     document_type = observation.source_document_type
     is_primary = source_is_user_primary(observation.source_document, primary_documents)
+    if (
+        field_key in _GATED_CURRENT_SHIPMENT_FIELDS
+        and source_linkages
+        and not is_primary
+        and observation.source_document not in {"", "bundle"}
+        and observation.source_document in source_linkages
+        and source_linkages[observation.source_document] not in CURRENT_SHIPMENT_LINKAGES
+    ):
+        return False
     if field_key in _GOODS_VALUE_FIELDS:
         if document_type in _NON_GOODS_CURRENCY_TYPES:
             return False

@@ -17,7 +17,12 @@ from customs_assistant.batch.document_intelligence.conflicts import (
     normalize_party_identity,
     party_identities_match,
 )
-from customs_assistant.batch.document_intelligence.models import DocumentType
+from customs_assistant.batch.document_intelligence.models import (
+    CURRENT_SHIPMENT_LINKAGES,
+    DocumentRole,
+    DocumentShipmentLinkage,
+    DocumentType,
+)
 from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.models import EvidenceFact
@@ -183,11 +188,28 @@ class PacketConsistencyReviewer:
         """
 
         observations = _collect_observations(bundle)
+        from customs_assistant.batch.document_intelligence.checklist_field_sources import (
+            source_shipment_linkages,
+        )
+
+        source_linkages = source_shipment_linkages(bundle)
+        primary_documents = {
+            record.filename
+            for record in bundle.documents
+            if record.role == DocumentRole.PRIMARY_GOODS_INVOICE and record.filename
+        }
         issues: list[PacketConsistencyIssue] = []
         issues.extend(self._amount_scope_issues(bundle))
         issues.extend(self._value_issues(bundle))
         issues.extend(self._package_row_issues(bundle))
-        issues.extend(self._weight_issues(observations))
+        issues.extend(
+            self._weight_issues(
+                observations,
+                primary_documents=primary_documents,
+                source_linkages=source_linkages,
+            )
+        )
+        issues.extend(self._net_gross_order_issues(bundle))
         issues.extend(self._origin_issues(bundle, observations))
         issues.extend(self._party_issues(observations))
         issues.extend(self._incoterm_issues(observations))
@@ -533,10 +555,22 @@ class PacketConsistencyReviewer:
                 )
         return issues
 
-    def _weight_issues(self, observations: list[_FactObservation]) -> list[PacketConsistencyIssue]:
+    def _weight_issues(
+        self,
+        observations: list[_FactObservation],
+        *,
+        primary_documents: set[str] | None = None,
+        source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
+    ) -> list[PacketConsistencyIssue]:
         """Return cross-document package mass mismatch issues."""
 
+        from customs_assistant.batch.document_intelligence.checklist_field_sources import (
+            source_is_user_primary,
+        )
+
         issues: list[PacketConsistencyIssue] = []
+        primary_documents = primary_documents or set()
+        source_linkages = source_linkages or {}
         for field_key, issue_id, label in [
             ("package.gross_weight", "weight_mismatch:gross_weight", "Gross weight"),
             ("package.net_weight", "weight_mismatch:net_weight", "Net weight"),
@@ -545,6 +579,12 @@ class PacketConsistencyReviewer:
                 observation
                 for observation in observations
                 if _canonical_field_key(observation.field_key) == field_key
+                and self._observation_is_current_shipment(
+                    observation,
+                    primary_documents=primary_documents,
+                    source_linkages=source_linkages,
+                    source_is_user_primary=source_is_user_primary,
+                )
             ]
             by_document = _numeric_observations_by_document(field_observations)
             if len(by_document) < 2:
@@ -580,6 +620,71 @@ class PacketConsistencyReviewer:
                 )
             )
         return issues
+
+    @staticmethod
+    def _observation_is_current_shipment(
+        observation: _FactObservation,
+        *,
+        primary_documents: set[str],
+        source_linkages: Mapping[str, DocumentShipmentLinkage],
+        source_is_user_primary,
+    ) -> bool:
+        """Return whether a weight observation belongs to the current shipment."""
+
+        if not source_linkages:
+            return True
+        if source_is_user_primary(observation.source_document, primary_documents):
+            return True
+        if observation.source_document in {"", "bundle"}:
+            return True
+        linkage = source_linkages.get(observation.source_document)
+        if linkage is None:
+            return True
+        return linkage in CURRENT_SHIPMENT_LINKAGES
+
+    def _net_gross_order_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[PacketConsistencyIssue]:
+        """Return a review issue when selected net weight is not below gross."""
+
+        packages = bundle.declaration_facts.packages
+        if packages.net_weight is None or packages.gross_weight is None:
+            return []
+        net_obs = _numeric_observations_by_document(
+            _observations_from_declaration_fact(packages.net_weight)
+        )
+        gross_obs = _numeric_observations_by_document(
+            _observations_from_declaration_fact(packages.gross_weight)
+        )
+        if not net_obs or not gross_obs:
+            return []
+        net_amount = net_obs[0].amount
+        gross_amount = gross_obs[0].amount
+        if net_amount < gross_amount:
+            return []
+        observations = [
+            *[item.observation for item in net_obs],
+            *[item.observation for item in gross_obs],
+        ]
+        return [
+            _build_issue(
+                issue_id="weight_mismatch:net_not_less_than_gross",
+                severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                issue_type=PacketConsistencyIssueType.WEIGHT_MISMATCH,
+                field_keys=["package.net_weight", "package.gross_weight"],
+                observations=observations,
+                explanation="Selected net weight is not less than selected gross weight.",
+                suggested_action=(
+                    "Confirm net and gross mass on the current-shipment packing "
+                    "or transport documents before using them on the declaration."
+                ),
+                evidence_snippets=[
+                    _amount_snippet("package.net_weight", net_amount, unit="kg"),
+                    _amount_snippet("package.gross_weight", gross_amount, unit="kg"),
+                ],
+            )
+        ]
 
     def _origin_issues(
         self,

@@ -1711,6 +1711,21 @@ def test_reconcile_documents_marks_unrelated_support_documents_review_only():
             ),
             DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT, file_id=22),
             DocumentInput(filename="orange_invoice.pdf", text=BG_INVOICE_TEXT, file_id=23),
+            DocumentInput(
+                filename="unrelated_bl.pdf",
+                file_id=24,
+                text=(
+                    "BILL OF LADING\n"
+                    "Shipper: OTHER SUPPLIER GMBH\n"
+                    "Ocean vessel MSC ANYWHERE\n"
+                    "NET WEIGHT : 24750.0000 KGS\n"
+                    "GROSS WEIGHT : 25330.500 KGS\n"
+                    "990 BAGS\n"
+                ),
+                confirmed_document_type=DocumentType.BILL_OF_LADING,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+                reviewer_confirmed=True,
+            ),
         ]
     )
 
@@ -1725,6 +1740,18 @@ def test_reconcile_documents_marks_unrelated_support_documents_review_only():
         "upload:23": "rejected",
     }
     assert all(link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,) for link in support_links.values())
+
+    bl_link = next(link for link in bundle.entity_graph.links if link.source_entity_id == "upload:24")
+    assert bl_link.decision.value == "rejected"
+    assert bl_link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,)
+    net = bundle.declaration_facts.packages.net_weight
+    if net is not None:
+        assert "24750" not in str(net.value).replace(" ", "")
+        assert "unrelated_bl.pdf" not in {anchor.source_document for anchor in net.anchors}
+    vessel = bundle.declaration_facts.transport.vessel_or_vehicle
+    if vessel is not None:
+        assert "MSC" not in str(vessel.value).upper()
+        assert "unrelated_bl.pdf" not in {anchor.source_document for anchor in vessel.anchors}
 
     scoped_context = bundle.origin_supporting_context_for_primary()
     assert scoped_context.get("country_of_dispatch") is None

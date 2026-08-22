@@ -1995,6 +1995,19 @@ class DocumentReconciler(
             graph_entities=graph_entities,
             declaration_facts=declaration_facts,
         )
+        self._scrub_non_current_shipment_declaration_facts(
+            declaration_facts,
+            document_records,
+            primary_record,
+            entity_links,
+        )
+        self._sync_evidence_from_declaration_facts(
+            declaration_facts,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+            overwrite_missing=True,
+        )
         charge_entities, charge_links, charge_allocations = self._build_charge_graph(
             document_records,
             child_bundles,

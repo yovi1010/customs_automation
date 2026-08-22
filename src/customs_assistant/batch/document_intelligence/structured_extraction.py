@@ -1320,7 +1320,7 @@ class DocumentObjectExtractionAgent:
             role = self._layout_column_role(column)
             if role is not None:
                 roles.setdefault(role, []).append(index)
-        if "description" in roles and ("line_value" in roles or "unit_price" in roles):
+        if self._layout_table_roles_are_bindable(roles):
             return min(rows), roles
 
         for row_index, cells in list(rows.items())[:5]:
@@ -1329,9 +1329,75 @@ class DocumentObjectExtractionAgent:
                 role = self._layout_column_role(str(getattr(cell, "text", "") or ""))
                 if role is not None:
                     detected.setdefault(role, []).append(int(getattr(cell, "column_index", 0)))
-            if "description" in detected and ("line_value" in detected or "unit_price" in detected):
+            if self._layout_table_roles_are_bindable(detected):
                 return row_index, detected
         return None, {}
+
+    @staticmethod
+    def _layout_table_roles_are_bindable(roles: dict[str, list[int]]) -> bool:
+        """Return whether a table can bind invoice lines or packing masses."""
+
+        has_identity = any(
+            role in roles for role in ("description", "identifier", "net_weight", "gross_weight")
+        )
+        has_measure = any(
+            role in roles
+            for role in (
+                "net_weight",
+                "gross_weight",
+                "quantity",
+                "line_value",
+                "unit_price",
+            )
+        )
+        return has_identity and has_measure
+
+    def _layout_table_weight_fields(self, table: OcrLayoutTable) -> list[tuple[str, str, str]]:
+        """Return package net/gross fields from a layout table, preferring TOTAL."""
+
+        rows: dict[int, list[object]] = {}
+        for cell in table.cells:
+            rows.setdefault(cell.row_index, []).append(cell)
+        if not rows:
+            return []
+        sorted_rows = {
+            index: sorted(cells, key=lambda cell: int(getattr(cell, "column_index", 0)))
+            for index, cells in sorted(rows.items())
+        }
+        header_index, roles = self._layout_table_roles(table, sorted_rows)
+        if header_index is None:
+            return []
+        if "net_weight" not in roles and "gross_weight" not in roles:
+            return []
+        candidate_rows: list[tuple[int, dict[int, str]]] = []
+        total_rows: list[tuple[int, dict[int, str]]] = []
+        for row_index, cells in sorted_rows.items():
+            if row_index == header_index:
+                continue
+            by_column = {
+                int(getattr(cell, "column_index", 0)): str(getattr(cell, "text", "") or "").strip()
+                for cell in cells
+            }
+            joined = " ".join(text for text in by_column.values() if text)
+            if re.search(r"\btotal\b", joined, flags=re.IGNORECASE):
+                total_rows.append((row_index, by_column))
+            else:
+                candidate_rows.append((row_index, by_column))
+        selected = total_rows[-1][1] if total_rows else (candidate_rows[-1][1] if candidate_rows else None)
+        if selected is None:
+            return []
+        excerpt = " ".join(text for text in selected.values() if text)
+        fields: list[tuple[str, str, str]] = []
+        for role, key in (("net_weight", "package.net_weight"), ("gross_weight", "package.gross_weight")):
+            raw = self._layout_first_cell_text(selected, roles, role)
+            if not raw:
+                continue
+            amount = self._parse_layout_decimal(raw)
+            if amount is None:
+                continue
+            unit = self._unit_from_quantity_text(raw) or "KG"
+            fields.append((key, f"{amount} {unit}", excerpt or raw))
+        return fields
 
     @staticmethod
     def _layout_column_role(text: str) -> str | None:
@@ -1745,6 +1811,17 @@ class DocumentObjectExtractionAgent:
             ):
                 append_field("invoice.total_amount", self._money_text_from_layout(line), line, 0.9)
 
+        for index, line in enumerate(lines):
+            if not re.match(r"^\s*total\b", line, flags=re.IGNORECASE):
+                continue
+            if self._money_text_from_layout(line):
+                append_field("invoice.total_amount", self._money_text_from_layout(line), line, 0.9)
+                continue
+            following = " ".join(lines[index + 1 : index + 5])
+            money = self._last_money_text_from_layout(following)
+            if money:
+                append_field("invoice.total_amount", money, f"{line} {following}", 0.9)
+
         if not any(value.key == "currency.transaction_currency" for value in fields):
             currency = next((item.currency for item in line_items if item.currency), None)
             if currency:
@@ -1766,6 +1843,10 @@ class DocumentObjectExtractionAgent:
                     0.82,
                     value_origin=FieldValueOrigin.CALCULATED,
                 )
+        for page in artifact.pages:
+            for table in page.tables:
+                for key, value, excerpt in self._layout_table_weight_fields(table):
+                    append_field(key, value, excerpt, 0.9)
         return fields, totals
 
     @staticmethod
@@ -1892,6 +1973,27 @@ class DocumentObjectExtractionAgent:
             if evidence is not None:
                 return f"{amount_match.group(0).strip()} {evidence.code}"
         return None
+
+    @classmethod
+    def _last_money_text_from_layout(cls, text: str) -> str | None:
+        """Return the last visible money token, used for TOTAL footer rows."""
+
+        matches = list(
+            re.finditer(
+                r"(?:(?P<currency>EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|ZAR|PEN|€|£|\$)\s*(?P<amount>\d[\d\s.,]*\d)"
+                r"|(?P<amount2>\d[\d\s.,]*\d)\s*(?P<currency2>EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|ZAR|PEN|€|£|\$))",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
+        if not matches:
+            return None
+        match = matches[-1]
+        currency = match.group("currency") or match.group("currency2")
+        amount = match.group("amount") or match.group("amount2")
+        if not currency or not amount:
+            return None
+        return f"{amount.strip()} {cls._normalize_layout_currency(currency)}"
 
     @staticmethod
     def _currency_from_layout_text(text: str) -> str | None:

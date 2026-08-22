@@ -111,10 +111,21 @@ class InvoiceFactExtractorMixin:
         line_number: int,
         language_codes: list[str],
         currency_hint: str | None = None,
+        following_line: str = "",
     ) -> None:
         """Extract invoice amount and currency facts."""
 
         amount_text = self._amount_text_from_line(line)
+        is_total_label = self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "total_labels"),
+        )
+        joined_total_line = line
+        if not amount_text and is_total_label and following_line:
+            following_amount = self._amount_text_from_line(following_line)
+            if following_amount:
+                amount_text = following_amount
+                joined_total_line = f"{line} {following_line}"
         if self._line_has_any_label(line, group_aliases(language_codes, "freight_signals")):
             return
         if self._line_has_measurement_context(line) and not amount_text:
@@ -272,12 +283,26 @@ class InvoiceFactExtractorMixin:
                 label="Invoice total amount",
                 filename=filename,
                 source_type=source_type,
-                line=line,
+                line=joined_total_line,
                 line_number=line_number,
                 confidence=reconciler_confidence("invoice_amount"),
                 material=True,
                 requires_confirmation=True,
             )
+            if bundle.invoice.goods_value is None and joined_total_line != line:
+                bundle.invoice.goods_value = self._make_declaration_fact(
+                    key="invoice.goods_value",
+                    category=DeclarationFactCategory.INVOICE,
+                    value=amount_text,
+                    label="Goods value",
+                    filename=filename,
+                    source_type=source_type,
+                    line=joined_total_line,
+                    line_number=line_number,
+                    confidence=reconciler_confidence("invoice_amount"),
+                    material=True,
+                    requires_confirmation=True,
+                )
         if bundle.currencies.transaction_currency is None:
             bundle.currencies.transaction_currency = self._make_declaration_fact(
                 key="currency.transaction_currency",

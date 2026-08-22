@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from customs_assistant.batch.document_intelligence.checklist_field_sources import (
     checklist_source_rank,
     filter_checklist_observations,
+    source_shipment_linkages,
 )
 from customs_assistant.batch.document_intelligence.conflicts import (
     party_identities_match,
@@ -28,6 +29,7 @@ from customs_assistant.batch.document_intelligence.conflicts import (
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentRole,
+    DocumentShipmentLinkage,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReport,
@@ -403,6 +405,7 @@ def build_packet_comparison_matrix(
         for record in bundle.documents
         if record.role == DocumentRole.PRIMARY_GOODS_INVOICE and record.filename
     }
+    source_linkages = source_shipment_linkages(bundle)
     selected_values = selected_values or {}
 
     fields: list[PacketComparisonField] = []
@@ -414,6 +417,7 @@ def build_packet_comparison_matrix(
                 issue_ids=issue_ids,
                 primary_documents=primary_documents,
                 selected_value=selected_values.get(spec.field_key, ""),
+                source_linkages=source_linkages,
             )
         )
 
@@ -438,6 +442,7 @@ def _build_field(
     issue_ids: list[str],
     primary_documents: set[str],
     selected_value: str,
+    source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
 ) -> PacketComparisonField:
     """Build one checklist field comparison from packet observations."""
 
@@ -450,6 +455,7 @@ def _build_field(
             and spec.normalizer(observation.value)
         ],
         primary_documents=primary_documents,
+        source_linkages=source_linkages,
     )
     related_issue_ids = [
         issue_id

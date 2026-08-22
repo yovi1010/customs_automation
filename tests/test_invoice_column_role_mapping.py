@@ -80,6 +80,49 @@ def test_layout_and_goods_column_roles_match_multilingual_invoice_headers(
 @pytest.mark.parametrize(
     ("header", "expected_role"),
     [
+        ("13) Net-weight", "net_weight"),
+        ("14) Gross-weight", "gross_weight"),
+    ],
+)
+def test_numbered_box_headers_resolve_to_weight_roles(
+    header: str,
+    expected_role: str,
+) -> None:
+    """Numbered packing-list boxes bind to net/gross column roles."""
+
+    assert DocumentObjectExtractionAgent._layout_column_role(header) == expected_role
+
+
+def test_packing_list_layout_table_without_price_binds_weights() -> None:
+    """Packing tables with net/gross columns bind masses without a price column."""
+
+    agent = DocumentObjectExtractionAgent(enabled=False, repair_enabled=False)
+    artifact = _invoice_layout_artifact(
+        table_id="packing-weights",
+        headers=["Description", "13) Net-weight", "14) Gross-weight"],
+        row=["HOSTALEN CRP100 BLACK", "23375", "23923"],
+    )
+    table = artifact.pages[0].tables[0]
+    header_index, roles = agent._layout_table_roles(table, _rows_from_table(table))
+
+    assert header_index == 0
+    assert "net_weight" in roles
+    assert "gross_weight" in roles
+
+    extraction = agent.extract_from_layout_artifact(
+        artifact,
+        filename="packing_list.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        source_type="synthetic_ocr_layout",
+    )
+    values = {field.key: str(field.value) for field in [*extraction.fields, *extraction.totals]}
+    assert "23375" in values.get("package.net_weight", "")
+    assert "23923" in values.get("package.gross_weight", "")
+
+
+@pytest.mark.parametrize(
+    ("header", "expected_role"),
+    [
         ("HS Code", "hs_code"),
         ("CN code", "hs_code"),
         ("TARIC", "hs_code"),

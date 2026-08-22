@@ -201,6 +201,14 @@ class DocumentShipmentLinkage(StrEnum):
     UNLINKED_REVIEW_ONLY = "unlinked_review_only"
 
 
+CURRENT_SHIPMENT_LINKAGES = frozenset(
+    {
+        DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT,
+        DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT,
+    }
+)
+
+
 class DocumentEvidenceUse(StrEnum):
     """Customs workflows allowed to consume a linked supporting document."""
 

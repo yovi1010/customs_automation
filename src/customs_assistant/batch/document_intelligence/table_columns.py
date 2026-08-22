@@ -373,7 +373,8 @@ def normalize_table_column_header(header: str) -> str:
 
     folded = unicodedata.normalize("NFKD", header.casefold()).translate(_CHAR_FOLD)
     without_marks = "".join(char for char in folded if not unicodedata.combining(char))
-    return re.sub(r"[_\W]+", " ", without_marks, flags=re.UNICODE).strip()
+    without_box = re.sub(r"^\s*\d{1,2}\)\s*", "", without_marks)
+    return re.sub(r"[_\W]+", " ", without_box, flags=re.UNICODE).strip()
 
 
 def _effective_language_codes(language_codes: Iterable[str] | None) -> tuple[str, ...]:

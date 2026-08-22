@@ -2625,9 +2625,8 @@ class GoodsExtractorMixin:
         lowered = window.casefold()
         has_description = bool(re.search(r"\bdescription\s+of\s+goods\b|\bgoods\s+description\b", lowered))
         has_quantity = bool(re.search(r"\bquantity\b|\bqty\b", lowered))
-        has_unit_price = bool(re.search(r"\bunit[-\s]*price\b|\bunit\s+price\b", lowered))
         has_amount = bool(re.search(r"\bamount\b|\bline\s+value\b|\btotal\b", lowered))
-        if not (has_description and has_quantity and has_unit_price and has_amount):
+        if not (has_description and has_quantity and has_amount):
             return None
 
         last_header_index = start_index
@@ -4423,8 +4422,7 @@ class GoodsExtractorMixin:
         quantity = self._parse_quantity_amount(match.group("qty"), unit)
         return quantity, unit
 
-    @staticmethod
-    def _rightmost_quantity_unit_match(text: str) -> re.Match[str] | None:
+    def _rightmost_quantity_unit_match(self, text: str) -> re.Match[str] | None:
         """Return the rightmost quantity/unit pair from text."""
 
         unit_pattern = (
