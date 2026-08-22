@@ -3578,6 +3578,7 @@ class ReconcilerMergingMixin:
                 if packing_like
                 else transport_conflict or quantity_conflict or package_count_conflict
             ),
+            product_mismatch=product_mismatch,
         )
         source_id = support_record.document_id or support_record.segment_id
         target_id = primary_record.document_id or primary_record.segment_id
@@ -3848,6 +3849,7 @@ class ReconcilerMergingMixin:
         shared_goods: bool,
         shared_quantities: bool,
         transport_conflict: bool = False,
+        product_mismatch: bool = False,
     ) -> DocumentShipmentLinkage:
         """Classify a support document's shipment relationship."""
 
@@ -3857,7 +3859,7 @@ class ReconcilerMergingMixin:
             DocumentType.WEIGHT_CERTIFICATE,
         }
         if packing_like:
-            if applicability == DocumentLinkApplicability.UNLINKED and not shared_goods:
+            if product_mismatch and applicability != DocumentLinkApplicability.LINKED:
                 return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
             if transport_conflict and applicability != DocumentLinkApplicability.LINKED:
                 if shared_goods and not has_strong_link:
@@ -4108,12 +4110,21 @@ class ReconcilerMergingMixin:
     ) -> None:
         """Move an unauthorized selected fact to alternatives and try a replacement."""
 
+        expected_key = {
+            "net_weight": "package.net_weight",
+            "gross_weight": "package.gross_weight",
+            "package_count": "package.package_count",
+            "total_amount": "invoice.total_amount",
+            "goods_value": "invoice.goods_value",
+            "mode": "transport.mode",
+            "vessel_or_vehicle": "transport.vessel_or_vehicle",
+            "route_from": "transport.route_from",
+            "route_to": "transport.route_to",
+        }[field_name]
         fact = getattr(group, field_name, None)
-        if not isinstance(fact, DeclarationFact):
+        if isinstance(fact, DeclarationFact) and self._fact_has_authorized_source(fact, authorized):
             return
-        if self._fact_has_authorized_source(fact, authorized):
-            return
-        if not any(
+        if isinstance(fact, DeclarationFact) and not any(
             self._declaration_fact_dedup_key(existing) == self._declaration_fact_dedup_key(fact)
             for existing in declaration_facts.alternatives
         ):
@@ -4122,7 +4133,7 @@ class ReconcilerMergingMixin:
             (
                 alternative
                 for alternative in declaration_facts.alternatives
-                if alternative.key == fact.key
+                if alternative.key == (fact.key if isinstance(fact, DeclarationFact) else expected_key)
                 and self._fact_has_authorized_source(alternative, authorized)
             ),
             None,

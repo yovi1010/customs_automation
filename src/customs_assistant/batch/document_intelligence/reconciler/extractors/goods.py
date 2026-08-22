@@ -4429,10 +4429,9 @@ class GoodsExtractorMixin:
             r"pcs?|pieces?|units?|kg|kgs|g|grammes?|grams?|l|litres?|liters?|"
             r"mt|tonnes?|tons?|boxes|cartons?|sets?|pairs?|dozen|m2|m3"
         )
-        amount = self._AMOUNT_PATTERN
         matches = list(
             re.finditer(
-                rf"(?P<qty>{amount})\s*(?P<unit>{unit_pattern})\b",
+                rf"(?<![\d.,])(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>{unit_pattern})\b",
                 text,
                 re.IGNORECASE,
             )

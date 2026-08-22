@@ -96,6 +96,10 @@ _LINE_AMOUNT_SCOPE_RE = re.compile(
     r"\b(?:line|item|row|unit)\s+(?:amount|price|total|value)\b",
     flags=re.IGNORECASE,
 )
+_TOTAL_FOOTER_LABEL_RE = re.compile(
+    r"^(?:invoice\s+)?total(?:\s+(?:amount|invoice|due|payable))?\s*[:.]?\s*$",
+    flags=re.IGNORECASE,
+)
 
 
 class InvoiceFactExtractorMixin:
@@ -121,7 +125,10 @@ class InvoiceFactExtractorMixin:
             group_aliases(language_codes, "total_labels"),
         )
         joined_total_line = line
-        if not amount_text and is_total_label and following_line:
+        if not amount_text and following_line and (
+            _TOTAL_FOOTER_LABEL_RE.match(line.strip())
+            or _DOCUMENT_TOTAL_SCOPE_RE.search(line)
+        ):
             following_amount = self._amount_text_from_line(following_line)
             if following_amount:
                 amount_text = following_amount
