@@ -368,13 +368,22 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _env_log_content_mode() -> LogContentMode:
-    """Read the configured log-content mode with a safe fallback."""
+    """Read the configured log-content mode with a safe fallback.
 
-    raw = (os.getenv("CUSTOMS_LOG_CONTENT_MODE") or LogContentMode.DEFAULT.value).strip().lower()
-    try:
-        return LogContentMode(raw)
-    except ValueError:
-        return LogContentMode.DEFAULT
+    Local development defaults to forensic prompt logging so LLM traces are
+    visible in the log file. Production stays fail-closed unless both forensic
+    flags are set explicitly.
+    """
+
+    raw = os.getenv("CUSTOMS_LOG_CONTENT_MODE")
+    if raw:
+        try:
+            return LogContentMode(raw.strip().lower())
+        except ValueError:
+            return LogContentMode.DEFAULT
+    if resolve_deployment_environment() is DeploymentEnvironment.DEVELOPMENT:
+        return LogContentMode.LOCAL_FORENSIC_DEBUG
+    return LogContentMode.DEFAULT
 
 
 def _env_optional_int(name: str) -> int | None:
@@ -804,7 +813,10 @@ class CustomsConfig(BaseModel):
     )
     log_content_mode: LogContentMode = Field(default_factory=_env_log_content_mode)
     local_forensic_debug_enabled: bool = Field(
-        default_factory=lambda: _env_bool("CUSTOMS_LOCAL_FORENSIC_DEBUG", False)
+        default_factory=lambda: _env_bool(
+            "CUSTOMS_LOCAL_FORENSIC_DEBUG",
+            resolve_deployment_environment() is DeploymentEnvironment.DEVELOPMENT,
+        )
     )
     safe_debug_snippet_chars: int = Field(
         default_factory=lambda: _env_int("CUSTOMS_SAFE_DEBUG_SNIPPET_CHARS", 160),

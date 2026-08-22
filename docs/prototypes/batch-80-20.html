@@ -167,6 +167,150 @@
     .log-line:last-child { border-bottom: 0; }
     .log-line.is-pending { opacity: .4; }
 
+    .grid-scan {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr;
+      gap: 24px;
+      align-items: stretch;
+    }
+    .card-h {
+      padding: 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card-h h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+    }
+    .doc-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      min-height: 52px;
+    }
+    .doc-row:last-child { border-bottom: 0; }
+    .doc-file {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 0;
+    }
+    .doc-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      background: #FEF2F2;
+      color: #B91C1C;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .doc-name {
+      font-weight: 500;
+      color: var(--ink);
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .doc-aside {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-shrink: 0;
+      min-width: 168px;
+    }
+    .doc-state {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .doc-state.is-processing { color: var(--action); font-weight: 500; }
+    .doc-result { animation: pop-in .18s ease-out; }
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid #BFDBFE;
+      border-top-color: var(--action);
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+    }
+    .check {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--ok-bg);
+      color: var(--ok-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      animation: pop-in .18s ease-out;
+    }
+    .scan-summary {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+    }
+    .scan-summary.is-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .scan-summary.is-ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .scan-summary .msg { flex: 1; font-size: 13px; line-height: 1.45; }
+    .facts-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .fact-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .fact-value {
+      font-size: 13px;
+      color: var(--ink);
+      margin-top: 4px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .skel {
+      height: 12px;
+      border-radius: 4px;
+      background: linear-gradient(90deg, #E2E8F0 0%, #F1F5F9 45%, #E2E8F0 100%);
+      background-size: 200% 100%;
+      animation: shimmer 1.2s ease-in-out infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pop-in {
+      from { transform: scale(.72); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner, .skel, .check, .doc-result { animation: none; }
+    }
+
     .conflict { overflow: hidden; }
     .conflict-h { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
     .compare {
@@ -335,7 +479,7 @@
     .matched:last-child { border-bottom: 0; }
 
     @media (max-width: 900px) {
-      .grid-2, .grid-3, .compare { grid-template-columns: 1fr; }
+      .grid-2, .grid-3, .grid-scan, .compare { grid-template-columns: 1fr; }
       .sheet { width: 100%; }
     }
   </style>
@@ -482,42 +626,99 @@
       `;
     }
 
+    function extractedFacts() {
+      return [
+        { after: 0, label: "Продавач", value: "Anatolia Chemicals A.Ş., Fulya Mah. Büyükdere Cad. Torun Center D Blok No:74D, Şişli, Istanbul, Türkiye" },
+        { after: 0, label: "Купувач", value: "Balkan Polymers AD" },
+        { after: 0, label: "Описание на стоките", value: "S-PVC resin grade K-67, несмесен, гранули" },
+        { after: 0, label: "Стойност на фактурата", value: "EUR 21 985,00" },
+        { after: 0, label: "Условия на доставка", value: "FCA Istanbul" },
+        { after: 2, label: "Вид транспорт", value: "Шосе" },
+        { after: 2, label: "Превозно средство (номер)", value: "34 ABC 198" },
+        { after: 4, label: "Товар до граница", value: "EUR 990,00" },
+      ];
+    }
+
+    function checkMark() {
+      return `<span class="check" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2 5.2 4.1 7.4 8 2.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+    }
+
+    function docRowHtml(file, status) {
+      const isPrimary = file.id === state.primary;
+      let aside = "";
+      if (status === "pending") {
+        aside = `<div class="doc-aside"><div class="doc-state">Изчаква...</div></div>`;
+      } else if (status === "processing") {
+        aside = `<div class="doc-aside"><div class="doc-state is-processing"><span class="spinner"></span> OCR и анализ...</div></div>`;
+      } else {
+        const badgeCls = file.unknown ? "badge-warn" : isPrimary ? "badge-info" : "badge-muted";
+        aside = `<div class="doc-aside">${checkMark()}<div class="doc-result"><span class="badge ${badgeCls}">${file.type}</span></div></div>`;
+      }
+      return `<div class="doc-row">
+        <div class="doc-file">
+          <span class="doc-icon" aria-hidden="true">PDF</span>
+          <div class="doc-name">${file.name}</div>
+        </div>
+        ${aside}
+      </div>`;
+    }
+
     function screenScan() {
-      const log = scanLog();
-      const n = state.scanStep || log.length;
-      const vis = log.slice(0, n);
-      const pending = log.slice(n);
-      const tagCls = (t) => t === "Различие" || t === "Неопределен" ? "badge-warn" : t === "Липсва" ? "badge-err" : "badge-ok";
-      const done = n >= log.length;
-      const note = done && hasDiffs()
-        ? `<div class="banner banner-warn" style="margin-top:12px">Има различия за преглед. TARIC и мито се предлагат след като изберете стойностите — върху черновата.</div>`
-        : done
-          ? `<div class="banner banner-ok" style="margin-top:12px">Няма различия. Отворете черновата. TARIC, произход и стойност са предложения за преглед там.</div>`
-          : "";
+      const list = files();
+      const doneCount = Math.min(state.scanStep || 0, list.length);
+      const allDone = doneCount >= list.length && list.length > 0;
+      const facts = extractedFacts();
+      const revealed = facts.filter(f => doneCount > f.after);
+      const rows = list.map((file, index) => {
+        let status = "pending";
+        if (index < doneCount) status = "done";
+        else if (index === doneCount && !allDone) status = "processing";
+        return docRowHtml(file, status);
+      }).join("");
+
+      let summary = "";
+      if (allDone) {
+        if (hasDiffs()) {
+          const msg = state.path === "unknown"
+            ? "Сравнени 14 полета. 11 съвпадат. 3 се различават. 1 липсва. 1 документ е неопределен."
+            : "Сравнени 14 полета. 11 съвпадат. 3 се различават. 1 липсва.";
+          summary = `<div class="scan-summary is-warn"><div class="msg">${msg}</div><button class="btn btn-primary" onclick="afterScan()">Към различията</button></div>`;
+        } else {
+          summary = `<div class="scan-summary is-ok"><div class="msg">Сравнени 14 полета в ${list.length} документа. Съвпадат.</div><button class="btn btn-primary" onclick="afterScan()">Към черновата</button></div>`;
+        }
+      }
+
+      const factBlocks = revealed.map(f => `<div class="fact"><div class="fact-label">${f.label}</div><div class="fact-value">${f.value}</div></div>`).join("");
+      const skeletonCount = allDone ? 0 : Math.max(3, 6 - revealed.length);
+      const widths = [40, 55, 70, 48, 62, 36];
+      const skeletons = Array.from({ length: skeletonCount }, (_, i) => `
+        <div class="fact">
+          <div class="skel" style="width:${widths[i % widths.length]}%;height:10px;margin-bottom:8px"></div>
+          <div class="skel" style="width:${Math.min(92, widths[i % widths.length] + 28)}%;height:13px"></div>
+        </div>`).join("");
+
+      const headerMeta = allDone
+        ? `<span class="badge badge-ok">Готово</span>`
+        : `<span class="muted" style="font-size:12px;font-weight:500">${doneCount} / ${list.length}</span>`;
+
       return `
         <h1>Агентът чете пакета</h1>
         <p class="lead">Класифицира всеки файл и извлича факти за съпоставка. Не потвърждавате страница по страница. Митническите предложения идват в черновата.</p>
-        <div class="grid-2">
-          <div class="card pad">
-            <div class="label" style="margin-bottom:8px">Дейност</div>
-            ${vis.map(l => `<div class="log-line"><span class="mono muted">${l.t}</span><span>${l.text}</span><span class="badge ${tagCls(l.tag)}">${l.tag}</span></div>`).join("")}
-            ${pending.map(l => `<div class="log-line is-pending"><span class="mono muted">${l.t}</span><span>${l.text}</span><span class="badge badge-muted">На опашка</span></div>`).join("")}
-            ${note}
-          </div>
-          <div class="stack">
-            <div class="card pad">
-              <div class="label">Видове документи</div>
-              ${files().map(f => `<div class="file-row" style="padding:8px 0"><div style="flex:1"><div style="font-weight:600;color:var(--ink)">${f.name}</div><div class="muted">${f.type}</div></div>${f.id==="inv"?'<span class="badge badge-info">Основна</span>':f.unknown?'<span class="badge badge-warn">Неопределен</span>':'<span class="badge badge-muted">Поддържащ</span>'}</div>`).join("")}
+        <div class="grid-scan">
+          <div class="card">
+            <div class="card-h">
+              <h3>Обработка на документи</h3>
+              ${headerMeta}
             </div>
-            <div class="card pad">
-              <div class="label">Извлечено</div>
-              <div class="kv" style="margin-top:8px">
-                <div class="k">Продавач</div><div>Anatolia Chemicals A.Ş.</div>
-                <div class="k">Купувач</div><div>Balkan Polymers AD</div>
-                <div class="k">Стока</div><div>S-PVC resin grade K-67</div>
-                <div class="k">Фактура</div><div>EUR 21 985 · FCA Istanbul</div>
-                <div class="k">Товар до граница</div><div>EUR 990</div>
-              </div>
+            <div>${rows}</div>
+            ${summary}
+          </div>
+          <div class="card">
+            <div class="card-h">
+              <h3>Извлечени ключови данни</h3>
+            </div>
+            <div class="facts-body">
+              ${factBlocks}${skeletons}
             </div>
           </div>
         </div>
@@ -865,11 +1066,13 @@
         state.scanStep = 0;
         const tick = () => {
           if (state.screen !== "scan") return;
-          state.scanStep = Math.min(scanLog().length, state.scanStep + 1);
+          const total = files().length;
+          if (state.scanStep >= total) return;
+          state.scanStep += 1;
           render();
-          if (state.scanStep < scanLog().length) setTimeout(tick, 380);
+          if (state.scanStep < total) setTimeout(tick, 580);
         };
-        setTimeout(tick, 150);
+        setTimeout(tick, 580);
       }
       render();
     }

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from fasthtml.common import H1, A, Button, Div, Input, Label, P, Span, Strong
 
 from app.i18n import get_lang, t
+from app.pages.batch_flow.scan import source_filename
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_footer,
@@ -34,12 +35,13 @@ def _field_label(field_item: object) -> str:
 
 
 def _source_card(source: object) -> object:
-    pages = getattr(source, "page_range", None) or []
+    raw_name = str(getattr(source, "source_document", "") or "")
+    pages = list(getattr(source, "page_range", None) or [])
     page_suffix = f" · {t('flow.diffs_page')} {pages[0]}" if pages else ""
     suggested = bool(getattr(source, "suggested", False))
     return Div(
         Div(
-            f"{getattr(source, 'source_document', '')}{page_suffix}",
+            f"{source_filename(raw_name)}{page_suffix}",
             cls="doc",
         ),
         Div(str(getattr(source, "value_text", "") or "—"), cls="val"),

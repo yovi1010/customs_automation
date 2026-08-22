@@ -48,11 +48,13 @@ from app.pages.batch_flow.scan import (
     build_scan_view,
     render_flow_scan_page,
     render_scan_log_panel,
+    source_filename,
 )
 from app.pages.batch_flow.upload import render_flow_file_list, render_flow_upload_page
 from app.routes.batch_flow_resolution import (
     apply_diff_value_pick,
     comparison_matrix_for_job,
+    ensure_job_packet_review_state,
 )
 from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.document_intelligence.review_commands import (
@@ -121,7 +123,13 @@ def _unknown_document_cards(job: BatchJob) -> tuple[UnknownDocumentCard, ...]:
         cards.append(
             UnknownDocumentCard(
                 document_id=document_id,
-                filename=str(getattr(record, "filename", "") or document_id),
+                filename=source_filename(
+            str(
+                getattr(record, "parent_filename", "")
+                or getattr(record, "filename", "")
+                or document_id
+            )
+        ),
                 chosen_role=chosen.get(document_id, "ignore"),
             )
         )
@@ -146,6 +154,41 @@ def _ocr_file_states(appmain, files: list[dict[str, object]]) -> tuple[tuple[str
             )
         )
     return tuple(states)
+
+
+def _agentic_finalization_form(
+    appmain,
+    files: list[dict[str, object]],
+    review_state: dict[int, dict[str, object]],
+) -> tuple[dict[str, object], str]:
+    """Build the confirm-form snapshot the packet finalizer expects.
+
+    The old OCR panel posted ``document_file_id`` and the primary invoice OCR
+    text. The agentic flow has no such panel, so this reconstructs those
+    fields from the reviewer-selected primary upload and the OCR cache.
+
+    Returns:
+        Form snapshot and primary OCR text.
+    """
+
+    form_snapshot: dict[str, object] = {
+        "field_review_state_json": json.dumps(
+            review_state,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    }
+    primary = appmain._explicit_primary_batch_file(files)
+    primary_id = appmain._batch_row_id(primary) if primary is not None else None
+    ocr_text = ""
+    if primary_id is not None:
+        form_snapshot["document_file_id"] = str(primary_id)
+        filename = str(appmain._batch_row_value(primary, "filename", "") or "")
+        if filename:
+            form_snapshot["document_filename"] = filename
+        ocr_text = str(appmain._ocr_cache.get(primary_id, "") or "")
+    return form_snapshot, ocr_text
 
 
 def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) -> str | None:
@@ -184,6 +227,10 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         review_state[file_id] = fields
     appmain._persist_review_state(session_id, files, review_state)
     files = list(appmain.get_session_batch_files(session_id))
+    # OCR may persist artifact refs after the first file snapshot. Bind drafts
+    # on the fresh rows so invoice-build has a complete artifact/draft pair.
+    appmain._persist_review_state(session_id, files, review_state)
+    files = list(appmain.get_session_batch_files(session_id))
 
     stored_origin = session.get(appmain._BATCH_ORIGIN_CONFIG_SESSION_KEY)
     origin_config = dict(stored_origin) if isinstance(stored_origin, dict) else {}
@@ -192,15 +239,8 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         {},
         fallback=stored_regulatory if isinstance(stored_regulatory, dict) else None,
     )
-    form_snapshot: dict[str, object] = {
-        "field_review_state_json": json.dumps(
-            review_state,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-    }
-    packet_input_hash = appmain._confirmed_packet_hash(files, form_snapshot, "")
+    form_snapshot, ocr_text = _agentic_finalization_form(appmain, files, review_state)
+    packet_input_hash = appmain._confirmed_packet_hash(files, form_snapshot, ocr_text)
     idempotency_key = appmain._confirmed_intake_idempotency_key(
         packet_input_hash=packet_input_hash,
         origin_config=origin_config,
@@ -226,7 +266,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         session_id=session_id,
         files=tuple(dict(row) if isinstance(row, dict) else row for row in files),
         form=form_snapshot,
-        ocr_text="",
+        ocr_text=ocr_text,
         origin_config=origin_config,
         regulatory_context=regulatory_context,
         language=language,
@@ -235,6 +275,24 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
     )
     if reservation.created:
         appmain._launch_confirmed_batch_finalization(finalization_request)
+    else:
+        existing_job = appmain.batch_processor.jobs.get(reservation.job_id)
+        if existing_job is not None and existing_job.status in {
+            appmain.JobStatus.BLOCKED_BEFORE_DECISION,
+            appmain.JobStatus.ERROR,
+        }:
+            existing_job.status = appmain.JobStatus.PROCESSING
+            existing_job.error = None
+            existing_job.packet_finalization.stage = (
+                appmain.PacketFinalizationStage.QUEUED
+            )
+            existing_job.packet_finalization.status = (
+                appmain.PacketFinalizationStatus.QUEUED
+            )
+            existing_job.packet_finalization.percent = 0
+            existing_job.packet_finalization.completed_at = None
+            existing_job.packet_finalization.safe_message = ""
+            appmain._launch_confirmed_batch_finalization(finalization_request)
     return reservation.job_id
 
 
@@ -559,10 +617,20 @@ def register_batch_flow_routes(rt) -> None:
             headers={"HX-Redirect": "/batch/flow"},
         )
 
-    @rt("/batch/flow/file/{file_id}")
-    async def delete(file_id: int, session):
+    @rt("/batch/flow/file/{file_id}/delete")
+    async def post(file_id: int, session):
         appmain = _appmain()
-        appmain.batch_files.delete_for_owner(_session_id(session), file_id)
+        session_id = _session_id(session)
+        retention = getattr(appmain, "batch_retention_service", None)
+        if retention is not None and getattr(retention, "raw_repository", None) is appmain.batch_files:
+            retention.delete_file(
+                owner_id=session_id,
+                tenant_id="default",
+                file_id=file_id,
+            )
+        else:
+            appmain.batch_files.delete_for_owner(session_id, file_id)
+        appmain._clear_ocr_file_cache(file_id)
         return Response(
             content="",
             media_type="text/html",
@@ -635,6 +703,8 @@ def register_batch_flow_routes(rt) -> None:
         value = str(form.get("value") or "")
         expected_revision = _log_revision(job)
         try:
+            ensure_job_packet_review_state(job)
+            expected_revision = _log_revision(job)
             appended = apply_diff_value_pick(
                 job,
                 field_key=field_key,
@@ -648,6 +718,8 @@ def register_batch_flow_routes(rt) -> None:
                 job, expected_revision=expected_revision
             )
             job = _flow_job(session, job_id) or job
+        else:
+            appmain.batch_processor.save_authorized_job(job)
         matrix = comparison_matrix_for_job(job)
         return render_flow_diffs_body(job_id, matrix, _unknown_document_cards(job))
 
@@ -661,8 +733,9 @@ def register_batch_flow_routes(rt) -> None:
         role = str(form.get("role") or "ignore")
         if role not in {"ignore", "support"}:
             role = "ignore"
-        expected_revision = _log_revision(job)
         try:
+            ensure_job_packet_review_state(job)
+            expected_revision = _log_revision(job)
             appended = append_packet_review_command(
                 job,
                 actor_id=_session_id(session) or "reviewer",
@@ -693,8 +766,10 @@ def register_batch_flow_routes(rt) -> None:
         form = await request.form()
         mode = str(form.get("mode") or "resolve")
 
-        if not appmain._initialize_completed_pre_snapshot_packet_review(job):
+        ensure_job_packet_review_state(job)
+        if job.packet_snapshot_ledger is None or not job.packet_snapshot_ledger.snapshots:
             return _error_fragment(t("flow.error_review_pending"))
+        appmain.batch_processor.save_authorized_job(job)
 
         if mode == "flag":
             snapshot_ledger = job.packet_snapshot_ledger

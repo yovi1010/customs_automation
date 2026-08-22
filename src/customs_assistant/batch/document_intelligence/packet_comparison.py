@@ -18,6 +18,10 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.document_intelligence.checklist_field_sources import (
+    checklist_source_rank,
+    filter_checklist_observations,
+)
 from customs_assistant.batch.document_intelligence.conflicts import (
     party_identities_match,
 )
@@ -39,6 +43,7 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     _decimal_from_value,
     _short_excerpt,
 )
+from customs_assistant.core.money import normalize_monetary_currency
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -200,6 +205,7 @@ class _FieldSpec:
         self.numeric_value = numeric_value
 
 
+_UNIT_LIKE_CURRENCY_TOKENS = frozenset({"KG", "KGS", "KGM", "CBM", "M3", "MT", "T"})
 _WEIGHT_TOLERANCE = (Decimal("0.50"), Decimal("0.01"))
 _VALUE_TOLERANCE = (Decimal("1.00"), Decimal("0.02"))
 _COUNT_TOLERANCE = (Decimal("0"), Decimal("0"))
@@ -233,7 +239,13 @@ def _normalize_text(value: object) -> str:
 def _normalize_currency(value: object) -> str:
     text = _normalized_text_value(value).strip().upper()
     aliases = {"€": "EUR", "ЕВРО": "EUR", "ЛВ": "BGN", "ЛВ.": "BGN", "$": "USD"}
-    return aliases.get(text, text)
+    token = aliases.get(text, text)
+    if token in _UNIT_LIKE_CURRENCY_TOKENS:
+        return ""
+    normalized = normalize_monetary_currency(token) or normalize_monetary_currency(text)
+    if normalized is None:
+        return ""
+    return normalized
 
 
 def _party_spec_normalizer(value: object) -> str:
@@ -384,7 +396,7 @@ def build_packet_comparison_matrix(
         Ordered, deterministic comparison matrix for the diffs screen.
     """
 
-    observations = _collect_observations(bundle)
+    observations = _collect_observations(bundle, include_alternatives=False)
     issue_ids = [issue.issue_id for issue in (consistency_report.issues if consistency_report else [])]
     primary_documents = {
         record.filename
@@ -429,12 +441,16 @@ def _build_field(
 ) -> PacketComparisonField:
     """Build one checklist field comparison from packet observations."""
 
-    field_observations = [
-        observation
-        for observation in observations
-        if _canonical_field_key(observation.field_key) in spec.source_keys
-        and spec.normalizer(observation.value)
-    ]
+    field_observations = filter_checklist_observations(
+        spec.field_key,
+        [
+            observation
+            for observation in observations
+            if _canonical_field_key(observation.field_key) in spec.source_keys
+            and spec.normalizer(observation.value)
+        ],
+        primary_documents=primary_documents,
+    )
     related_issue_ids = [
         issue_id
         for issue_id in issue_ids
@@ -453,7 +469,11 @@ def _build_field(
 
     groups = _group_observations(spec, field_observations)
     is_mismatch = len(groups) > 1 and (not spec.conservative or bool(related_issue_ids))
-    suggested_key = _suggested_group_key(groups, primary_documents)
+    suggested_key = _suggested_group_key(
+        groups,
+        primary_documents,
+        field_key=spec.field_key,
+    )
 
     sources = _sources_from_groups(groups, suggested_key if is_mismatch else "")
     field = PacketComparisonField(
@@ -574,19 +594,33 @@ def _sorted_observations(
 def _suggested_group_key(
     groups: dict[str, list[_FactObservation]],
     primary_documents: set[str],
+    *,
+    field_key: str,
 ) -> str:
     """Return the deterministically suggested value group.
 
-    Ranking: most distinct supporting documents first, then primary-invoice
-    support, then highest confidence, then stable key order.
+    Ranking: preferred document family first, then most distinct supporting
+    documents, then primary-invoice support, then highest confidence, then
+    stable key order.
     """
 
-    def rank(key: str) -> tuple[int, int, float, str]:
+    def rank(key: str) -> tuple[int, int, int, float, str]:
         members = groups[key]
         documents = {member.source_document for member in members}
         primary_support = 1 if documents & primary_documents else 0
         confidence = max((member.confidence for member in members), default=0.0)
-        return (-len(documents), -primary_support, -confidence, key)
+        source_rank = max(
+            (
+                checklist_source_rank(
+                    field_key,
+                    member,
+                    primary_documents=primary_documents,
+                )
+                for member in members
+            ),
+            default=0,
+        )
+        return (-source_rank, -len(documents), -primary_support, -confidence, key)
 
     return sorted(groups, key=rank)[0]
 
@@ -595,25 +629,36 @@ def _sources_from_groups(
     groups: dict[str, list[_FactObservation]],
     suggested_key: str,
 ) -> list[ComparisonSourceValue]:
-    """Return one source card per document per distinct value."""
+    """Return one source card per document for this field."""
 
-    sources: list[ComparisonSourceValue] = []
+    ranked: list[tuple[str, _FactObservation, bool]] = []
     for key in sorted(groups):
-        seen_documents: set[str] = set()
         for observation in groups[key]:
             document = observation.source_document or "bundle"
-            if document in seen_documents:
-                continue
-            seen_documents.add(document)
-            sources.append(
-                ComparisonSourceValue(
-                    source_document=document,
-                    page_range=list(observation.page_range),
-                    value_text=_display_value(observation),
-                    excerpt=_short_excerpt(observation.excerpt),
-                    suggested=bool(suggested_key) and key == suggested_key,
-                )
+            ranked.append((document, observation, bool(suggested_key) and key == suggested_key))
+    ranked.sort(
+        key=lambda item: (
+            item[0],
+            0 if item[2] else 1,
+            -item[1].confidence,
+            item[1].field_key,
+        )
+    )
+    sources: list[ComparisonSourceValue] = []
+    seen_documents: set[str] = set()
+    for document, observation, suggested in ranked:
+        if document in seen_documents:
+            continue
+        seen_documents.add(document)
+        sources.append(
+            ComparisonSourceValue(
+                source_document=document,
+                page_range=list(observation.page_range),
+                value_text=_display_value(observation),
+                excerpt=_short_excerpt(observation.excerpt),
+                suggested=suggested,
             )
+        )
     return sources
 
 

@@ -2,11 +2,14 @@
 
 The narration is a deterministic projection of pipeline state (OCR execution
 states, packet finalization stage, document bundle triage, comparison matrix)
-into bilingual log lines. No per-page confirmation happens here.
+into bilingual log lines. Field-level mismatches belong on the diffs screen.
+Classification is shown per uploaded file, not per page segment.
 """
 
 from __future__ import annotations
 
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from fasthtml.common import H1, A, Button, Div, P, Span
@@ -57,6 +60,7 @@ class ScanView:
     facts: tuple[tuple[str, str], ...] = ()
     job_id: str = ""
     error_message: str = ""
+    block_stage: str = ""
     diff_count: int = 0
     missing_count: int = 0
     match_count: int = 0
@@ -69,10 +73,140 @@ class ScanView:
         return self.phase in _TERMINAL_PHASES
 
 
+_SEGMENT_FILENAME_RE = re.compile(r"^(?P<name>.+)#pages=(?P<pages>.+)$")
+
+
 def document_type_label(document_type: str) -> str:
     """Return a localized document-type label with a humanized fallback."""
 
     return t(f"flow.doctype.{document_type}")
+
+
+def source_filename(name: str) -> str:
+    """Return the uploaded filename, stripping page-segment suffixes."""
+
+    raw = str(name or "").strip()
+    match = _SEGMENT_FILENAME_RE.match(raw)
+    return match.group("name") if match else raw
+
+
+def _scan_suggested_value(field_item: object) -> str:
+    """Return the primary-ranked draft suggestion for one checklist field."""
+
+    selected = str(getattr(field_item, "selected_value", "") or "").strip()
+    if selected:
+        return selected
+    agreed = str(getattr(field_item, "agreed_value", "") or "").strip()
+    if agreed:
+        return agreed
+    suggested_id = str(getattr(field_item, "suggested_option_id", "") or "")
+    for option in getattr(field_item, "options", ()) or ():
+        option_id = str(getattr(option, "option_id", "") or "")
+        if getattr(option, "suggested", False) or (suggested_id and option_id == suggested_id):
+            return str(getattr(option, "value_text", "") or "").strip()
+    return ""
+
+
+def _classification_restarts(bundle: object) -> tuple[tuple[str, str, str], ...]:
+    """Return one (filename, from_type, to_type) line per classification restart."""
+
+    restarts: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for record in getattr(bundle, "documents", ()) or ():
+        filename = source_filename(
+            str(getattr(record, "parent_filename", "") or "")
+            or str(getattr(record, "filename", "") or "")
+        )
+        if not filename or filename in seen:
+            continue
+        previous = ""
+        for provenance in getattr(record, "provenance", ()) or ():
+            if str(getattr(provenance, "source_type", "") or "") == (
+                "deterministic_type_before_override"
+            ):
+                previous = str(getattr(provenance, "excerpt", "") or "").strip()
+                break
+        current = _record_type_value(record)
+        if previous and current and previous != current:
+            seen.add(filename)
+            restarts.append((filename, previous, current))
+    return tuple(restarts)
+
+
+def _record_file_key(record: object) -> str:
+    parent = str(getattr(record, "parent_filename", "") or "").strip()
+    filename = str(getattr(record, "filename", "") or "").strip()
+    return parent or source_filename(filename) or filename
+
+
+def _record_type_value(record: object) -> str:
+    return str(getattr(getattr(record, "document_type", None), "value", "unknown") or "unknown")
+
+
+def _record_role_value(record: object) -> str:
+    return str(getattr(getattr(record, "role", None), "value", "") or "")
+
+
+def aggregate_scan_documents(
+    records: object,
+    *,
+    primary_filename: str = "",
+) -> tuple[ScanDocumentRow, ...]:
+    """Collapse page segments into one reviewer-facing row per uploaded file.
+
+    The majority document type wins. The upload-radio filename is the only
+    primary badge. Mixed page types stay one row.
+    """
+
+    primary_key = source_filename(primary_filename)
+    grouped: dict[str, list[object]] = defaultdict(list)
+    for record in records or ():
+        key = _record_file_key(record)
+        if not key:
+            continue
+        grouped[key].append(record)
+
+    rows: list[ScanDocumentRow] = []
+    for filename, group in grouped.items():
+        roles = [_record_role_value(item) for item in group]
+        types = [_record_type_value(item) for item in group]
+        counts = Counter(types)
+        doc_type = counts.most_common(1)[0][0] if counts else "unknown"
+        is_user_primary = bool(primary_key) and source_filename(filename) == primary_key
+        if is_user_primary:
+            role = "primary_goods_invoice"
+        elif all(item in {"", "unknown"} for item in roles):
+            role = "unknown"
+        else:
+            role = "supporting"
+        type_label = document_type_label(doc_type)
+        if role == "primary_goods_invoice":
+            badge_label, badge_tone = t("flow.scan_badge_primary"), "info"
+        elif role == "unknown" or doc_type == "unknown":
+            badge_label, badge_tone = t("flow.scan_badge_unknown"), "warn"
+        else:
+            badge_label, badge_tone = t("flow.scan_badge_supporting"), "muted"
+        rows.append(
+            ScanDocumentRow(
+                filename=filename,
+                type_label=type_label,
+                badge_label=badge_label,
+                badge_tone=badge_tone,
+            )
+        )
+    return tuple(rows)
+
+
+def blocked_stage_for_job(job: object) -> str:
+    """Return the localized blocked-copy key suffix for a failed finalization."""
+
+    finalization = getattr(job, "packet_finalization", None)
+    status = getattr(getattr(finalization, "status", None), "value", "") or ""
+    if status == "timed_out":
+        return "timeout"
+    stage = getattr(getattr(finalization, "stage", None), "value", "") or ""
+    known = {"triage", "reconciliation", "validation", "invoice_build"}
+    return stage if stage in known else "generic"
 
 
 def build_scan_view(
@@ -146,61 +280,69 @@ def build_scan_view(
     documents: list[ScanDocumentRow] = []
     facts: tuple[tuple[str, str], ...] = ()
     job_id = ""
+    user_primary = next(
+        (name for name, _status, is_primary in ocr_files if is_primary),
+        "",
+    )
     if job is not None:
         job_id = str(getattr(job, "job_id", "") or "")
         bundle = getattr(job, "document_bundle", None)
+        if not user_primary and bundle is not None:
+            user_primary = str(getattr(bundle, "primary_goods_document", "") or "")
         if bundle is not None:
-            for record in getattr(bundle, "documents", ()) or ():
-                doc_type = getattr(
-                    getattr(record, "document_type", None), "value", "unknown"
+            documents = list(
+                aggregate_scan_documents(
+                    getattr(bundle, "documents", ()) or (),
+                    primary_filename=user_primary,
                 )
-                role = getattr(getattr(record, "role", None), "value", "")
-                type_label = document_type_label(doc_type)
-                filename = str(getattr(record, "filename", "") or "")
-                if doc_type == "unknown" or role == "unknown":
-                    badge_label, badge_tone = t("flow.scan_badge_unknown"), "warn"
+            )
+            for row in documents:
+                if row.badge_tone == "warn":
                     lines.append(
                         ScanLogLine(
-                            text=t("flow.scan_doc_unknown").format(filename=filename),
+                            text=t("flow.scan_doc_unknown").format(filename=row.filename),
                             tag=t("flow.scan_tag_triage"),
                             tone="warn",
                         )
                     )
-                elif role == "primary_goods_invoice":
-                    badge_label, badge_tone = t("flow.scan_badge_primary"), "info"
+                elif row.badge_tone == "info":
                     lines.append(
                         ScanLogLine(
                             text=t("flow.scan_doc_primary").format(
-                                filename=filename, type=type_label
+                                filename=row.filename, type=row.type_label
                             ),
                             tag=t("flow.scan_tag_triage"),
                             tone="ok",
                         )
                     )
                 else:
-                    badge_label, badge_tone = t("flow.scan_badge_supporting"), "muted"
                     lines.append(
                         ScanLogLine(
                             text=t("flow.scan_doc_supporting").format(
-                                filename=filename, type=type_label
+                                filename=row.filename, type=row.type_label
                             ),
                             tag=t("flow.scan_tag_triage"),
                             tone="ok",
                         )
                     )
-                documents.append(
-                    ScanDocumentRow(
-                        filename=filename,
-                        type_label=type_label,
-                        badge_label=badge_label,
-                        badge_tone=badge_tone,
+            for restart_name, from_type, to_type in _classification_restarts(bundle):
+                lines.append(
+                    ScanLogLine(
+                        text=t("flow.scan_type_restart").format(
+                            filename=restart_name,
+                            from_type=document_type_label(from_type),
+                            to_type=document_type_label(to_type),
+                        ),
+                        tag=t("flow.scan_tag_triage"),
+                        tone="ok",
                     )
                 )
         for filename in unknown_documents:
-            if not any(row.filename == filename for row in documents):
+            display = source_filename(filename)
+            if not any(row.filename == display for row in documents):
                 documents.append(
                     ScanDocumentRow(
-                        filename=filename,
+                        filename=display,
                         type_label=document_type_label("unknown"),
                         badge_label=t("flow.scan_badge_unknown"),
                         badge_tone="warn",
@@ -216,7 +358,7 @@ def build_scan_view(
         required_missing = sum(
             1
             for field_item in getattr(matrix, "fields", ())
-            if getattr(field_item, "status", "") == "missing"
+            if str(getattr(field_item, "status", "") or "") == "missing"
             and getattr(field_item, "required", True)
         )
         total = diff_count + missing_count + match_count
@@ -232,45 +374,42 @@ def build_scan_view(
                 tone="warn" if diff_count or missing_count else "ok",
             )
         )
-        for field_item in getattr(matrix, "fields", ()):
-            if getattr(field_item, "status", "") != "mismatch":
-                continue
-            label = (
-                getattr(field_item, "label_bg", "")
-                if lang == "bg"
-                else getattr(field_item, "label_en", "")
-            )
-            values = " · ".join(
-                f"{source.source_document}: {source.value_text}"
-                for source in getattr(field_item, "sources", ())[:3]
-            )
-            lines.append(
-                ScanLogLine(
-                    text=f"{label}: {values}",
-                    tag=t("flow.scan_tag_diff"),
-                    tone="warn",
-                )
-            )
         facts = tuple(
-            (
-                (
+            (label, value)
+            for field_item in getattr(matrix, "fields", ())
+            if getattr(field_item, "required", True)
+            and (value := _scan_suggested_value(field_item))
+            and (
+                label := (
                     getattr(field_item, "label_bg", "")
                     if lang == "bg"
                     else getattr(field_item, "label_en", "")
-                ),
-                getattr(field_item, "agreed_value", "")
-                or getattr(field_item, "selected_value", "")
-                or (
-                    getattr(field_item, "sources")[0].value_text
-                    if getattr(field_item, "sources", None)
-                    else ""
-                ),
+                )
             )
-            for field_item in getattr(matrix, "fields", ())
-            if getattr(field_item, "status", "") == "match"
-        )[:6]
+        )
 
+    has_open_diffs = (
+        bool(diff_count) or bool(required_missing) or bool(unknown_documents)
+    )
     status_value = getattr(getattr(job, "status", None), "value", "") if job else ""
+    bundle_ready = job is not None and getattr(job, "document_bundle", None) is not None
+    if (
+        job is not None
+        and status_value == "blocked_before_decision"
+        and bundle_ready
+        and has_open_diffs
+    ):
+        return ScanView(
+            phase="ready_diffs",
+            log_lines=tuple(lines),
+            documents=tuple(documents),
+            facts=facts,
+            job_id=job_id,
+            diff_count=diff_count,
+            missing_count=missing_count,
+            match_count=match_count,
+            failed_files=failed_files,
+        )
     if job is not None and status_value == "blocked_before_decision":
         return ScanView(
             phase="blocked",
@@ -278,7 +417,7 @@ def build_scan_view(
             documents=tuple(documents),
             facts=facts,
             job_id=job_id,
-            error_message=str(getattr(job, "error", "") or ""),
+            block_stage=blocked_stage_for_job(job),
         )
 
     if not ocr_terminal:
@@ -294,9 +433,6 @@ def build_scan_view(
             )
         )
     elif status_value in {"awaiting_review", "complete"}:
-        has_open_diffs = (
-            bool(diff_count) or bool(required_missing) or bool(unknown_documents)
-        )
         phase = "ready_diffs" if has_open_diffs else "ready_draft"
     else:
         phase = "deciding"
@@ -358,9 +494,7 @@ def render_scan_log_panel(view: ScanView) -> object:
     elif view.phase == "ready_draft":
         note = flow_banner(t("flow.scan_note_clean"), "ok")
     elif view.phase == "blocked":
-        note = flow_banner(
-            view.error_message or t("flow.scan_note_blocked"), "err"
-        )
+        note = _blocked_banner(view)
 
     right_column = Div(
         Div(
@@ -422,6 +556,23 @@ def render_scan_log_panel(view: ScanView) -> object:
     )
 
 
+def _blocked_banner(view: ScanView) -> object:
+    """Render a localized blocked-state explanation with a next step."""
+
+    stage = view.block_stage or "generic"
+    return flow_banner(
+        Div(
+            Div(
+                t(f"flow.blocked_{stage}_title"),
+                style="font-weight:700;margin-bottom:8px",
+            ),
+            P(t(f"flow.blocked_{stage}_body"), style="margin:0 0 8px"),
+            P(t(f"flow.blocked_{stage}_next"), style="margin:0"),
+        ),
+        "err",
+    )
+
+
 def _scan_footer(view: ScanView) -> object:
     """Render footer actions for the current scan phase."""
 
@@ -451,8 +602,18 @@ def _scan_footer(view: ScanView) -> object:
         )
     if view.phase == "blocked":
         return flow_footer(
-            Span(t("flow.scan_blocked_hint"), cls="flow-hint"),
+            Span(
+                t(f"flow.blocked_{view.block_stage or 'generic'}_next"),
+                cls="flow-hint",
+            ),
             Div(cls="flow-spacer"),
+            Button(
+                t("flow.scan_retry_analysis"),
+                cls="flow-btn flow-btn-primary",
+                hx_post="/batch/flow/analyze",
+                hx_target="#flow-analyze-error",
+                hx_swap="innerHTML",
+            ),
             A(
                 t("flow.scan_back_to_upload"),
                 href="/batch/flow",
@@ -522,5 +683,6 @@ def render_flow_scan_page(view: ScanView) -> object:
             style="padding-bottom:0",
         ),
         render_scan_log_panel(view),
+        Div(id="flow-analyze-error"),
         id="flow-root",
     )

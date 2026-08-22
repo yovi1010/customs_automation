@@ -51,7 +51,9 @@ FLOW_CSS = """
 .flow-banner-warn { background: #FEF9C3; color: #854D0E; }
 .flow-banner-err { background: #FEE2E2; color: #991B1B; }
 .flow-banner-info { background: #EFF6FF; color: #1E40AF; }
-.flow-drop { text-align: center; padding: 48px 24px; border: 1px dashed #CBD5E1; border-radius: 8px; background: #FFFFFF; }
+.flow-drop { text-align: center; padding: 48px 24px; border: 1px dashed #CBD5E1; border-radius: 8px; background: #FFFFFF; cursor: pointer; }
+.flow-drop.is-dragover { border-color: #2563EB; background: #EFF6FF; }
+.flow-drop input[type=file] { display: none; }
 .flow-file-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #E2E8F0; margin: 0; }
 .flow-file-row:last-child { border-bottom: 0; }
 .flow-file-row.is-primary { background: #F8FAFC; }

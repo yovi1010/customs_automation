@@ -63,6 +63,15 @@ from customs_assistant.core.models import (
 logger = logging.getLogger(__name__)
 
 
+def party_value_is_placeholder(value: str) -> bool:
+    """Return whether a party string is a form caption or empty placeholder."""
+
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        return True
+    return bool(PartyFactExtractorMixin._PARTY_VALUE_REJECT_RE.search(text))
+
+
 def _log_invalid_country_code_rejected(value: str, *, source: str) -> None:
     logger.info(
         "origin.invalid_country_code_rejected reason=unsupported_untrusted_country_value"
@@ -87,14 +96,15 @@ class PartyFactExtractorMixin:
         re.IGNORECASE,
     )
     _PARTY_EMBEDDED_STOP_RE = re.compile(
-        r"\b(?:commercial\s+invoice\s+no|invoice\s+no|invoice\s+number|"
+        r"(?:\b(?:commercial\s+invoice\s+no|invoice\s+no|invoice\s+number|"
         r"invoice\s+date|date|packing\s+list\s+no|proforma\s+invoice\s+no|"
         r"pro-forma\s+invoice\s+no|place\s+of\s+(?:loading|discharge)|terms\s+of\s+sale|"
         r"terms\s+of\s+payment|packing\s*:|total\s+of|net\s+weight|"
         r"gross\s+weight|commodity\s+description|description\s+of\s+goods|"
         r"country\s+of\s+goods\s+origin|hs\s+code|"
         r"quantity\s*\(|fatura\s+no|fatura\s+tarihi|ettn|"
-        r"s[ıi]ra\s+no|malzeme\s*/\s*hizmet|mal\s*/\s*hizmet|toplam)\b.*$",
+        r"s[ıi]ra\s+no|malzeme\s*/\s*hizmet|mal\s*/\s*hizmet|toplam)\b|"
+        r"\d+\)\s*(?:no\.?|l/?c(?:\s*no)?)\s*&?).*?$",
         re.IGNORECASE,
     )
     _EFATURA_BUYER_STOP_RE = re.compile(
@@ -110,15 +120,18 @@ class PartyFactExtractorMixin:
         r"exp[ée]diteur|destinataire|ihracat[çc][ıi]|al[ıi]c[ıi])"
         r"(?:\s*[/,;:-]\s*(?:consignor|consignee|exporter|importer|receiver|"
         r"exp[ée]diteur|destinataire|ihracat[çc][ıi]|al[ıi]c[ıi]))*\s*$)|"
+        r"^(?:name|country|ad+ress|address)\s*$|"
+        r"^\(?\s*(?:name|country|ad+ress|address)"
+        r"(?:\s*,\s*(?:name|country|ad+ress|address))+\s*\)?\s*$|"
         r"\b(?:we\s+hereby\s+certify|invoice\s+to\s+be\s+true|"
         r"true\s+and\s+correct|total\s+fca|total\s+price|"
         r"or[iı]jinal\s+original|original\s+original|"
         r"no\s+[a-z]?\s*\d{4,}|"
         r"name\s*,?\s*anschrift\s*,?\s*land|"
-        r"name\s*,?\s*address\s*,?\s*country|"
-        r"name\s*,?\s*full\s+address\s*,?\s*country|"
+        r"name\s*,?\s*ad+ress\s*,?\s*country|"
+        r"name\s*,?\s*full\s+ad+ress\s*,?\s*country|"
         r"ad\s*,?\s*a[çc][ıi]k\s+adres\s*,?\s*[üu]lke|"
-        r"optional\s*\)?\s*\(?\s*name\s*,?\s*full\s+address\s*,?\s*country|"
+        r"optional\s*\)?\s*\(?\s*name\s*,?\s*full\s+ad+ress\s*,?\s*country|"
         r"наименование\s*,?\s*адрес\s*,?\s*страна)\b",
         re.IGNORECASE,
     )

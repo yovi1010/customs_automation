@@ -58,6 +58,10 @@ from customs_assistant.batch.document_intelligence.prior_customs_outputs import 
     extract_prior_customs_output,
     is_prior_customs_output_type,
 )
+from customs_assistant.batch.document_intelligence.primary_pinning import (
+    pin_user_primary_records,
+    user_primary_filename,
+)
 from customs_assistant.batch.document_intelligence.segment_authority import (
     segment_evidence_authority,
 )
@@ -327,43 +331,43 @@ class DocumentReconciler(
         "VEF",
     )
     _CURRENCY_ALIAS_CODES = {
-        "€": "EUR",
-        "£": "GBP",
-        "¥": "JPY",
-        "￥": "JPY",
-        "CN¥": "CNY",
-        "JP¥": "JPY",
-        "₽": "RUB",
-        "руб": "RUB",
+        "\u20ac": "EUR",
+        "\u00a3": "GBP",
+        "\u00a5": "JPY",
+        "\uffe5": "JPY",
+        "CN\u00a5": "CNY",
+        "JP\u00a5": "JPY",
+        "\u20bd": "RUB",
+        "\u0440\u0443\u0431": "RUB",
         "ruble": "RUB",
         "rouble": "RUB",
-        "₹": "INR",
+        "\u20b9": "INR",
         "Rs": "INR",
         "Rs.": "INR",
-        "₴": "UAH",
+        "\u20b4": "UAH",
         "hryvnia": "UAH",
         "R$": "BRL",
         "S/": "PEN",
         "Bs": "BOB",
         "Bs.": "BOB",
-        "₦": "NGN",
-        "₵": "GHS",
-        "د.إ": "AED",
-        "﷼": "SAR",
-        "₩": "KRW",
-        "฿": "THB",
-        "₫": "VND",
-        "₺": "TRY",
-        "₾": "GEL",
-        "₪": "ILS",
-        "₱": "PHP",
-        "₲": "PYG",
-        "₡": "CRC",
-        "₭": "LAK",
-        "₮": "MNT",
-        "₸": "KZT",
-        "৳": "BDT",
-        "රු": "LKR",
+        "\u20a6": "NGN",
+        "\u20b5": "GHS",
+        "\u062f.\u0625": "AED",
+        "\ufdfc": "SAR",
+        "\u20a9": "KRW",
+        "\u0e3f": "THB",
+        "\u20ab": "VND",
+        "\u20ba": "TRY",
+        "\u20be": "GEL",
+        "\u20aa": "ILS",
+        "\u20b1": "PHP",
+        "\u20b2": "PYG",
+        "\u20a1": "CRC",
+        "\u20ad": "LAK",
+        "\u20ae": "MNT",
+        "\u20b8": "KZT",
+        "\u09f3": "BDT",
+        "\u0dbb\u0dd4": "LKR",
         "KSh": "KES",
         "USh": "UGX",
         "TSh": "TZS",
@@ -384,7 +388,7 @@ class DocumentReconciler(
         "$": "USD",
         "euro": "EUR",
         "euros": "EUR",
-        "евро": "EUR",
+        "\u0435\u0432\u0440\u043e": "EUR",
         "usdollar": "USD",
         "usdollars": "USD",
         "us dollar": "USD",
@@ -395,10 +399,10 @@ class DocumentReconciler(
         "renminbi": "CNY",
         "yen": "JPY",
         "indian rupee": "INR",
-        "лв": "BGN",
-        "лв.": "BGN",
-        "лев": "BGN",
-        "лева": "BGN",
+        "\u043b\u0432": "BGN",
+        "\u043b\u0432.": "BGN",
+        "\u043b\u0435\u0432": "BGN",
+        "\u043b\u0435\u0432\u0430": "BGN",
     }
     _AMBIGUOUS_UNPAIRED_CURRENCY_CODES = {
         "ALL",
@@ -430,15 +434,15 @@ class DocumentReconciler(
     )
     _HS_CODE_RE = re.compile(
         r"\b(?:"
-        r"H\.?\s*S\.?\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
-        r"|CN\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
-        r"|TARIC\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
+        r"H\.?\s*S\.?\s*(?:[-/]?\s*(?:no\.?|n�|number|code))?"
+        r"|CN\s*(?:[-/]?\s*(?:no\.?|n�|number|code))?"
+        r"|TARIC\s*(?:[-/]?\s*(?:no\.?|n�|number|code))?"
         r"|taric\s+code"
         r"|commodity\s+code"
         r"|customs\s+tariff\s+(?:no\.?|number|code)"
         r"|tariff\s+(?:no\.?|number|code)"
-        r"|G\.?\s*T\.?\s*[Iİ]\.?\s*P\.?"
-        r"|g[uü]mr[uü]k\s+tarife(?:\s+istatistik\s+pozisyonu)?"
+        r"|G\.?\s*T\.?\s*[I?]\.?\s*P\.?"
+        r"|g[u�]mr[u�]k\s+tarife(?:\s+istatistik\s+pozisyonu)?"
         r")\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b",
         re.IGNORECASE,
     )
@@ -468,7 +472,7 @@ class DocumentReconciler(
         re.IGNORECASE,
     )
     _WEIGHT_RE = re.compile(
-        r"\b(?P<label>gross\s+weight|net\s+weight|gewicht)\s*[:#-]?\s*"
+        r"\b(?P<label>gross[\s-]+weight|net[\s-]+weight|brutto(?:[\s-]+(?:weight|gewicht))?|gewicht)\s*[:#-]?\s*"
         rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
         re.IGNORECASE,
     )
@@ -537,18 +541,18 @@ class DocumentReconciler(
         "auftragsnr",
         "von:",
         "nach:",
-        "транспорт",
-        "превоз",
-        "тегло",
-        "сума",
-        "от:",
-        "до:",
+        "?????????",
+        "??????",
+        "?????",
+        "????",
+        "??:",
+        "??:",
     )
     _PROOF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         (
             "A.TR",
             re.compile(
-                r"\bA\.?\s*T\.?\s*R\.?\b|dola[şs][iı]m\s+belgesi",
+                r"\bA\.?\s*T\.?\s*R\.?\b|dola[?s][i?]m\s+belgesi",
                 re.IGNORECASE,
             ),
         ),
@@ -1531,7 +1535,7 @@ class DocumentReconciler(
         """Normalize a goods description for deterministic line matching."""
 
         normalized = re.sub(
-            r"[^0-9A-Za-zА-Яа-я]+",
+            r"[^0-9A-Za-z?-??-?]+",
             " ",
             description.casefold(),
         )
@@ -1908,6 +1912,12 @@ class DocumentReconciler(
             primary_record,
             processable_documents,
         )
+        pinned_primary = pin_user_primary_records(
+            document_records,
+            user_primary_filename(processable_documents),
+        )
+        if pinned_primary is not None:
+            primary_record = pinned_primary
         primary_invoice_scope = self._build_primary_invoice_scope(
             document_records,
             primary_record,

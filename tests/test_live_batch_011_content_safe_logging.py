@@ -58,8 +58,8 @@ def test_default_console_and_file_sinks_fail_closed_for_short_content(
 ) -> None:
     """Short raw messages and exception text must not survive either default sink."""
 
-    monkeypatch.delenv("CUSTOMS_LOG_CONTENT_MODE", raising=False)
-    monkeypatch.delenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", raising=False)
+    monkeypatch.setenv("CUSTOMS_LOG_CONTENT_MODE", "default")
+    monkeypatch.setenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", "false")
     reset_config()
     root = logging.getLogger()
     previous_handlers = list(root.handlers)

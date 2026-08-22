@@ -22,7 +22,11 @@ from customs_assistant.core.config import (
     get_config,
     resolve_nvidia_model_profile,
 )
-from customs_assistant.core.log_safety import safe_llm_response_log
+from customs_assistant.core.log_safety import (
+    CONTENT_SAFE_LOG_RECORD_MARKER,
+    safe_debug_text,
+    safe_llm_response_log,
+)
 from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.utils import retry_async, with_timeout
 from customs_assistant.costs import record_actual_usage
@@ -33,8 +37,59 @@ logger = logging.getLogger(__name__)
 _clients_lock = threading.Lock()
 _clients: dict[tuple[LLMProvider, str], "BaseLLMProvider"] = {}
 _search_clients: dict[str, "GoogleProviderWithSearch"] = {}
+_logged_mock_provider: "BaseLLMProvider | None" = None
 _DEFAULT_TEMPERATURE = 0.1
 _DEFAULT_MAX_TOKENS = 4096
+_LLM_PROMPT_LOG_CHARS = 8000
+
+
+def _log_llm_trace(
+    *,
+    phase: str,
+    source_id: str,
+    prompt: str = "",
+    system: str | None = None,
+    response: str = "",
+    json_mode: bool = False,
+    has_image: bool = False,
+) -> None:
+    """Write one LLM request or response trace through content-safe sinks."""
+
+    parts = [
+        f"llm.{phase}",
+        f"source_id={source_id}",
+        f"json_mode={json_mode}",
+        f"has_image={has_image}",
+    ]
+    if phase == "request":
+        if system:
+            parts.append(
+                "system="
+                + safe_debug_text(
+                    system,
+                    kind="llm_prompt",
+                    source_id=f"{source_id}:system",
+                    max_chars=_LLM_PROMPT_LOG_CHARS,
+                )
+            )
+        parts.append(
+            "prompt="
+            + safe_debug_text(
+                prompt,
+                kind="llm_prompt",
+                source_id=source_id,
+                max_chars=_LLM_PROMPT_LOG_CHARS,
+            )
+        )
+    else:
+        parts.append(
+            "response="
+            + safe_llm_response_log(response, source_id=source_id)
+        )
+    logger.debug(
+        " ".join(parts),
+        extra={CONTENT_SAFE_LOG_RECORD_MARKER: True},
+    )
 
 
 @dataclass(frozen=True)
@@ -160,6 +215,84 @@ class BaseLLMProvider(ABC):
                     "duration_ms": duration_ms,
                 },
             )
+
+
+class _LoggingLLMProvider(BaseLLMProvider):
+    """Wrap a provider so every generate call emits a prompt/response trace."""
+
+    def __init__(self, inner: BaseLLMProvider) -> None:
+        self._inner = inner
+        self.model = str(getattr(inner, "model", "") or "unknown")
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def _source_id(self) -> str:
+        return f"{self._inner.__class__.__name__}:{self.model}"
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        source_id = self._source_id()
+        _log_llm_trace(
+            phase="request",
+            source_id=source_id,
+            prompt=prompt,
+            system=system,
+            json_mode=json_mode,
+        )
+        result = await self._inner.generate(
+            prompt,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+            tools=tools,
+        )
+        _log_llm_trace(phase="response", source_id=source_id, response=result)
+        return result
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        source_id = self._source_id()
+        _log_llm_trace(
+            phase="request",
+            source_id=source_id,
+            prompt=prompt,
+            system=system,
+            json_mode=json_mode,
+            has_image=True,
+        )
+        result = await self._inner.generate_with_image(
+            prompt,
+            image_base64,
+            system=system,
+            temperature=temperature,
+            json_mode=json_mode,
+        )
+        _log_llm_trace(phase="response", source_id=source_id, response=result)
+        return result
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+
+def _wrap_logging_provider(client: BaseLLMProvider) -> BaseLLMProvider:
+    if isinstance(client, _LoggingLLMProvider):
+        return client
+    return _LoggingLLMProvider(client)
 
 
 class OpenAIProvider(BaseLLMProvider):
@@ -1037,7 +1170,11 @@ def get_llm_provider(
     # Check for mock provider via environment variable (highest priority)
     if os.getenv("CUSTOMS_USE_MOCK_LLM", "").lower() in ("true", "1", "yes"):
         from customs_assistant.core.mock_llm_provider import get_mock_instance
-        return get_mock_instance()
+
+        global _logged_mock_provider
+        if _logged_mock_provider is None:
+            _logged_mock_provider = _wrap_logging_provider(get_mock_instance())
+        return _logged_mock_provider
 
     # Use explicit config if provided
     if config:
@@ -1081,8 +1218,9 @@ def get_llm_provider(
             case _:
                 raise ValueError(f"Unknown provider: {provider}")
 
-        _clients[cache_key] = client
-        return client
+        wrapped = _wrap_logging_provider(client)
+        _clients[cache_key] = wrapped
+        return wrapped
 
 
 def get_search_provider(config: ModelConfig | None = None) -> GoogleProviderWithSearch:

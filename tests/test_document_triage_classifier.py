@@ -1462,3 +1462,16 @@ def test_verified_context_includes_cached_triage_summary(monkeypatch) -> None:
     assert "TRIAGE DOCUMENT ROLE: supporting_transport" in context
     assert "TRIAGE EXTRACTION PROFILE: transport" in context
     assert "TRIAGE PAGE GROUPS: pages 1, 2: bill_of_lading (0.86)" in context
+
+
+def test_catalog_aliases_cover_new_customs_types() -> None:
+    """New catalog types remain reachable from triage aliases."""
+
+    from customs_assistant.batch.document_intelligence.triage import _DOCUMENT_TYPE_ALIASES
+
+    assert _DOCUMENT_TYPE_ALIASES["eur.1"] is DocumentType.EUR1_MOVEMENT_CERTIFICATE
+    assert _DOCUMENT_TYPE_ALIASES["eur-med"] is DocumentType.EUR_MED_MOVEMENT_CERTIFICATE
+    assert _DOCUMENT_TYPE_ALIASES["proforma invoice"] is DocumentType.PROFORMA_INVOICE
+    assert _DOCUMENT_TYPE_ALIASES["veterinary health certificate"] is DocumentType.VETERINARY_CERTIFICATE
+    assert _DOCUMENT_TYPE_ALIASES["safety data sheet"] is DocumentType.SAFETY_DATA_SHEET
+    assert _DOCUMENT_TYPE_ALIASES["entry summary declaration"] is DocumentType.ENTRY_SUMMARY_DECLARATION

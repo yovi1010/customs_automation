@@ -139,8 +139,13 @@ def test_schema_validation_warning_log_includes_actionable_field_context(caplog:
 @pytest.mark.asyncio
 async def test_triage_disagreement_log_includes_decision_comparison_context(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Deterministic/LLM disagreements should be actionable from log payloads."""
+
+    monkeypatch.setenv("CUSTOMS_LOG_CONTENT_MODE", "default")
+    monkeypatch.setenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", "false")
+    reset_config()
 
     provider = AsyncMock()
     provider.generate = AsyncMock(
@@ -216,8 +221,8 @@ def test_llm_prompt_logging_redacts_content_by_default(
 ) -> None:
     """Prompt logs should carry metadata, not raw prompt/document text, by default."""
 
-    monkeypatch.delenv("CUSTOMS_LOG_CONTENT_MODE", raising=False)
-    monkeypatch.delenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", raising=False)
+    monkeypatch.setenv("CUSTOMS_LOG_CONTENT_MODE", "default")
+    monkeypatch.setenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", "false")
     reset_config()
     caplog.set_level(logging.DEBUG, logger="prompt_builder")
     raw_prompt = (
@@ -276,8 +281,8 @@ async def test_llm_invalid_json_logs_redact_raw_response_by_default(
 ) -> None:
     """Provider JSON parse failures should not log or raise raw response snippets."""
 
-    monkeypatch.delenv("CUSTOMS_LOG_CONTENT_MODE", raising=False)
-    monkeypatch.delenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", raising=False)
+    monkeypatch.setenv("CUSTOMS_LOG_CONTENT_MODE", "default")
+    monkeypatch.setenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", "false")
     reset_config()
     caplog.set_level(logging.ERROR, logger="customs_assistant.core.llm_providers")
     provider = _InvalidJsonProvider()
@@ -294,3 +299,43 @@ async def test_llm_invalid_json_logs_redact_raw_response_by_default(
     assert "BG80BNBG96611020345678" not in combined
     assert "redacted_llm_response" in combined
     assert "sha256=" in combined
+
+
+@pytest.mark.asyncio
+async def test_llm_generate_logs_prompt_trace_in_forensic_mode(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local forensic mode keeps the full prompt on the LLM request trace."""
+
+    monkeypatch.setenv("CUSTOMS_LOG_CONTENT_MODE", "local_forensic_debug")
+    monkeypatch.setenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", "true")
+    reset_config()
+    caplog.set_level(logging.DEBUG, logger="customs_assistant.core.llm_providers")
+    from customs_assistant.core.llm_providers import _LoggingLLMProvider
+
+    class _EchoProvider(_InvalidJsonProvider):
+        async def generate(
+            self,
+            prompt: str,
+            system: str | None = None,
+            temperature: float = 0.1,
+            max_tokens: int = 4096,
+            json_mode: bool = False,
+            tools: list | None = None,
+        ) -> str:
+            return "ok"
+
+    try:
+        provider = _LoggingLLMProvider(_EchoProvider())
+        await provider.generate(
+            "SYNTHETIC_PACKING_LIST_PROMPT_TRACE",
+            system="SYNTHETIC_SYSTEM_PROMPT_TRACE",
+        )
+    finally:
+        reset_config()
+
+    assert "llm.request" in caplog.text
+    assert "SYNTHETIC_PACKING_LIST_PROMPT_TRACE" in caplog.text
+    assert "SYNTHETIC_SYSTEM_PROMPT_TRACE" in caplog.text
+    assert "llm.response" in caplog.text

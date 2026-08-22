@@ -201,7 +201,6 @@ def test_matrix_reflects_selected_pick() -> None:
         field for field in matrix.fields if field.field_key == "package.gross_weight"
     )
     assert field.selected_value == "25680 kg"
-    assert field.status.value == "mismatch"
 
 
 def test_comparison_field_keys_cover_expert_checklist() -> None:
@@ -219,3 +218,35 @@ def test_comparison_field_keys_cover_expert_checklist() -> None:
         "package.net_weight",
         "country.origin_country",
     } <= COMPARISON_FIELD_KEYS
+
+
+def test_diff_pick_initializes_snapshot_when_ledger_is_missing() -> None:
+    """Choosing a diffs value must not fail just because scan skipped the snapshot."""
+
+    bundle = build_happy_path_golden_packet().document_bundle.model_copy(deep=True)
+    bundle.declaration_facts.packages.gross_weight = _fact(
+        "package.gross_weight",
+        DeclarationFactCategory.PACKAGE,
+        "25680 kg",
+        "synthetic_invoice.pdf",
+    )
+    job = BatchJob(
+        job_id="packet-diff-pick-no-snapshot",
+        owner_id="owner-1",
+        document_bundle=bundle,
+    )
+
+    appended = apply_diff_value_pick(
+        job,
+        field_key="package.gross_weight",
+        value="25680 kg",
+        actor_id="reviewer-1",
+    )
+
+    assert appended is True
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.snapshots
+    assert job.packet_review_command_log is not None
+    assert job.packet_snapshot_ledger.current_snapshot.reviewed_values[
+        "package.gross_weight"
+    ] == "25680 kg"

@@ -259,7 +259,10 @@ _SUPPORTING_CONTEXT_LIST_FIELDS = (
 def _ensure_packet_review_state(job: BatchJob) -> None:
     """Initialize immutable review state once a reconciled bundle is available."""
 
-    if job.document_bundle is None or job.packet_snapshot_ledger is not None:
+    if job.document_bundle is None:
+        return
+    ledger = job.packet_snapshot_ledger
+    if ledger is not None and ledger.snapshots:
         return
     ledger, command_log = initialize_packet_review_state(
         packet_id=job.job_id,

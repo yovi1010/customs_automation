@@ -49,20 +49,37 @@ class DocumentType(StrEnum):
     """Detected customs document family."""
 
     COMMERCIAL_INVOICE = "commercial_invoice"
+    PROFORMA_INVOICE = "proforma_invoice"
     CREDIT_NOTE = "credit_note"
     FREIGHT_INVOICE = "freight_invoice"
     SERVICE_INVOICE = "service_invoice"
+    CUSTOMS_VALUE_DECLARATION = "customs_value_declaration"
+    PAYMENT_ORDER = "payment_order"
+    LETTER_OF_CREDIT = "letter_of_credit"
+    PURCHASE_ORDER = "purchase_order"
+    SALES_CONTRACT = "sales_contract"
     NOTICE_OF_ARRIVAL = "notice_of_arrival"
     DISPATCH_INSTRUCTION = "dispatch_instruction"
     TRANSPORT_DOCUMENT = "transport_document"
     BILL_OF_LADING = "bill_of_lading"
+    SEA_WAYBILL = "sea_waybill"
     CMR = "cmr"
     AIR_WAYBILL = "air_waybill"
+    RAIL_WAYBILL = "rail_waybill"
+    MULTIMODAL_TRANSPORT_DOCUMENT = "multimodal_transport_document"
     INSURANCE_CERTIFICATE = "insurance_certificate"
     PACKING_LIST = "packing_list"
+    DELIVERY_NOTE = "delivery_note"
+    WEIGHT_CERTIFICATE = "weight_certificate"
     BILL_OF_MATERIALS = "bill_of_materials"
+    CARGO_MANIFEST = "cargo_manifest"
+    DANGEROUS_GOODS_DECLARATION = "dangerous_goods_declaration"
+    ATA_CARNET = "ata_carnet"
+    TIR_CARNET = "tir_carnet"
     PROOF_OF_ORIGIN = "proof_of_origin"
     ATR_MOVEMENT_CERTIFICATE = "atr_movement_certificate"
+    EUR1_MOVEMENT_CERTIFICATE = "eur1_movement_certificate"
+    EUR_MED_MOVEMENT_CERTIFICATE = "eur_med_movement_certificate"
     CERTIFICATE_OF_ORIGIN = "certificate_of_origin"
     NON_MANIPULATION_STATEMENT = "non_manipulation_statement"
     SUPPLIER_DECLARATION = "supplier_declaration"
@@ -72,11 +89,19 @@ class DocumentType(StrEnum):
     PRIOR_CUSTOMS_CALCULATION = "prior_customs_calculation"
     TRANSIT_DECLARATION = "transit_declaration"
     TRANSIT_ITEM_LIST = "transit_item_list"
+    ENTRY_SUMMARY_DECLARATION = "entry_summary_declaration"
+    IMPORT_LICENCE = "import_licence"
     CERTIFICATE_OF_ANALYSIS = "certificate_of_analysis"
     CERTIFICATE_OF_QUALITY = "certificate_of_quality"
     INSPECTION_CERTIFICATE = "inspection_certificate"
     HEALTH_CERTIFICATE = "health_certificate"
-    PAYMENT_ORDER = "payment_order"
+    VETERINARY_CERTIFICATE = "veterinary_certificate"
+    PHYTOSANITARY_CERTIFICATE = "phytosanitary_certificate"
+    CITES_CERTIFICATE = "cites_certificate"
+    FUMIGATION_CERTIFICATE = "fumigation_certificate"
+    CERTIFICATE_OF_CONFORMITY = "certificate_of_conformity"
+    MILL_TEST_CERTIFICATE = "mill_test_certificate"
+    SAFETY_DATA_SHEET = "safety_data_sheet"
     CERTIFICATE = "certificate"
     TECHNICAL_SHEET = "technical_sheet"
     RULES_OR_GUIDANCE = "rules_or_guidance"
@@ -828,6 +853,106 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     DocumentType.CERTIFICATE: DocumentEvidencePolicy(
         legal_function="supporting_certificate_review",
         usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.PROFORMA_INVOICE: DocumentEvidencePolicy(
+        legal_function="proforma_commercial_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.CUSTOMS_VALUE_DECLARATION: DocumentEvidencePolicy(
+        legal_function="customs_value_declaration",
+        usable_for=(DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.LETTER_OF_CREDIT: DocumentEvidencePolicy(
+        legal_function="payment_audit",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.PURCHASE_ORDER: DocumentEvidencePolicy(
+        legal_function="commercial_order_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.SALES_CONTRACT: DocumentEvidencePolicy(
+        legal_function="commercial_contract_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.DELIVERY_NOTE: DocumentEvidencePolicy(
+        legal_function="packing_identity_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.WEIGHT_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="packing_identity_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.SAFETY_DATA_SHEET: DocumentEvidencePolicy(
+        legal_function="technical_specification_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.MILL_TEST_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="technical_quality_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.SEA_WAYBILL: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.RAIL_WAYBILL: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.CARGO_MANIFEST: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.DANGEROUS_GOODS_DECLARATION: DocumentEvidencePolicy(
+        legal_function="dangerous_goods_declaration",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.ATA_CARNET: DocumentEvidencePolicy(
+        legal_function="temporary_admission_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.TIR_CARNET: DocumentEvidencePolicy(
+        legal_function="customs_or_movement_context",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.EUR1_MOVEMENT_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="preferential_origin_evidence",
+        usable_for=(DocumentEvidenceUse.ORIGIN, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.EUR_MED_MOVEMENT_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="preferential_origin_evidence",
+        usable_for=(DocumentEvidenceUse.ORIGIN, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.ENTRY_SUMMARY_DECLARATION: DocumentEvidencePolicy(
+        legal_function="customs_or_movement_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.IMPORT_LICENCE: DocumentEvidencePolicy(
+        legal_function="import_licence_evidence",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.VETERINARY_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="regulatory_health_certificate_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.PHYTOSANITARY_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="regulatory_health_certificate_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.CITES_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="regulatory_permit_evidence",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.FUMIGATION_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="packing_treatment_evidence",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.CERTIFICATE_OF_CONFORMITY: DocumentEvidencePolicy(
+        legal_function="technical_quality_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
     ),
     DocumentType.RULES_OR_GUIDANCE: DocumentEvidencePolicy(
         legal_function="review_only_guidance",
@@ -1669,6 +1794,7 @@ class DocumentRecord(BaseModel):
     document_id: str = ""
     filename: str = ""
     document_type: DocumentType = DocumentType.UNKNOWN
+    other_label: str = ""
     role: DocumentRole = DocumentRole.UNKNOWN
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     title: str = ""
@@ -2830,6 +2956,9 @@ class ExtractionStage(StrEnum):
 
     ELIGIBILITY = "eligibility"
     EVIDENCE_PACK = "evidence_pack"
+    CLASSIFICATION = "classification"
+    CLASSIFICATION_RESTART = "classification_restart"
+    FIELD_EDIT = "field_edit"
     GENERATION = "generation"
     PARSE = "parse"
     VALIDATION = "validation"
@@ -2887,11 +3016,18 @@ _EXTRACTION_TRACE_CODES = frozenset(
         "candidate_chunks_aggregated",
         "candidate_aggregation_review_required",
         "candidate_coverage_requires_review",
+        "classification_confirmed",
+        "classification_other",
+        "classification_restart",
+        "classification_unknown",
         "coverage_failed",
         "eligible_sparse_deterministic",
+        "editor_parse_failed",
         "evidence_pack_built",
         "evidence_pack_failed",
         "extraction_disabled",
+        "field_edit_completed",
+        "field_edit_rejected",
         "input_empty",
         "input_truncated",
         "layout_geometry_partially_unavailable",
@@ -2918,8 +3054,10 @@ _EXTRACTION_TRACE_CODES = frozenset(
         "repair_scope_too_large",
         "repair_succeeded",
         "repair_unresolved",
+        "restart_required",
         "schema_has_no_line_columns",
         "target_document_unresolved",
+        "type_locked",
         "validated",
         "validation_failed",
     }

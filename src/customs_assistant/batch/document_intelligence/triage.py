@@ -71,19 +71,37 @@ DOCUMENT_TRIAGE_SYSTEM_PROMPT = """You classify OCR text from customs and logist
 Return strict JSON only. Do not include chain-of-thought. Include only a short
 audit-facing rationale and short evidence snippets copied from the OCR text.
 
-Classify by document structure and purpose, not by filename alone. Distinguish:
+Classify by document structure and purpose, not by filename alone. Prefer a
+specific type over a generic one. Distinguish:
 - commercial_invoice: goods sale invoice with product lines, quantity, unit price, total goods value.
+- proforma_invoice: offer or prepayment invoice, not the final commercial goods sale.
 - credit_note: credit memo/note adjusting an invoice amount or goods value.
 - freight_invoice: invoice for transport/freight charges, not the commercial goods value.
 - service_invoice: customs broker/logistics/service invoice, not the commercial goods value.
+- customs_value_declaration: DV.1 or customs value declaration form.
+- payment_order: bank payment order or payment confirmation.
+- letter_of_credit: documentary credit / L/C advice.
+- purchase_order: buyer purchase order.
+- sales_contract: contract of sale.
 - bill_of_lading: sea/ocean transport document with vessel, port of loading/discharge, B/L number.
+- sea_waybill: non-negotiable sea waybill.
 - cmr: road consignment note, international freight note, CMR box layout.
 - air_waybill: air transport document with AWB/IATA/airport signals.
+- rail_waybill: CIM / SMGS rail consignment note.
+- multimodal_transport_document: FIATA or multimodal transport document.
 - insurance_certificate: marine/cargo insurance certificate or policy for the shipment.
 - packing_list: package, carton, gross/net weight, dimensions, package count.
+- delivery_note: delivery or despatch note that is not a CMR.
+- weight_certificate: weighing ticket, VGM, or draft survey.
 - bill_of_materials: components/input materials/BOM lines, component origin/value/HS references.
-- proof_of_origin: EUR.1, EUR-MED, REX, statement on origin, certificate of origin.
+- cargo_manifest: cargo/container manifest.
+- dangerous_goods_declaration: IMO/IATA dangerous goods declaration.
+- ata_carnet: ATA carnet temporary admission document.
+- tir_carnet: TIR carnet.
+- proof_of_origin: REX, statement on origin, or invoice origin declaration.
 - atr_movement_certificate: A.TR / ATR movement certificate for EU-Turkey customs union goods.
+- eur1_movement_certificate: EUR.1 movement certificate.
+- eur_med_movement_certificate: EUR-MED movement certificate.
 - certificate_of_origin: certificate of non-preferential origin.
 - non_manipulation_statement: bonded warehouse or non-manipulation/direct transport statement.
 - supplier_declaration: supplier or long-term supplier declaration.
@@ -91,16 +109,25 @@ Classify by document structure and purpose, not by filename alone. Distinguish:
 - temporary_storage_declaration: temporary storage, warehouse, or cession declaration.
 - transit_declaration: transit accompanying document or T1/T2/NCTS transit form.
 - transit_item_list: item list attached to a transit declaration.
+- entry_summary_declaration: ENS / ICS2 entry summary.
+- import_licence: import, export, dual-use, or quota licence.
 - certificate_of_analysis: lab/quality analysis certificate with test results or batch data.
-- certificate_of_quality: quality certificate or conformity certificate for goods.
-- inspection_certificate: inspection or material certificate.
-- payment_order: bank payment order or payment confirmation.
-- certificate: non-origin certificate or official supporting certificate.
+- certificate_of_quality: quality certificate for goods.
+- inspection_certificate: inspection or survey certificate.
+- health_certificate: sanitary / food health certificate.
+- veterinary_certificate: live animals or products of animal origin.
+- phytosanitary_certificate: plants or plant products.
+- cites_certificate: CITES permit or certificate.
+- fumigation_certificate: ISPM 15 or wood packing treatment certificate.
+- certificate_of_conformity: CE / DoC / CoC.
+- mill_test_certificate: MTC / EN 10204 material certificate.
+- safety_data_sheet: SDS / MSDS.
+- certificate: residual named certificate that is not origin or the types above.
 - technical_sheet: material/specification/technical datasheet.
 - rules_or_guidance: rules, guidance, form instructions, or explanatory pages.
 - instruction_page: form completion instructions that do not evidence shipment facts.
-- other: recognizable but unsupported.
-- unknown: insufficient evidence.
+- other: real trade document with no listed type. Set a short English name in notes.
+- unknown: blank, unreadable, or not a customs/trade document.
 
 Use roles:
 primary_goods_invoice, supporting_transport, supporting_origin,
@@ -142,6 +169,10 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "invoice": DocumentType.COMMERCIAL_INVOICE,
     "commercial invoice": DocumentType.COMMERCIAL_INVOICE,
     "commercial_invoice": DocumentType.COMMERCIAL_INVOICE,
+    "proforma": DocumentType.PROFORMA_INVOICE,
+    "proforma invoice": DocumentType.PROFORMA_INVOICE,
+    "proforma_invoice": DocumentType.PROFORMA_INVOICE,
+    "pro forma invoice": DocumentType.PROFORMA_INVOICE,
     "credit note": DocumentType.CREDIT_NOTE,
     "credit_note": DocumentType.CREDIT_NOTE,
     "credit memo": DocumentType.CREDIT_NOTE,
@@ -219,8 +250,77 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "material certificate": DocumentType.INSPECTION_CERTIFICATE,
     "health certificate": DocumentType.HEALTH_CERTIFICATE,
     "sanitary certificate": DocumentType.HEALTH_CERTIFICATE,
-    "veterinary health certificate": DocumentType.HEALTH_CERTIFICATE,
     "health_certificate": DocumentType.HEALTH_CERTIFICATE,
+    "veterinary certificate": DocumentType.VETERINARY_CERTIFICATE,
+    "veterinary_certificate": DocumentType.VETERINARY_CERTIFICATE,
+    "veterinary health certificate": DocumentType.VETERINARY_CERTIFICATE,
+    "phytosanitary certificate": DocumentType.PHYTOSANITARY_CERTIFICATE,
+    "phytosanitary_certificate": DocumentType.PHYTOSANITARY_CERTIFICATE,
+    "plant health certificate": DocumentType.PHYTOSANITARY_CERTIFICATE,
+    "cites": DocumentType.CITES_CERTIFICATE,
+    "cites certificate": DocumentType.CITES_CERTIFICATE,
+    "cites_certificate": DocumentType.CITES_CERTIFICATE,
+    "fumigation certificate": DocumentType.FUMIGATION_CERTIFICATE,
+    "fumigation_certificate": DocumentType.FUMIGATION_CERTIFICATE,
+    "ispm 15": DocumentType.FUMIGATION_CERTIFICATE,
+    "certificate of conformity": DocumentType.CERTIFICATE_OF_CONFORMITY,
+    "certificate_of_conformity": DocumentType.CERTIFICATE_OF_CONFORMITY,
+    "mill test certificate": DocumentType.MILL_TEST_CERTIFICATE,
+    "mill_test_certificate": DocumentType.MILL_TEST_CERTIFICATE,
+    "mtc": DocumentType.MILL_TEST_CERTIFICATE,
+    "safety data sheet": DocumentType.SAFETY_DATA_SHEET,
+    "safety_data_sheet": DocumentType.SAFETY_DATA_SHEET,
+    "sds": DocumentType.SAFETY_DATA_SHEET,
+    "msds": DocumentType.SAFETY_DATA_SHEET,
+    "customs value declaration": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "customs_value_declaration": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "dv.1": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "dv1": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "letter of credit": DocumentType.LETTER_OF_CREDIT,
+    "letter_of_credit": DocumentType.LETTER_OF_CREDIT,
+    "l/c": DocumentType.LETTER_OF_CREDIT,
+    "purchase order": DocumentType.PURCHASE_ORDER,
+    "purchase_order": DocumentType.PURCHASE_ORDER,
+    "sales contract": DocumentType.SALES_CONTRACT,
+    "sales_contract": DocumentType.SALES_CONTRACT,
+    "delivery note": DocumentType.DELIVERY_NOTE,
+    "delivery_note": DocumentType.DELIVERY_NOTE,
+    "despatch note": DocumentType.DELIVERY_NOTE,
+    "weight certificate": DocumentType.WEIGHT_CERTIFICATE,
+    "weight_certificate": DocumentType.WEIGHT_CERTIFICATE,
+    "vgm": DocumentType.WEIGHT_CERTIFICATE,
+    "sea waybill": DocumentType.SEA_WAYBILL,
+    "sea_waybill": DocumentType.SEA_WAYBILL,
+    "seaway bill": DocumentType.SEA_WAYBILL,
+    "rail waybill": DocumentType.RAIL_WAYBILL,
+    "rail_waybill": DocumentType.RAIL_WAYBILL,
+    "cim": DocumentType.RAIL_WAYBILL,
+    "smgs": DocumentType.RAIL_WAYBILL,
+    "multimodal transport document": DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT,
+    "multimodal_transport_document": DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT,
+    "fiata": DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT,
+    "cargo manifest": DocumentType.CARGO_MANIFEST,
+    "cargo_manifest": DocumentType.CARGO_MANIFEST,
+    "dangerous goods declaration": DocumentType.DANGEROUS_GOODS_DECLARATION,
+    "dangerous_goods_declaration": DocumentType.DANGEROUS_GOODS_DECLARATION,
+    "dgd": DocumentType.DANGEROUS_GOODS_DECLARATION,
+    "ata carnet": DocumentType.ATA_CARNET,
+    "ata_carnet": DocumentType.ATA_CARNET,
+    "tir carnet": DocumentType.TIR_CARNET,
+    "tir_carnet": DocumentType.TIR_CARNET,
+    "eur.1": DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+    "eur1": DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+    "eur1_movement_certificate": DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+    "eur-med": DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+    "eur_med": DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+    "eur_med_movement_certificate": DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+    "entry summary declaration": DocumentType.ENTRY_SUMMARY_DECLARATION,
+    "entry_summary_declaration": DocumentType.ENTRY_SUMMARY_DECLARATION,
+    "ens": DocumentType.ENTRY_SUMMARY_DECLARATION,
+    "import licence": DocumentType.IMPORT_LICENCE,
+    "import_licence": DocumentType.IMPORT_LICENCE,
+    "import license": DocumentType.IMPORT_LICENCE,
+    "dual-use licence": DocumentType.IMPORT_LICENCE,
     "payment order": DocumentType.PAYMENT_ORDER,
     "payment_order": DocumentType.PAYMENT_ORDER,
     "certificate": DocumentType.CERTIFICATE,
@@ -257,20 +357,36 @@ _PROFILE_ALIASES: dict[str, ExtractionProfile] = {profile.value: profile for pro
 
 _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.COMMERCIAL_INVOICE: ExtractionProfile.INVOICE,
+    DocumentType.PROFORMA_INVOICE: ExtractionProfile.INVOICE,
     DocumentType.CREDIT_NOTE: ExtractionProfile.INVOICE,
     DocumentType.FREIGHT_INVOICE: ExtractionProfile.TRANSPORT,
     DocumentType.SERVICE_INVOICE: ExtractionProfile.VALUATION,
+    DocumentType.CUSTOMS_VALUE_DECLARATION: ExtractionProfile.VALUATION,
+    DocumentType.LETTER_OF_CREDIT: ExtractionProfile.IGNORE,
+    DocumentType.PURCHASE_ORDER: ExtractionProfile.GENERIC,
+    DocumentType.SALES_CONTRACT: ExtractionProfile.GENERIC,
     DocumentType.NOTICE_OF_ARRIVAL: ExtractionProfile.TRANSPORT,
     DocumentType.DISPATCH_INSTRUCTION: ExtractionProfile.TRANSPORT,
     DocumentType.TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
     DocumentType.BILL_OF_LADING: ExtractionProfile.TRANSPORT,
+    DocumentType.SEA_WAYBILL: ExtractionProfile.TRANSPORT,
     DocumentType.CMR: ExtractionProfile.TRANSPORT,
     DocumentType.AIR_WAYBILL: ExtractionProfile.TRANSPORT,
+    DocumentType.RAIL_WAYBILL: ExtractionProfile.TRANSPORT,
+    DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
+    DocumentType.CARGO_MANIFEST: ExtractionProfile.TRANSPORT,
+    DocumentType.DANGEROUS_GOODS_DECLARATION: ExtractionProfile.IGNORE,
+    DocumentType.ATA_CARNET: ExtractionProfile.IGNORE,
+    DocumentType.TIR_CARNET: ExtractionProfile.TRANSPORT,
     DocumentType.INSURANCE_CERTIFICATE: ExtractionProfile.GENERIC,
     DocumentType.PACKING_LIST: ExtractionProfile.PACKING,
+    DocumentType.DELIVERY_NOTE: ExtractionProfile.PACKING,
+    DocumentType.WEIGHT_CERTIFICATE: ExtractionProfile.PACKING,
     DocumentType.BILL_OF_MATERIALS: ExtractionProfile.BOM,
     DocumentType.PROOF_OF_ORIGIN: ExtractionProfile.ORIGIN,
     DocumentType.ATR_MOVEMENT_CERTIFICATE: ExtractionProfile.ORIGIN,
+    DocumentType.EUR1_MOVEMENT_CERTIFICATE: ExtractionProfile.ORIGIN,
+    DocumentType.EUR_MED_MOVEMENT_CERTIFICATE: ExtractionProfile.ORIGIN,
     DocumentType.CERTIFICATE_OF_ORIGIN: ExtractionProfile.ORIGIN,
     DocumentType.NON_MANIPULATION_STATEMENT: ExtractionProfile.ORIGIN,
     DocumentType.SUPPLIER_DECLARATION: ExtractionProfile.ORIGIN,
@@ -280,10 +396,19 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.PRIOR_CUSTOMS_CALCULATION: ExtractionProfile.IGNORE,
     DocumentType.TRANSIT_DECLARATION: ExtractionProfile.TRANSPORT,
     DocumentType.TRANSIT_ITEM_LIST: ExtractionProfile.TRANSPORT,
+    DocumentType.ENTRY_SUMMARY_DECLARATION: ExtractionProfile.IGNORE,
+    DocumentType.IMPORT_LICENCE: ExtractionProfile.IGNORE,
     DocumentType.CERTIFICATE_OF_ANALYSIS: ExtractionProfile.TECHNICAL,
     DocumentType.CERTIFICATE_OF_QUALITY: ExtractionProfile.TECHNICAL,
     DocumentType.INSPECTION_CERTIFICATE: ExtractionProfile.TECHNICAL,
     DocumentType.HEALTH_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.VETERINARY_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.PHYTOSANITARY_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.CITES_CERTIFICATE: ExtractionProfile.IGNORE,
+    DocumentType.FUMIGATION_CERTIFICATE: ExtractionProfile.PACKING,
+    DocumentType.CERTIFICATE_OF_CONFORMITY: ExtractionProfile.TECHNICAL,
+    DocumentType.MILL_TEST_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.SAFETY_DATA_SHEET: ExtractionProfile.TECHNICAL,
     DocumentType.PAYMENT_ORDER: ExtractionProfile.IGNORE,
     DocumentType.CERTIFICATE: ExtractionProfile.GENERIC,
     DocumentType.TECHNICAL_SHEET: ExtractionProfile.TECHNICAL,
@@ -295,20 +420,36 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
 
 _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.COMMERCIAL_INVOICE: DocumentRole.PRIMARY_GOODS_INVOICE,
+    DocumentType.PROFORMA_INVOICE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.CREDIT_NOTE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.FREIGHT_INVOICE: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.SERVICE_INVOICE: DocumentRole.SUPPORTING_VALUATION,
+    DocumentType.CUSTOMS_VALUE_DECLARATION: DocumentRole.SUPPORTING_VALUATION,
+    DocumentType.LETTER_OF_CREDIT: DocumentRole.IGNORE,
+    DocumentType.PURCHASE_ORDER: DocumentRole.IGNORE,
+    DocumentType.SALES_CONTRACT: DocumentRole.IGNORE,
     DocumentType.NOTICE_OF_ARRIVAL: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.DISPATCH_INSTRUCTION: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.BILL_OF_LADING: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.SEA_WAYBILL: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.CMR: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.AIR_WAYBILL: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.RAIL_WAYBILL: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.CARGO_MANIFEST: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.DANGEROUS_GOODS_DECLARATION: DocumentRole.IGNORE,
+    DocumentType.ATA_CARNET: DocumentRole.IGNORE,
+    DocumentType.TIR_CARNET: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.INSURANCE_CERTIFICATE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.PACKING_LIST: DocumentRole.SUPPORTING_PACKING,
+    DocumentType.DELIVERY_NOTE: DocumentRole.SUPPORTING_PACKING,
+    DocumentType.WEIGHT_CERTIFICATE: DocumentRole.SUPPORTING_PACKING,
     DocumentType.BILL_OF_MATERIALS: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.PROOF_OF_ORIGIN: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.ATR_MOVEMENT_CERTIFICATE: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.EUR1_MOVEMENT_CERTIFICATE: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.EUR_MED_MOVEMENT_CERTIFICATE: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.CERTIFICATE_OF_ORIGIN: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.NON_MANIPULATION_STATEMENT: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.SUPPLIER_DECLARATION: DocumentRole.SUPPORTING_ORIGIN,
@@ -318,10 +459,19 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.PRIOR_CUSTOMS_CALCULATION: DocumentRole.IGNORE,
     DocumentType.TRANSIT_DECLARATION: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.TRANSIT_ITEM_LIST: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.ENTRY_SUMMARY_DECLARATION: DocumentRole.IGNORE,
+    DocumentType.IMPORT_LICENCE: DocumentRole.IGNORE,
     DocumentType.CERTIFICATE_OF_ANALYSIS: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.CERTIFICATE_OF_QUALITY: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.INSPECTION_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.HEALTH_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.VETERINARY_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.PHYTOSANITARY_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.CITES_CERTIFICATE: DocumentRole.IGNORE,
+    DocumentType.FUMIGATION_CERTIFICATE: DocumentRole.SUPPORTING_PACKING,
+    DocumentType.CERTIFICATE_OF_CONFORMITY: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.MILL_TEST_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.SAFETY_DATA_SHEET: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.PAYMENT_ORDER: DocumentRole.IGNORE,
     DocumentType.CERTIFICATE: DocumentRole.UNKNOWN,
     DocumentType.TECHNICAL_SHEET: DocumentRole.SUPPORTING_GOODS_DETAIL,
@@ -342,7 +492,15 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
     ),
     (
         DocumentType.HEALTH_CERTIFICATE,
-        ("health certificate", "sanitary certificate", "veterinary health certificate"),
+        ("health certificate", "sanitary certificate"),
+    ),
+    (
+        DocumentType.VETERINARY_CERTIFICATE,
+        ("veterinary certificate", "veterinary health certificate"),
+    ),
+    (
+        DocumentType.PHYTOSANITARY_CERTIFICATE,
+        ("phytosanitary certificate", "plant health certificate"),
     ),
     (
         DocumentType.TARIFF_NOTICE,

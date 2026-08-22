@@ -74,6 +74,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     party_aliases,
 )
 from customs_assistant.core.log_safety import log_safe_event
+from customs_assistant.core.money import looks_like_money_only_text
 from customs_assistant.core.observations import (
     ExactCustomsNumber,
     ExtractionSourceRowIdentity,
@@ -3174,7 +3175,15 @@ class GoodsExtractorMixin:
                 header = header_cells[index] if header_cells and index < len(header_cells) else ""
                 weight_unit = self._unit_from_weight_header(header)
                 quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
-                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
+                cell = row.cells[index].strip()
+                if (
+                    quantity is None
+                    and re.fullmatch(r"\d+(?:[.,]\d+)?", cell)
+                    and not (
+                        re.fullmatch(r"\d{1,2}", cell)
+                        and re.search(rf"(?:^|[\s]){re.escape(cell)}\)", header)
+                    )
+                ):
                     quantity = self._parse_quantity_amount(row.cells[index], weight_unit or "kg")
                 if quantity is not None:
                     return quantity, parsed_unit or weight_unit or "kg"
@@ -4422,14 +4431,20 @@ class GoodsExtractorMixin:
             r"pcs?|pieces?|units?|kg|kgs|g|grammes?|grams?|l|litres?|liters?|"
             r"mt|tonnes?|tons?|boxes|cartons?|sets?|pairs?|dozen|m2|m3"
         )
+        amount = self._AMOUNT_PATTERN
         matches = list(
             re.finditer(
-                rf"\b(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>{unit_pattern})\b",
+                rf"(?P<qty>{amount})\s*(?P<unit>{unit_pattern})\b",
                 text,
                 re.IGNORECASE,
             )
         )
-        return matches[-1] if matches else None
+        for match in reversed(matches):
+            qty = match.group("qty")
+            if re.fullmatch(r"\d{1,2}", qty) and text[match.end("qty") : match.end("qty") + 1] == ")":
+                continue
+            return match
+        return None
 
     @staticmethod
     def _rightmost_unit_quantity_match(text: str) -> re.Match[str] | None:
@@ -4505,6 +4520,8 @@ class GoodsExtractorMixin:
         if re.fullmatch(r"damage(?:s)?(?:\s+\d+)?", normalized):
             return True
         if not any(char.isalpha() for char in lowered):
+            return True
+        if looks_like_money_only_text(description):
             return True
         if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
             return True

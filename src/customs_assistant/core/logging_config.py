@@ -132,6 +132,7 @@ def setup_logging(
     root_logger.handlers.clear()
     root_logger.addHandler(file_handler)
     root_logger.addHandler(console_handler)
+    logging.getLogger("customs_assistant.core.llm_providers").setLevel(logging.DEBUG)
 
     logging.getLogger(__name__).info(
         "logging.initialized",

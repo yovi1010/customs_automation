@@ -24,6 +24,9 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
 )
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
 
 if TYPE_CHECKING:
     from customs_assistant.batch.models import BatchJob
@@ -32,6 +35,33 @@ COMPARISON_FIELD_KEYS: frozenset[str] = frozenset(
     spec.field_key for spec in _FIELD_SPECS
 )
 _DIFF_PICK_REASON = "diff_resolution_value_pick"
+
+
+def ensure_job_packet_review_state(job: BatchJob) -> None:
+    """Create revision-zero review state when the agentic flow needs a snapshot.
+
+    Diffs picks and proceed commands append to the packet review log. Flow jobs
+    can reach the diffs screen with a bundle but no snapshot; create one instead
+    of failing with "Reviewed packet snapshot is not available."
+    """
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return
+    ledger = job.packet_snapshot_ledger
+    if ledger is not None and ledger.snapshots:
+        return
+    ledger, command_log = initialize_packet_review_state(
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        bundle=bundle,
+        validation_report=job.document_validation_report,
+        reviewed_ocr_draft=job.reviewed_ocr_draft,
+        reviewed_ocr_rows=job.reviewed_ocr_rows,
+    )
+    job.packet_snapshot_ledger = ledger
+    if job.packet_review_command_log is None:
+        job.packet_review_command_log = command_log
 
 
 def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
@@ -107,6 +137,9 @@ def apply_diff_value_pick(
         raise ValueError(f"Unsupported comparison field key: {field_key}")
     if not value.strip():
         raise ValueError("A picked value must not be empty.")
+    ensure_job_packet_review_state(job)
+    if job.packet_snapshot_ledger is None or not job.packet_snapshot_ledger.snapshots:
+        raise ValueError("Reviewed packet snapshot is not available.")
     if matrix_selected_values(job).get(field_key) == value.strip():
         return False
     log = job.packet_review_command_log

@@ -15,7 +15,13 @@ from app.pages.batch_flow.declaration import (
 )
 from app.pages.batch_flow.diffs import UnknownDocumentCard, render_flow_diffs_page
 from app.pages.batch_flow.draft import render_flow_draft_body, render_flow_draft_pending
-from app.pages.batch_flow.scan import ScanView, build_scan_view, render_flow_scan_page
+from app.pages.batch_flow.scan import (
+    ScanView,
+    aggregate_scan_documents,
+    build_scan_view,
+    render_flow_scan_page,
+    source_filename,
+)
 from app.pages.batch_flow.upload import render_flow_upload_page
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     ComparisonFieldStatus,
@@ -50,6 +56,7 @@ def _field(
     selected_value: str = "",
     sources: list[ComparisonSourceValue] | None = None,
     options: list[ComparisonValueOption] | None = None,
+    suggested_option_id: str = "",
 ) -> PacketComparisonField:
     return PacketComparisonField(
         field_key=field_key,
@@ -61,6 +68,7 @@ def _field(
         selected_value=selected_value,
         sources=sources or [],
         options=options or [],
+        suggested_option_id=suggested_option_id,
     )
 
 
@@ -95,6 +103,45 @@ def test_upload_screen_enables_analyze_when_primary_is_marked() -> None:
     assert "Primary invoice" in html
     analyze_markup = html.split('hx-post="/batch/flow/analyze"', 1)[1][:240]
     assert "disabled" not in analyze_markup
+    assert 'id="flow-file-input"' in html
+    assert "ondrop=" in html
+    assert 'hx-post="/batch/flow/file/2/delete"' in html
+    assert "hx-delete=" not in html
+
+
+def test_scan_blocked_invoice_build_explains_how_to_continue() -> None:
+    """Invoice-build failure shows a localized next step, not the raw English error."""
+
+    from customs_assistant.batch.models import (
+        PacketFinalizationStage,
+        PacketFinalizationStatus,
+    )
+
+    set_lang("en")
+    job = SimpleNamespace(
+        job_id="blocked-invoice",
+        status=SimpleNamespace(value=JobStatus.BLOCKED_BEFORE_DECISION.value),
+        document_bundle=None,
+        error="Packet invoice build could not be completed. Review the packet and retry.",
+        packet_finalization=SimpleNamespace(
+            stage=PacketFinalizationStage.INVOICE_BUILD,
+            status=PacketFinalizationStatus.FAILED,
+        ),
+    )
+    view = build_scan_view(
+        ocr_files=(("commercial_invoice.pdf", "completed", True),),
+        job=job,
+        matrix=None,
+    )
+    html = to_xml(render_flow_scan_page(view))
+
+    assert view.phase == "blocked"
+    assert view.block_stage == "invoice_build"
+    assert "Packet invoice build could not be completed" not in html
+    assert "draft could not be built from the commercial invoice" in html.lower()
+    assert "Try analysis again" in html
+    assert "Back to documents" in html
+    assert 'hx-post="/batch/flow/analyze"' in html
 
 
 def test_scan_ocr_failure_on_primary_invoice_is_a_hard_stop() -> None:
@@ -145,6 +192,47 @@ def test_scan_happy_path_skips_optional_missing_and_opens_draft() -> None:
 
     assert view.phase == "ready_draft"
     assert "To the draft" in to_xml(render_flow_scan_page(view))
+
+
+def test_scan_logs_classification_restart_without_field_dumps() -> None:
+    """A type restart appears as one T0 → T1 line, not field values."""
+
+    set_lang("en")
+    provenance = SimpleNamespace(
+        source_type="deterministic_type_before_override",
+        excerpt="certificate_of_origin",
+    )
+    job = SimpleNamespace(
+        job_id="restart-1",
+        status=SimpleNamespace(value=JobStatus.AWAITING_REVIEW.value),
+        document_bundle=SimpleNamespace(
+            documents=(
+                SimpleNamespace(
+                    filename="eur1.pdf",
+                    parent_filename="",
+                    document_type=SimpleNamespace(value="eur1_movement_certificate"),
+                    role=SimpleNamespace(value="supporting_origin"),
+                    provenance=(provenance,),
+                ),
+            )
+        ),
+        error=None,
+    )
+    matrix = _matrix(
+        _field("party.seller", ComparisonFieldStatus.MATCH, agreed_value="Seller Ltd."),
+    )
+
+    view = build_scan_view(
+        ocr_files=(("eur1.pdf", "completed", False),),
+        job=job,
+        matrix=matrix,
+    )
+    html = to_xml(render_flow_scan_page(view))
+
+    assert any("Certificate of origin" in line.text and "→" in line.text for line in view.log_lines)
+    assert "eur1.pdf" in html
+    assert "ORIGINAL" not in html
+    assert "PREPAID" not in html
 
 
 def test_scan_routes_required_missing_and_mismatches_to_diffs() -> None:
@@ -198,6 +286,199 @@ def test_scan_routes_required_missing_and_mismatches_to_diffs() -> None:
     html = to_xml(render_flow_scan_page(view))
     assert "To the differences" in html
     assert "/batch/flow/diffs-1/diffs" in html
+    assert "next screen" in html.lower()
+    assert "packing.pdf: 25680 kg" not in html
+
+
+def test_scan_collapses_page_segments_to_one_document_row() -> None:
+    """Document types are per uploaded file, not per OCR page segment."""
+
+    set_lang("en")
+    records = (
+        SimpleNamespace(
+            filename="Bill_of_Landing.pdf#pages=1",
+            parent_filename="Bill_of_Landing.pdf",
+            document_type=SimpleNamespace(value="bill_of_lading"),
+            role=SimpleNamespace(value="supporting_transport"),
+        ),
+        SimpleNamespace(
+            filename="Bill_of_Landing.pdf#pages=2",
+            parent_filename="Bill_of_Landing.pdf",
+            document_type=SimpleNamespace(value="commercial_invoice"),
+            role=SimpleNamespace(value="supporting"),
+        ),
+        SimpleNamespace(
+            filename="Bill_of_Landing.pdf#pages=3",
+            parent_filename="Bill_of_Landing.pdf",
+            document_type=SimpleNamespace(value="bill_of_lading"),
+            role=SimpleNamespace(value="supporting_transport"),
+        ),
+        SimpleNamespace(
+            filename="commercial_invoice.pdf#pages=1",
+            parent_filename="commercial_invoice.pdf",
+            document_type=SimpleNamespace(value="commercial_invoice"),
+            role=SimpleNamespace(value="primary_goods_invoice"),
+        ),
+    )
+    rows = aggregate_scan_documents(
+        records,
+        primary_filename="commercial_invoice.pdf",
+    )
+    names = [row.filename for row in rows]
+    assert names == ["Bill_of_Landing.pdf", "commercial_invoice.pdf"]
+    bol = next(row for row in rows if row.filename == "Bill_of_Landing.pdf")
+    invoice = next(row for row in rows if row.filename == "commercial_invoice.pdf")
+    assert bol.type_label == "Bill of lading"
+    assert bol.badge_label == "Supporting"
+    assert invoice.badge_label == "Primary"
+    assert source_filename("Bill_of_Landing.pdf#pages=5-6") == "Bill_of_Landing.pdf"
+
+    job = SimpleNamespace(
+        job_id="seg-1",
+        status=SimpleNamespace(value=JobStatus.AWAITING_REVIEW.value),
+        document_bundle=SimpleNamespace(documents=records),
+        error=None,
+    )
+    html = to_xml(
+        render_flow_scan_page(
+            build_scan_view(
+                ocr_files=(
+                    ("Bill_of_Landing.pdf", "completed", False),
+                    ("commercial_invoice.pdf", "completed", True),
+                ),
+                job=job,
+                matrix=_matrix(
+                    _field("party.seller", ComparisonFieldStatus.MATCH, agreed_value="Seller"),
+                ),
+            )
+        )
+    )
+    assert "Bill_of_Landing.pdf#pages=" not in html
+    assert html.count("Bill_of_Landing.pdf") >= 1
+
+
+def test_scan_primary_badge_follows_upload_radio_not_role() -> None:
+    """A leaked primary role on another file must not get the Primary badge."""
+
+    set_lang("en")
+    records = (
+        SimpleNamespace(
+            filename="Bill_of_Landing.pdf",
+            parent_filename="Bill_of_Landing.pdf",
+            document_type=SimpleNamespace(value="bill_of_lading"),
+            role=SimpleNamespace(value="primary_goods_invoice"),
+        ),
+        SimpleNamespace(
+            filename="custom_import_inv.pdf",
+            parent_filename="custom_import_inv.pdf",
+            document_type=SimpleNamespace(value="service_invoice"),
+            role=SimpleNamespace(value="primary_goods_invoice"),
+        ),
+        SimpleNamespace(
+            filename="commercial_invoice.pdf",
+            parent_filename="commercial_invoice.pdf",
+            document_type=SimpleNamespace(value="commercial_invoice"),
+            role=SimpleNamespace(value="supporting"),
+        ),
+    )
+    rows = aggregate_scan_documents(
+        records,
+        primary_filename="commercial_invoice.pdf",
+    )
+    badges = {row.filename: row.badge_label for row in rows}
+    assert badges["commercial_invoice.pdf"] == "Primary"
+    assert badges["Bill_of_Landing.pdf"] == "Supporting"
+    assert badges["custom_import_inv.pdf"] == "Supporting"
+
+
+def test_scan_previews_suggested_values_including_mismatches() -> None:
+    """Scan shows the primary-ranked suggestion, not the first six MATCH rows."""
+
+    set_lang("en")
+    matrix = _matrix(
+        _field(
+            "party.buyer",
+            ComparisonFieldStatus.MISMATCH,
+            options=[
+                ComparisonValueOption(
+                    option_id="party.buyer:buyer-ltd",
+                    value_text="Buyer Ltd",
+                    source_documents=["commercial_invoice.pdf"],
+                    suggested=True,
+                ),
+                ComparisonValueOption(
+                    option_id="party.buyer:placeholder",
+                    value_text="(name, adress, country)",
+                    source_documents=["cmr.pdf"],
+                ),
+            ],
+            suggested_option_id="party.buyer:buyer-ltd",
+        ),
+        _field(
+            "invoice.total_amount",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="25712.50 EUR",
+        ),
+    )
+    job = SimpleNamespace(
+        job_id="preview-1",
+        status=SimpleNamespace(value=JobStatus.AWAITING_REVIEW.value),
+        document_bundle=SimpleNamespace(documents=()),
+        error=None,
+    )
+    view = build_scan_view(
+        ocr_files=(("commercial_invoice.pdf", "completed", True),),
+        job=job,
+        matrix=matrix,
+    )
+    assert ("Party Buyer", "Buyer Ltd") in view.facts
+    assert ("Invoice Total_Amount", "25712.50 EUR") in view.facts
+    assert all("adress" not in value.casefold() for _, value in view.facts)
+
+
+def test_scan_validation_block_with_bundle_opens_diffs() -> None:
+    """Reviewable packet issues go to Differences, not a hard stop."""
+
+    from customs_assistant.batch.models import (
+        PacketFinalizationStage,
+        PacketFinalizationStatus,
+    )
+
+    set_lang("en")
+    matrix = _matrix(
+        _field(
+            "package.packages",
+            ComparisonFieldStatus.MISMATCH,
+            sources=[
+                ComparisonSourceValue(
+                    source_document="CMR.pdf#pages=1",
+                    value_text="935",
+                )
+            ],
+        ),
+        _field("party.seller", ComparisonFieldStatus.MISSING, required=True),
+    )
+    job = SimpleNamespace(
+        job_id="val-block",
+        status=SimpleNamespace(value=JobStatus.BLOCKED_BEFORE_DECISION.value),
+        document_bundle=SimpleNamespace(documents=()),
+        error="Packet validation needs reviewer confirmation",
+        packet_finalization=SimpleNamespace(
+            stage=PacketFinalizationStage.VALIDATION,
+            status=PacketFinalizationStatus.FAILED,
+        ),
+    )
+    view = build_scan_view(
+        ocr_files=(("invoice.pdf", "completed", True),),
+        job=job,
+        matrix=matrix,
+    )
+    html = to_xml(render_flow_scan_page(view))
+
+    assert view.phase == "ready_diffs"
+    assert "To the differences" in html
+    assert "needs a review before a draft" not in html.lower()
+    assert "CMR.pdf#pages=1: 935" not in html
 
 
 def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
@@ -241,6 +522,11 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
             ComparisonFieldStatus.MISSING,
             required=False,
         ),
+        _field(
+            "country.origin_country",
+            ComparisonFieldStatus.MISSING,
+            required=True,
+        ),
     )
     html = to_xml(
         render_flow_diffs_page(
@@ -255,6 +541,8 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
     assert "scan.pdf" in html
     assert "Leave as undetermined" in html
     assert "Balkan Polymers AD" in html
+    assert "found in the packet" in html
+    assert "1 missing" in html.lower() or "missing" in html.lower()
     assert "Continue with flagged differences" in html
     assert "To the draft" in html
     assert "disabled" in html
@@ -357,3 +645,69 @@ def test_xml_export_modal_gates_on_missing_lodging_office() -> None:
     assert "waiting for required fields" in html.lower()
     assert "Lodging customs office" in html
     assert "Fill in and download XML" in html
+
+
+def test_agentic_finalization_form_includes_primary_file_identity() -> None:
+    """Auto-confirm reconstructs the OCR panel's document_file_id and OCR text."""
+
+    from app.pages.batch_flow.routes import _agentic_finalization_form
+
+    files = [
+        {"id": 11, "filename": "commercial_invoice.pdf", "is_primary": True},
+        {"id": 12, "filename": "CMR.pdf", "is_primary": False},
+    ]
+    appmain = SimpleNamespace(
+        _explicit_primary_batch_file=lambda rows: next(
+            row for row in rows if row.get("is_primary")
+        ),
+        _batch_row_id=lambda row: row["id"],
+        _batch_row_value=lambda row, key, default="": row.get(key, default),
+        _ocr_cache={11: "INVOICE NO 441 / 12.03.2026"},
+    )
+
+    form, ocr_text = _agentic_finalization_form(
+        appmain,
+        files,
+        {11: {"field_document_review_confirmed": "true"}},
+    )
+
+    assert form["document_file_id"] == "11"
+    assert form["document_filename"] == "commercial_invoice.pdf"
+    assert ocr_text == "INVOICE NO 441 / 12.03.2026"
+    assert "field_review_state_json" in form
+
+
+def test_resolved_ocr_text_falls_back_to_cache_when_posted_text_is_empty() -> None:
+    """Empty agentic ocr_text still uses the OCR cache for the active file."""
+
+    from app.main import _resolved_ocr_text_for_file
+
+    cache = {11: "cached primary", 12: "cached cmr"}
+
+    assert (
+        _resolved_ocr_text_for_file(
+            11,
+            active_file_id=11,
+            active_ocr_text="",
+            ocr_cache=cache,
+        )
+        == "cached primary"
+    )
+    assert (
+        _resolved_ocr_text_for_file(
+            11,
+            active_file_id=11,
+            active_ocr_text=" posted override ",
+            ocr_cache=cache,
+        )
+        == " posted override "
+    )
+    assert (
+        _resolved_ocr_text_for_file(
+            12,
+            active_file_id=11,
+            active_ocr_text=" posted override ",
+            ocr_cache=cache,
+        )
+        == "cached cmr"
+    )

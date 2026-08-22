@@ -7,6 +7,9 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationFactCategory,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
 )
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     ComparisonFieldStatus,
@@ -16,6 +19,7 @@ from customs_assistant.batch.document_intelligence.packet_comparison import (
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
 )
+from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
 
 
@@ -44,6 +48,36 @@ def _fact(
                 confidence=0.9,
             )
         ],
+    )
+
+
+def _evidence(key: str, value: str, source_document: str) -> EvidenceFact:
+    return EvidenceFact(
+        key=key,
+        value=value,
+        provenance=[
+            EvidenceProvenance(
+                source_document=source_document,
+                field_path=key,
+                excerpt=f"Synthetic evidence for {key}: {value}",
+                page_number=1,
+            )
+        ],
+    )
+
+
+def _attach_fact(bundle: DocumentBundle, filename: str, key: str, value: str) -> None:
+    for record in bundle.documents:
+        if record.filename == filename:
+            record.facts.append(_evidence(key, value, filename))
+            return
+    bundle.documents.append(
+        DocumentRecord(
+            filename=filename,
+            document_type=DocumentType.CMR,
+            role=DocumentRole.SUPPORTING_TRANSPORT,
+            facts=[_evidence(key, value, filename)],
+        )
     )
 
 
@@ -121,28 +155,14 @@ def test_matrix_weight_mismatch_produces_options_with_suggestion() -> None:
     """Conflicting gross weights become a mismatch with a suggested option."""
 
     bundle = _happy_bundle()
-    bundle.declaration_facts.alternatives.extend(
-        [
-            _fact(
-                "package.gross_weight",
-                DeclarationFactCategory.PACKAGE,
-                "25680 kg",
-                "synthetic_invoice.pdf",
-            ),
-            _fact(
-                "package.gross_weight",
-                DeclarationFactCategory.PACKAGE,
-                "25680 kg",
-                "synthetic_packing_list.pdf",
-            ),
-            _fact(
-                "package.gross_weight",
-                DeclarationFactCategory.PACKAGE,
-                "24000 kg",
-                "synthetic_cmr.pdf",
-            ),
-        ]
+    bundle.declaration_facts.packages.gross_weight = _fact(
+        "package.gross_weight",
+        DeclarationFactCategory.PACKAGE,
+        "25680 kg",
+        "synthetic_invoice.pdf",
     )
+    _attach_fact(bundle, "synthetic_packing_list.pdf", "package.gross_weight", "25680 kg")
+    _attach_fact(bundle, "synthetic_cmr.pdf", "package.gross_weight", "24000 kg")
     consistency = PacketConsistencyReviewer().review(bundle)
 
     matrix = build_packet_comparison_matrix(bundle, consistency_report=consistency)
@@ -167,14 +187,7 @@ def test_matrix_party_name_variants_do_not_mismatch() -> None:
 
     bundle = _happy_bundle()
     bundle.declaration_facts.parties.seller.value = "Anatolia Chemicals A.S."
-    bundle.declaration_facts.alternatives.append(
-        _fact(
-            "party.exporter",
-            DeclarationFactCategory.PARTY,
-            "ANATOLIA CHEMICALS",
-            "synthetic_atr.pdf",
-        )
-    )
+    _attach_fact(bundle, "synthetic_atr.pdf", "party.exporter", "ANATOLIA CHEMICALS")
 
     matrix = build_packet_comparison_matrix(bundle)
 
@@ -199,22 +212,14 @@ def test_matrix_selected_value_round_trips() -> None:
     """Reviewer selections are carried on the matrix projection."""
 
     bundle = _happy_bundle()
-    bundle.declaration_facts.alternatives.extend(
-        [
-            _fact(
-                "package.gross_weight",
-                DeclarationFactCategory.PACKAGE,
-                "25680 kg",
-                "synthetic_packing_list.pdf",
-            ),
-            _fact(
-                "package.gross_weight",
-                DeclarationFactCategory.PACKAGE,
-                "24000 kg",
-                "synthetic_cmr.pdf",
-            ),
-        ]
+    bundle.declaration_facts.packages.gross_weight = _fact(
+        "package.gross_weight",
+        DeclarationFactCategory.PACKAGE,
+        "25680 kg",
+        "synthetic_invoice.pdf",
     )
+    _attach_fact(bundle, "synthetic_packing_list.pdf", "package.gross_weight", "25680 kg")
+    _attach_fact(bundle, "synthetic_cmr.pdf", "package.gross_weight", "24000 kg")
 
     matrix = build_packet_comparison_matrix(
         bundle,
@@ -232,13 +237,11 @@ def test_matrix_description_variants_stay_matched_without_semantic_issue() -> No
     bundle = _happy_bundle()
     line = bundle.declaration_facts.goods.lines[0]
     assert line.description is not None
-    bundle.declaration_facts.alternatives.append(
-        _fact(
-            "goods.description",
-            DeclarationFactCategory.GOODS,
-            f"{line.description.value} (restated)",
-            "synthetic_packing_list.pdf",
-        )
+    _attach_fact(
+        bundle,
+        "synthetic_packing_list.pdf",
+        "goods.description",
+        f"{line.description.value} (restated)",
     )
 
     matrix = build_packet_comparison_matrix(bundle)
@@ -256,3 +259,121 @@ def test_matrix_json_round_trip() -> None:
     rehydrated = PacketComparisonMatrix.model_validate_json(matrix.model_dump_json())
 
     assert rehydrated == matrix
+
+
+def test_matrix_service_invoice_total_does_not_win_goods_value() -> None:
+    """Service 70 BGN must not compete with the user-primary invoice total."""
+
+    bundle = _happy_bundle()
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_service_invoice.pdf",
+            document_type=DocumentType.SERVICE_INVOICE,
+            role=DocumentRole.SUPPORTING_VALUATION,
+            facts=[
+                _evidence(
+                    "invoice.total_amount",
+                    "70.00 BGN",
+                    "synthetic_service_invoice.pdf",
+                )
+            ],
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "invoice.total_amount")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert "70" not in (field.agreed_value or "")
+    assert all("70" not in source.value_text for source in field.sources)
+
+
+def test_matrix_service_total_is_missing_when_primary_amount_absent() -> None:
+    """A service total is not a false MATCH when the primary amount is missing."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.invoice.total_amount = None
+    bundle.declaration_facts.invoice.goods_value = None
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_service_invoice.pdf",
+            document_type=DocumentType.SERVICE_INVOICE,
+            role=DocumentRole.SUPPORTING_VALUATION,
+            facts=[
+                _evidence(
+                    "invoice.total_amount",
+                    "70.00 BGN",
+                    "synthetic_service_invoice.pdf",
+                )
+            ],
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "invoice.total_amount")
+
+    assert field.status == ComparisonFieldStatus.MISSING
+    assert all("70" not in source.value_text for source in field.sources)
+
+
+def test_matrix_money_string_is_not_an_agreed_goods_description() -> None:
+    """An amount-plus-currency string is not a goods description."""
+
+    bundle = _happy_bundle()
+    _attach_fact(bundle, "synthetic_invoice.pdf", "goods.description", "25.712,50 EUR")
+
+    field = _field(build_packet_comparison_matrix(bundle), "goods.description")
+
+    assert "25.712" not in (field.agreed_value or "")
+    assert all("25.712" not in source.value_text for source in field.sources)
+    assert all("25.712" not in (option.value_text or "") for option in field.options)
+
+
+def test_matrix_cmr_placeholder_buyer_is_not_a_choice() -> None:
+    """CMR form captions cannot create a Diffs radio for the buyer."""
+
+    bundle = _happy_bundle()
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_cmr.pdf",
+            document_type=DocumentType.CMR,
+            role=DocumentRole.SUPPORTING_TRANSPORT,
+            facts=[
+                _evidence(
+                    "party.buyer",
+                    "(name, adress, country)",
+                    "synthetic_cmr.pdf",
+                )
+            ],
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "party.buyer")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert all("adress" not in source.value_text.casefold() for source in field.sources)
+    assert all("adress" not in (option.value_text or "").casefold() for option in field.options)
+
+
+def test_matrix_packing_weight_outranks_inspection_sample() -> None:
+    """Packing-list shipment weight outranks an inspection sample weight."""
+
+    bundle = _happy_bundle()
+    _attach_fact(bundle, "synthetic_packing_list.pdf", "package.gross_weight", "24750 kg")
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_inspection.pdf",
+            document_type=DocumentType.INSPECTION_CERTIFICATE,
+            role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+            facts=[_evidence("package.gross_weight", "11 kg", "synthetic_inspection.pdf")],
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "package.gross_weight")
+
+    assert "11" not in (field.agreed_value or "")
+    assert all("11 kg" not in source.value_text for source in field.sources)
+    if field.status == ComparisonFieldStatus.MISMATCH:
+        suggested = next(option for option in field.options if option.suggested)
+        assert "24750" in suggested.value_text
+        assert all("11" not in (option.value_text or "") for option in field.options)
+    else:
+        assert "24750" in (field.agreed_value or "")

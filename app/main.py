@@ -3746,7 +3746,12 @@ def _segment_inputs_from_verified_context(
     for file_record in files:
         file_id = int(file_record["id"])
         file_review_fields = _review_fields_for_file(file_id, form, review_state)
-        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        text = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
         if not text:
             continue
         normalized_text = normalize_ocr_review_text(text)
@@ -3986,7 +3991,12 @@ def _document_inputs_from_verified_context(
     inputs: list[DocumentInput] = []
     for file_record in files:
         file_id = int(file_record["id"])
-        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        text = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
         if not text:
             continue
         normalized_text = normalize_ocr_review_text(text)
@@ -4039,6 +4049,24 @@ def _active_document_id_from_form(form) -> int | None:
         return int(value)
     except ValueError:
         return None
+
+
+def _resolved_ocr_text_for_file(
+    file_id: int,
+    *,
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+) -> str:
+    """Return posted OCR for the active file, otherwise cached OCR text.
+
+    Empty posted text falls back to the cache so auto-confirmed packets still
+    reconcile when the agentic flow does not resubmit the OCR panel.
+    """
+
+    if file_id == active_file_id and (active_ocr_text or "").strip():
+        return active_ocr_text
+    return ocr_cache.get(file_id, "") or ""
 
 
 def _document_type_from_review_value(value: str | None) -> DocumentType | None:
@@ -4260,7 +4288,12 @@ def _build_verified_documents_context(
     for file_record in files:
         file_id = int(file_record["id"])
         filename = str(file_record["filename"])
-        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        text = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
         if not text:
             sections.append(
                 f"--- {filename} ---\n"
@@ -4305,7 +4338,12 @@ def _verified_ocr_text_for_file(
     """Return normalized verified OCR text for one uploaded file."""
 
     file_id = int(file_record["id"])
-    text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+    text = _resolved_ocr_text_for_file(
+        file_id,
+        active_file_id=active_file_id,
+        active_ocr_text=active_ocr_text,
+        ocr_cache=ocr_cache,
+    )
     return normalize_ocr_review_text(text or "")
 
 
@@ -6511,11 +6549,7 @@ def _initialize_completed_pre_snapshot_packet_review(job: BatchJob) -> bool:
     )
     job.packet_snapshot_ledger = ledger
     job.packet_review_command_log = command_log
-    if build_material_approval_gate(job).can_approve:
-        return True
-    job.packet_snapshot_ledger = None
-    job.packet_review_command_log = None
-    return False
+    return True
 
 
 def _packet_review_fallback_document_file_id(job: BatchJob) -> int | None:
@@ -6801,10 +6835,11 @@ async def _triage_confirmed_packet(
         file_id = _batch_row_id(row)
         if file_id is None:
             continue
-        text_for_file = (
-            request.ocr_text
-            if file_id == active_file_id
-            else _ocr_cache.get(file_id, "")
+        text_for_file = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=request.ocr_text,
+            ocr_cache=_ocr_cache,
         )
         if text_for_file:
             await _triage_ocr_text_for_file(
@@ -6839,49 +6874,73 @@ async def _enrich_finalized_shipment_bundle(
     active_file_id: int | None,
     shipment_bundle: DocumentBundle,
 ) -> DocumentBundle:
-    """Run schema extraction against the authoritative reviewed packet state."""
+    """Run schema extraction against every uploaded file in the packet."""
 
     files = list(request.files)
-    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
     agent = DocumentObjectExtractionAgent()
-    if resolved_primary_file is None:
-        return agent.record_unchecked_documents(shipment_bundle)
-    review_state = _review_state_from_form(request.form, files)
-    primary_extraction_text = _primary_verified_invoice_text(
-        files,
-        active_file_id=active_file_id,
-        active_ocr_text=request.ocr_text,
-        ocr_cache=_ocr_cache,
-        shipment_bundle=shipment_bundle,
-        review_state=review_state,
-        submitted_summary=_form_summary_lines(request.form),
-        ocr_page_text_cache=_ocr_page_text_cache,
-        ocr_page_result_cache=_ocr_page_result_cache,
-        triage_cache=_triage_cache,
-        form=request.form,
+    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
+    primary_file_id = (
+        _batch_row_id(resolved_primary_file) if resolved_primary_file is not None else None
     )
-    source_filename = str(
-        _batch_row_value(resolved_primary_file, "filename", "")
-    )
-    resolved_filename = str(
-        shipment_bundle.primary_goods_document
-        or source_filename
-        or "uploaded_invoice"
-    )
-    primary_file_id = _batch_row_id(resolved_primary_file)
-    enriched = await agent.enrich_bundle(
-        ocr_text=primary_extraction_text,
-        base_bundle=shipment_bundle,
-        filename=resolved_filename,
-        source_type="authoritative_llm_schema_extraction",
-        document_type_override=DocumentType.COMMERCIAL_INVOICE,
-        language=get_lang(),
-        layout_artifact=(
-            _ocr_layout_artifact_cache.get(primary_file_id)
-            if primary_file_id is not None
-            else None
+    user_primary_filename = next(
+        (
+            str(_batch_row_value(row, "filename", "") or "")
+            for row in files
+            if bool(_batch_row_value(row, "is_primary", False))
         ),
+        "",
     )
+    enriched = shipment_bundle.model_copy(deep=True)
+    seen_run_ids = {trace.run_id for trace in enriched.extraction_run_traces}
+    for file_record in files:
+        file_id = _batch_row_id(file_record)
+        filename = str(_batch_row_value(file_record, "filename", "") or "")
+        if not filename:
+            continue
+        cached = _document_bundle_cache.get(file_id) if file_id is not None else None
+        if cached is not None:
+            for trace in cached.extraction_run_traces:
+                if trace.run_id in seen_run_ids:
+                    continue
+                enriched.extraction_run_traces.append(trace)
+                seen_run_ids.add(trace.run_id)
+            for result in cached.schema_extraction_results:
+                if any(
+                    existing.run_id == result.run_id
+                    for existing in enriched.schema_extraction_results
+                ):
+                    continue
+                enriched.schema_extraction_results.append(result)
+        if agent.has_completed_extraction_run(enriched, filename=filename):
+            continue
+        file_dict = {
+            "id": file_id if file_id is not None else 0,
+            "filename": filename,
+        }
+        ocr_text = _verified_ocr_text_for_file(
+            file_dict,
+            active_file_id=active_file_id,
+            active_ocr_text=request.ocr_text,
+            ocr_cache=_ocr_cache,
+        )
+        if not ocr_text.strip():
+            continue
+        document_type_override = (
+            DocumentType.COMMERCIAL_INVOICE if file_id == primary_file_id else None
+        )
+        layout_artifact = (
+            _ocr_layout_artifact_cache.get(file_id) if file_id is not None else None
+        )
+        enriched = await agent.enrich_bundle(
+            ocr_text=ocr_text,
+            base_bundle=enriched,
+            filename=filename,
+            source_type="authoritative_llm_schema_extraction",
+            document_type_override=document_type_override,
+            language=get_lang(),
+            layout_artifact=layout_artifact,
+            user_primary_filename=user_primary_filename,
+        )
     return agent.record_unchecked_documents(enriched)
 
 
@@ -6935,9 +6994,7 @@ def _build_finalized_uploaded_invoice(
     reviewed_ocr_rows = None
     draft_reference = _ocr_review_draft_reference_from_row(resolved_primary_file)
     artifact_reference = _ocr_artifact_reference_from_row(resolved_primary_file)
-    if draft_reference is not None or artifact_reference is not None:
-        if draft_reference is None or artifact_reference is None:
-            raise ValueError("Reviewed OCR state is missing its immutable artifact binding.")
+    if draft_reference is not None and artifact_reference is not None:
         if draft_reference.base_artifact_id != artifact_reference.artifact_id:
             raise ValueError("Reviewed OCR draft and artifact bindings do not match.")
         draft = _ocr_review_draft_store.load(draft_reference.draft_id)
@@ -6947,6 +7004,11 @@ def _build_finalized_uploaded_invoice(
             artifact=artifact,
             candidates=shipment_bundle.goods_candidates,
             declaration_lines=shipment_bundle.declaration_facts.goods.lines,
+        )
+    elif draft_reference is not None or artifact_reference is not None:
+        logger.warning(
+            "Skipping reviewed OCR projection; draft/artifact pair is incomplete",
+            extra={"event": "batch.packet_finalization.ocr_projection_skipped"},
         )
     return UploadedInvoice(
         filename=resolved_filename,

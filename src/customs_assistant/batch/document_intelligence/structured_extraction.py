@@ -102,6 +102,20 @@ from customs_assistant.batch.document_intelligence.models import (
     TechnicalAnalysisRow,
     stamp_schema_line_source_identity,
 )
+from customs_assistant.batch.document_intelligence.extraction_editor import (
+    AppliedFieldEdit,
+    ClassificationAction,
+    DocumentExtractionEditor,
+    ExtractionEditorResponse,
+    apply_editor_edits,
+    draft_fields_from_bundle,
+)
+from customs_assistant.batch.document_intelligence.primary_pinning import (
+    commercial_invoice_restart_allowed,
+    pin_user_primary_records,
+    record_upload_filename,
+    schema_role_for_record,
+)
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.table_columns import (
     resolve_table_column_role,
@@ -133,6 +147,7 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.core.money import (
     MoneyReconciliationInput,
+    looks_like_money_only_text,
     money_candidate_rejection_reason,
     parse_money_amount,
     reconcile_money_equations,
@@ -1970,6 +1985,8 @@ class DocumentObjectExtractionAgent:
         text = description.casefold().strip()
         if not text or not any(char.isalpha() for char in text):
             return True
+        if looks_like_money_only_text(description):
+            return True
         if re.match(r"^(?:total|subtotal|vat|tax)\b", text):
             return True
         return _LINE_ITEM_NON_GOODS_CONTEXT_RE.search(text) is not None
@@ -1998,9 +2015,11 @@ class DocumentObjectExtractionAgent:
         document_type_override: DocumentType | None = None,
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
+        user_primary_filename: str = "",
     ) -> DocumentBundle:
         """Run the authoritative profile and an optional isolated shadow."""
 
+        primary_name = user_primary_filename or (base_bundle.primary_goods_document or "")
         active_started = perf_counter()
         active_bundle = await self._enrich_bundle_for_profile(
             ocr_text=ocr_text,
@@ -2010,7 +2029,9 @@ class DocumentObjectExtractionAgent:
             document_type_override=document_type_override,
             language=language,
             layout_artifact=layout_artifact,
+            user_primary_filename=primary_name,
         )
+        self._pin_user_primary_bundle(active_bundle, user_primary_filename=primary_name)
         active_latency_ms = max(0, int((perf_counter() - active_started) * 1_000))
         config = get_config()
         if (
@@ -2039,6 +2060,7 @@ class DocumentObjectExtractionAgent:
                 document_type_override=document_type_override,
                 language=language,
                 layout_artifact=layout_artifact,
+                user_primary_filename=primary_name,
             )
 
         try:
@@ -2083,6 +2105,7 @@ class DocumentObjectExtractionAgent:
         document_type_override: DocumentType | None = None,
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
+        user_primary_filename: str = "",
     ) -> DocumentBundle:
         """Return a bundle enriched with validated schema-normalized fields.
 
@@ -2138,6 +2161,7 @@ class DocumentObjectExtractionAgent:
             schema,
             filename=filename,
             document_type_override=document_type_override,
+            user_primary_filename=user_primary_filename,
         )
         trace_builder = self._new_trace_builder(
             bundle=schema_base,
@@ -2176,6 +2200,23 @@ class DocumentObjectExtractionAgent:
             )
 
         enriched_bundle = schema_base
+        use_invoice_extract = (
+            schema.document_type == DocumentType.COMMERCIAL_INVOICE
+            and bool(schema.line_item_columns)
+        )
+        if not use_invoice_extract:
+            return await self._enrich_bundle_with_editor(
+                ocr_text=ocr_text,
+                schema_base=schema_base,
+                filename=filename,
+                source_type=source_type,
+                schema=schema,
+                language=language,
+                layout_artifact=layout_artifact,
+                trace_builder=trace_builder,
+                eligibility_started=eligibility_started,
+                user_primary_filename=user_primary_filename,
+            )
         if self._bundle_needs_agent(schema_base, schema):
             trace_builder.add_event(
                 stage=ExtractionStage.ELIGIBILITY,
@@ -2380,6 +2421,613 @@ class DocumentObjectExtractionAgent:
             schema=schema,
             language=language,
         )
+
+    async def _enrich_bundle_with_editor(
+        self,
+        *,
+        ocr_text: str,
+        schema_base: DocumentBundle,
+        filename: str,
+        source_type: str,
+        schema: DocumentReviewSchema,
+        language: str | None,
+        layout_artifact: OcrLayoutArtifact | None,
+        trace_builder: _ExtractionTraceBuilder,
+        eligibility_started: tuple[datetime, float],
+        user_primary_filename: str = "",
+    ) -> DocumentBundle:
+        """Run classify/restart/edit enrichment for non-invoice documents.
+
+        Args:
+            ocr_text: OCR markdown for one uploaded file.
+            schema_base: Deterministic draft for the first type.
+            filename: Source filename for provenance.
+            source_type: Provenance source type for accepted edits.
+            schema: Review schema for the deterministic type.
+            language: Preferred language for user-facing notes.
+            layout_artifact: Optional layout evidence for the same file.
+            trace_builder: Open extraction trace for this attempt.
+            eligibility_started: Eligibility stage start timestamps.
+
+        Returns:
+            Bundle with typed field edits applied and one terminal trace.
+        """
+
+        trace_builder.add_event(
+            stage=ExtractionStage.ELIGIBILITY,
+            status=ExtractionRunStatus.COMPLETE,
+            reason_codes=["eligible_sparse_deterministic"],
+            started=eligibility_started,
+            candidate_counts={
+                "deterministic_rows": len(schema_base.goods_candidates),
+                "deterministic_fields": len(draft_fields_from_bundle(schema_base, schema)),
+            },
+        )
+        prompt_input = ocr_text[: self.max_chars]
+        evidence_started = trace_builder.start_event()
+        try:
+            if layout_artifact is not None:
+                evidence_artifact = layout_artifact.model_copy(
+                    update={"document_id": trace_builder.document_id}
+                )
+                evidence_pack = build_extraction_evidence_pack(
+                    evidence_artifact,
+                    requested_schema_keys=self._schema_requested_keys(schema),
+                    deterministic_candidates=self._deterministic_evidence_candidates(
+                        schema_base
+                    ),
+                    max_chars_per_chunk=self.max_chars,
+                    segment_id=trace_builder.segment_id,
+                )
+                prompt_input = "\n\n".join(
+                    render_evidence_chunk_prompt(evidence_pack, chunk)
+                    for chunk in evidence_pack.chunks
+                )
+                trace_builder.truncated = evidence_pack.truncated
+                evidence_issues = list(evidence_pack.issue_codes)
+                if trace_builder.truncated and "input_truncated" not in evidence_issues:
+                    evidence_issues.append("input_truncated")
+            else:
+                evidence_issues = ["input_truncated"] if trace_builder.truncated else []
+            evidence_status = (
+                ExtractionRunStatus.NEEDS_REVIEW
+                if evidence_issues
+                else ExtractionRunStatus.COMPLETE
+            )
+            trace_builder.add_event(
+                stage=ExtractionStage.EVIDENCE_PACK,
+                status=evidence_status,
+                reason_codes=evidence_issues or ["evidence_pack_built"],
+                started=evidence_started,
+                candidate_counts={
+                    "deterministic_fields": len(
+                        draft_fields_from_bundle(schema_base, schema)
+                    ),
+                    "deterministic_rows": len(schema_base.goods_candidates),
+                },
+                issue_codes=evidence_issues,
+            )
+        except Exception as exc:
+            trace_builder.add_event(
+                stage=ExtractionStage.EVIDENCE_PACK,
+                status=ExtractionRunStatus.FAILED,
+                reason_codes=["evidence_pack_failed"],
+                started=evidence_started,
+                error_class=type(exc).__name__,
+                issue_codes=["evidence_pack_failed"],
+            )
+            failed_bundle = self._with_extraction_review_message(schema_base)
+            return self._finalize_trace_bundle(
+                failed_bundle,
+                trace_builder,
+                ExtractionRunStatus.FAILED,
+            )
+
+        provider = self._llm_provider or get_llm_provider()
+        trace_builder.set_provider(provider)
+        editor = DocumentExtractionEditor(
+            provider,
+            max_chars=self.max_chars,
+        )
+        t0 = schema.document_type
+        draft0 = draft_fields_from_bundle(schema_base, schema)
+        classification_started = trace_builder.start_event()
+        try:
+            response = await editor.generate(
+                ocr_text=prompt_input,
+                filename=filename,
+                schema=schema,
+                draft=draft0,
+                deterministic_type=t0,
+                language=language,
+                type_locked=False,
+                provider=provider,
+            )
+        except Exception as exc:
+            trace_builder.add_event(
+                stage=ExtractionStage.CLASSIFICATION,
+                status=ExtractionRunStatus.FAILED,
+                reason_codes=["provider_failed"],
+                started=classification_started,
+                error_class=type(exc).__name__,
+                issue_codes=["provider_failed"],
+            )
+            failed_bundle = self._with_extraction_review_message(schema_base)
+            return self._finalize_trace_bundle(
+                failed_bundle,
+                trace_builder,
+                ExtractionRunStatus.FAILED,
+            )
+        if response is None:
+            trace_builder.add_event(
+                stage=ExtractionStage.CLASSIFICATION,
+                status=ExtractionRunStatus.FAILED,
+                reason_codes=["editor_parse_failed"],
+                started=classification_started,
+                issue_codes=["editor_parse_failed"],
+            )
+            failed_bundle = self._with_extraction_review_message(schema_base)
+            return self._finalize_trace_bundle(
+                failed_bundle,
+                trace_builder,
+                ExtractionRunStatus.FAILED,
+            )
+
+        classification_codes = self._classification_reason_codes(response, t0)
+        classification_status = (
+            ExtractionRunStatus.BLOCKED
+            if response.classification.verdict is ClassificationAction.UNKNOWN
+            else ExtractionRunStatus.COMPLETE
+        )
+        trace_builder.add_event(
+            stage=ExtractionStage.CLASSIFICATION,
+            status=classification_status,
+            reason_codes=classification_codes,
+            started=classification_started,
+            issue_codes=(
+                ["classification_unknown"]
+                if response.classification.verdict is ClassificationAction.UNKNOWN
+                else []
+            ),
+        )
+        if response.classification.verdict is ClassificationAction.UNKNOWN:
+            unknown_bundle = self._with_extraction_review_message(schema_base)
+            return self._finalize_trace_bundle(
+                unknown_bundle,
+                trace_builder,
+                ExtractionRunStatus.BLOCKED,
+            )
+
+        active_bundle = schema_base
+        active_schema = schema
+        active_draft = draft0
+        t1 = response.classification.document_type
+        needs_restart = t1 != t0 and response.classification.verdict is not ClassificationAction.UNKNOWN
+        if needs_restart and not commercial_invoice_restart_allowed(
+            t0,
+            t1,
+            filename=filename,
+            user_primary_filename=user_primary_filename,
+        ):
+            needs_restart = False
+            t1 = t0
+        if needs_restart:
+            restart_started = trace_builder.start_event()
+            active_bundle = self._restart_deterministic_draft(
+                ocr_text=ocr_text,
+                filename=filename,
+                source_type=source_type,
+                document_type=t1,
+                base_bundle=schema_base,
+                other_label=response.classification.other_label,
+                user_primary_filename=user_primary_filename,
+            )
+            active_schema = get_review_schema(t1)
+            active_draft = draft_fields_from_bundle(active_bundle, active_schema)
+            trace_builder.schema_document_type = active_schema.document_type
+            trace_builder.schema_role = active_schema.role
+            trace_builder.add_event(
+                stage=ExtractionStage.CLASSIFICATION_RESTART,
+                status=ExtractionRunStatus.COMPLETE,
+                reason_codes=["classification_restart", "type_locked"],
+                started=restart_started,
+            )
+            locked_started = trace_builder.start_event()
+            try:
+                locked = await editor.generate(
+                    ocr_text=prompt_input,
+                    filename=filename,
+                    schema=active_schema,
+                    draft=active_draft,
+                    deterministic_type=t1,
+                    language=language,
+                    type_locked=True,
+                    provider=provider,
+                )
+            except Exception as exc:
+                trace_builder.add_event(
+                    stage=ExtractionStage.FIELD_EDIT,
+                    status=ExtractionRunStatus.FAILED,
+                    reason_codes=["provider_failed"],
+                    started=locked_started,
+                    error_class=type(exc).__name__,
+                    issue_codes=["provider_failed"],
+                )
+                failed_bundle = self._with_extraction_review_message(active_bundle)
+                return self._finalize_trace_bundle(
+                    failed_bundle,
+                    trace_builder,
+                    ExtractionRunStatus.FAILED,
+                )
+            if locked is None:
+                response = ExtractionEditorResponse(
+                    classification=response.classification,
+                    fields=[],
+                )
+            else:
+                response = locked
+            edit_started = locked_started
+        else:
+            self._apply_classification_metadata(
+                active_bundle,
+                filename=filename,
+                document_type=t0,
+                other_label=response.classification.other_label,
+            )
+            edit_started = trace_builder.start_event()
+
+        applied = apply_editor_edits(
+            draft=active_draft,
+            edits=response.fields,
+            schema=active_schema,
+            markdown=ocr_text,
+        )
+        accepted = sum(1 for item in applied if item.action in {"replace", "keep"})
+        rejected = sum(1 for item in applied if item.action in {"rejected", "clear"})
+        enriched_bundle = self._apply_editor_updates(
+            active_bundle,
+            applied,
+            schema=active_schema,
+            filename=filename,
+            source_type=source_type,
+            markdown=ocr_text,
+        )
+        field_status = ExtractionRunStatus.COMPLETE
+        field_codes = ["field_edit_completed"]
+        if any(item.action == "rejected" for item in applied):
+            field_codes.append("field_edit_rejected")
+        trace_builder.add_event(
+            stage=ExtractionStage.FIELD_EDIT,
+            status=field_status,
+            reason_codes=field_codes,
+            started=edit_started,
+            candidate_counts={
+                "accepted_fields": accepted,
+                "rejected_fields": rejected,
+                "deterministic_fields": len(active_draft),
+            },
+        )
+        promotion_started = trace_builder.start_event()
+        trace_builder.add_event(
+            stage=ExtractionStage.PROMOTION,
+            status=ExtractionRunStatus.COMPLETE,
+            reason_codes=["promoted"],
+            started=promotion_started,
+            candidate_counts={
+                "accepted_fields": accepted,
+                "rejected_fields": rejected,
+            },
+        )
+        terminal = ExtractionRunStatus.COMPLETE
+        if trace_builder.truncated:
+            terminal = ExtractionRunStatus.NEEDS_REVIEW
+        finalized = self._finalize_trace_bundle(
+            enriched_bundle,
+            trace_builder,
+            terminal,
+        )
+        return await self._verify_material_fields_if_needed(
+            ocr_text=ocr_text,
+            candidate_bundle=schema_base,
+            output_bundle=finalized,
+            filename=filename,
+            schema=active_schema,
+            language=language,
+        )
+
+    @staticmethod
+    def _classification_reason_codes(
+        response: ExtractionEditorResponse,
+        deterministic_type: DocumentType,
+    ) -> list[str]:
+        """Return controlled classification reason codes for one editor pass."""
+
+        verdict = response.classification.verdict
+        if verdict is ClassificationAction.UNKNOWN:
+            return ["classification_unknown"]
+        if verdict is ClassificationAction.OTHER:
+            return ["classification_other", "classification_restart", "restart_required"]
+        if response.restart_required and response.classification.document_type != deterministic_type:
+            return ["classification_restart", "restart_required"]
+        return ["classification_confirmed"]
+
+    def _restart_deterministic_draft(
+        self,
+        *,
+        ocr_text: str,
+        filename: str,
+        source_type: str,
+        document_type: DocumentType,
+        base_bundle: DocumentBundle,
+        other_label: str = "",
+        user_primary_filename: str = "",
+    ) -> DocumentBundle:
+        """Rebuild the deterministic draft on the corrected document type.
+
+        A single-document bundle is fully re-reconciled so CoO-schema writes
+        cannot leak into an EUR.1 packet. Multi-document shipment bundles only
+        override the target record's type.
+        """
+
+        from customs_assistant.batch.document_intelligence.reconciler.coordinator import (
+            DocumentReconciler,
+        )
+
+        if len(base_bundle.documents) <= 1:
+            restarted = DocumentReconciler().reconcile_text(
+                ocr_text,
+                filename=filename,
+                source_type=source_type,
+                document_type_override=document_type,
+            )
+        else:
+            restarted = base_bundle.model_copy(deep=True)
+        schema = get_review_schema(document_type)
+        restarted = self._apply_schema_record(
+            restarted,
+            schema,
+            filename=filename,
+            document_type_override=document_type,
+            user_primary_filename=user_primary_filename,
+        )
+        self._apply_classification_metadata(
+            restarted,
+            filename=filename,
+            document_type=document_type,
+            other_label=other_label,
+            previous_type=self._bundle_document_type(base_bundle),
+        )
+        return restarted
+
+    def _apply_classification_metadata(
+        self,
+        bundle: DocumentBundle,
+        *,
+        filename: str,
+        document_type: DocumentType,
+        other_label: str = "",
+        previous_type: DocumentType | None = None,
+    ) -> None:
+        """Stamp type, other_label, and restart provenance on the target record."""
+
+        document = self._target_document_record(bundle, filename=filename)
+        if document is None:
+            return
+        if previous_type is not None and previous_type != document_type:
+            document.provenance.append(
+                EvidenceProvenance(
+                    source_document=document.filename or filename,
+                    source_type="deterministic_type_before_override",
+                    field_path="document.document_type",
+                    excerpt=previous_type.value,
+                    confidence=document.confidence,
+                )
+            )
+        document.document_type = document_type
+        document.other_label = other_label.strip() if document_type is DocumentType.OTHER else ""
+        schema = get_review_schema(document_type)
+        document.role = schema.role
+        document.title = schema.title
+
+    def _apply_editor_updates(
+        self,
+        bundle: DocumentBundle,
+        applied: list[AppliedFieldEdit],
+        *,
+        schema: DocumentReviewSchema,
+        filename: str,
+        source_type: str,
+        markdown: str,
+    ) -> DocumentBundle:
+        """Apply typed editor outcomes without writing alternatives."""
+
+        output = bundle.model_copy(deep=True)
+        field_specs = {field.key: field for field in schema.fields}
+        for item in applied:
+            spec = field_specs.get(item.key)
+            if spec is None:
+                continue
+            if item.action == "keep":
+                continue
+            if item.action in {"clear", "rejected"} and item.value in (None, ""):
+                self._clear_selected_fact(output, item.key, filename=filename)
+                continue
+            if item.action != "replace" or item.value in (None, ""):
+                continue
+            if not self._excerpt_matches(markdown, item.value):
+                continue
+            self._clear_selected_fact(output, item.key, filename=filename)
+            if self._has_selected_fact(output, item.key):
+                continue
+            value = SchemaFieldValue(
+                key=item.key,
+                value=item.value,
+                source_excerpt=(item.source_excerpt or item.value)[:500],
+                confidence=0.72,
+            )
+            self._set_selected_fact(
+                output,
+                value,
+                spec=spec,
+                filename=filename,
+                source_type=source_type,
+                confidence=0.72,
+            )
+            self._strip_matching_alternatives(output, item.key, filename=filename)
+        return output
+
+    def _strip_matching_alternatives(
+        self,
+        bundle: DocumentBundle,
+        key: str,
+        *,
+        filename: str,
+    ) -> None:
+        """Drop alternatives for a field sourced from this document."""
+
+        facts = bundle.declaration_facts
+        facts.alternatives = [
+            fact
+            for fact in facts.alternatives
+            if fact.key != key
+            or not any(
+                (anchor.source_document or "") == filename for anchor in fact.anchors
+            )
+        ]
+
+    def _clear_selected_fact(
+        self,
+        bundle: DocumentBundle,
+        key: str,
+        *,
+        filename: str,
+    ) -> None:
+        """Clear a selected fact when it is sourced from this document."""
+
+        facts = bundle.declaration_facts
+
+        def sourced(fact: object | None) -> bool:
+            if fact is None:
+                return False
+            anchors = getattr(fact, "anchors", None)
+            provenance = getattr(fact, "provenance", None)
+            sources = [
+                str(getattr(item, "source_document", "") or "")
+                for item in (*(anchors or ()), *(provenance or ()))
+            ]
+            return (not sources) or filename in sources
+
+        match key:
+            case "invoice.invoice_number":
+                if sourced(facts.invoice.invoice_number):
+                    facts.invoice.invoice_number = None
+                if sourced(facts.reference_numbers.invoice_number):
+                    facts.reference_numbers.invoice_number = None
+            case "invoice.invoice_date":
+                if sourced(facts.invoice.invoice_date):
+                    facts.invoice.invoice_date = None
+            case "party.seller":
+                if sourced(facts.parties.seller):
+                    facts.parties.seller = None
+            case "party.buyer":
+                if sourced(facts.parties.buyer):
+                    facts.parties.buyer = None
+            case "currency.transaction_currency":
+                if sourced(facts.currencies.transaction_currency):
+                    facts.currencies.transaction_currency = None
+            case "currency.freight_currency":
+                if sourced(facts.currencies.freight_currency):
+                    facts.currencies.freight_currency = None
+            case "incoterm.code":
+                if sourced(facts.incoterms.incoterm):
+                    facts.incoterms.incoterm = None
+                    bundle.valuation_evidence.incoterm = None
+            case "incoterm.named_place":
+                if sourced(facts.incoterms.named_place):
+                    facts.incoterms.named_place = None
+                    bundle.valuation_evidence.named_place = None
+            case "country.origin_country":
+                if sourced(facts.countries.origin_country):
+                    facts.countries.origin_country = None
+                    bundle.origin_evidence.claimed_origin = None
+            case "country.dispatch_country":
+                if sourced(facts.countries.dispatch_country):
+                    facts.countries.dispatch_country = None
+                    bundle.origin_evidence.dispatch_country = None
+            case "invoice.goods_value":
+                if sourced(facts.invoice.goods_value):
+                    facts.invoice.goods_value = None
+                    bundle.valuation_evidence.goods_value = None
+            case "invoice.total_amount":
+                if sourced(facts.invoice.total_amount):
+                    facts.invoice.total_amount = None
+            case "invoice.tax_amount":
+                if sourced(facts.invoice.tax_amount):
+                    facts.invoice.tax_amount = None
+            case "valuation.freight_amount":
+                bundle.valuation_evidence.freight_amounts = [
+                    fact
+                    for fact in bundle.valuation_evidence.freight_amounts
+                    if not sourced(fact)
+                ]
+                bundle.transport_evidence.freight_amounts = [
+                    fact
+                    for fact in bundle.transport_evidence.freight_amounts
+                    if not sourced(fact)
+                ]
+            case "valuation.insurance_amount":
+                bundle.valuation_evidence.insurance_amounts = [
+                    fact
+                    for fact in bundle.valuation_evidence.insurance_amounts
+                    if not sourced(fact)
+                ]
+            case "reference.transport_reference":
+                if sourced(facts.reference_numbers.transport_reference):
+                    facts.reference_numbers.transport_reference = None
+            case "transport.container_number":
+                if sourced(facts.transport.container_number):
+                    facts.transport.container_number = None
+                    facts.transport.container_numbers = []
+                    facts.reference_numbers.container_number = None
+            case "transport.route_from":
+                if sourced(facts.transport.route_from):
+                    facts.transport.route_from = None
+                    bundle.transport_evidence.route_from = None
+            case "transport.route_to":
+                if sourced(facts.transport.route_to):
+                    facts.transport.route_to = None
+                    bundle.transport_evidence.route_to = None
+            case "transport.carrier":
+                if sourced(facts.transport.carrier):
+                    facts.transport.carrier = None
+                    facts.parties.carrier = None
+            case "transport.vessel_or_vehicle":
+                if sourced(facts.transport.vessel_or_vehicle):
+                    facts.transport.vessel_or_vehicle = None
+            case "package.package_count":
+                if sourced(facts.packages.package_count):
+                    facts.packages.package_count = None
+            case "package.package_type":
+                if sourced(facts.packages.package_type):
+                    facts.packages.package_type = None
+            case "package.gross_weight":
+                if sourced(facts.packages.gross_weight):
+                    facts.packages.gross_weight = None
+            case "package.net_weight":
+                if sourced(facts.packages.net_weight):
+                    facts.packages.net_weight = None
+            case "package.weight_unit":
+                if sourced(facts.packages.weight_unit):
+                    facts.packages.weight_unit = None
+            case "origin.proof_type":
+                if sourced(bundle.origin_evidence.proof_type):
+                    bundle.origin_evidence.proof_type = None
+            case _:
+                bundle.declaration_facts.alternatives = [
+                    fact
+                    for fact in bundle.declaration_facts.alternatives
+                    if fact.key != key or not sourced(fact)
+                ]
 
     async def _maybe_run_targeted_invoice_repair(
         self,
@@ -2777,7 +3425,6 @@ class DocumentObjectExtractionAgent:
             if record.segment_id:
                 segment_id = self._opaque_trace_id(
                     "segment",
-                    bundle.bundle_id,
                     record.segment_id,
                 )
             artifact_ids = [
@@ -2805,7 +3452,6 @@ class DocumentObjectExtractionAgent:
                 artifact_ids.append(artifact_id)
         document_id = self._opaque_trace_id(
             "doc",
-            bundle.bundle_id,
             document_identity,
         )
         prior_run_id = next(
@@ -2875,6 +3521,8 @@ class DocumentObjectExtractionAgent:
             )
             if (builder.document_id, builder.segment_id) in covered:
                 continue
+            if self.has_completed_extraction_run(output, filename=document.filename):
+                continue
             started = builder.start_event()
             builder.add_event(
                 stage=ExtractionStage.ELIGIBILITY,
@@ -2890,6 +3538,36 @@ class DocumentObjectExtractionAgent:
             )
             covered.add((builder.document_id, builder.segment_id))
         return output
+
+    def has_completed_extraction_run(
+        self,
+        bundle: DocumentBundle,
+        *,
+        filename: str,
+    ) -> bool:
+        """Return whether this document already has a real extraction trace.
+
+        A stamped ``not_checked`` fallback is not treated as a completed run.
+        """
+
+        record = self._target_document_record(bundle, filename=filename)
+        schema = get_review_schema(
+            record.document_type if record is not None else DocumentType.UNKNOWN
+        )
+        builder = self._new_trace_builder(
+            bundle=bundle,
+            filename=filename,
+            ocr_text="",
+            schema=schema,
+        )
+        for trace in bundle.extraction_run_traces:
+            if (trace.document_id, trace.segment_id) != (builder.document_id, builder.segment_id):
+                continue
+            if trace.terminal_status != ExtractionRunStatus.NOT_CHECKED:
+                return True
+            if "agent_not_invoked_authoritative_path" not in trace.issue_codes:
+                return True
+        return False
 
     @staticmethod
     def _with_extraction_review_message(bundle: DocumentBundle) -> DocumentBundle:
@@ -8266,6 +8944,21 @@ OCR text:
         )
         return issues
 
+    def _pin_user_primary_bundle(
+        self,
+        bundle: DocumentBundle,
+        *,
+        user_primary_filename: str,
+    ) -> DocumentBundle:
+        """Keep one user-marked primary after editor or schema enrich."""
+
+        primary_name = user_primary_filename or (bundle.primary_goods_document or "")
+        pinned = pin_user_primary_records(bundle.documents, primary_name)
+        if pinned is not None:
+            bundle.primary_goods_document = record_upload_filename(pinned) or pinned.filename
+            bundle.primary_goods_document_id = pinned.document_id or pinned.segment_id or None
+        return bundle
+
     def _apply_schema_record(
         self,
         base_bundle: DocumentBundle,
@@ -8273,15 +8966,24 @@ OCR text:
         *,
         filename: str,
         document_type_override: DocumentType | None,
+        user_primary_filename: str = "",
     ) -> DocumentBundle:
         """Return a copy whose active document follows the selected schema."""
 
         bundle = base_bundle.model_copy(deep=True)
+        primary_name = user_primary_filename or (bundle.primary_goods_document or "")
+        assigned_role = schema_role_for_record(
+            schema.role,
+            filename=filename,
+            user_primary_filename=primary_name,
+            document_type=schema.document_type,
+        )
         if not bundle.documents:
             bundle.documents.append(
                 DocumentRecord(
+                    filename=filename,
                     document_type=schema.document_type,
-                    role=schema.role,
+                    role=assigned_role,
                     confidence=0.72 if document_type_override else 0.5,
                     title=schema.title,
                 )
@@ -8302,7 +9004,12 @@ OCR text:
                     )
                 )
             document.document_type = schema.document_type
-            document.role = schema.role
+            document.role = schema_role_for_record(
+                schema.role,
+                filename=record_upload_filename(document) or filename,
+                user_primary_filename=primary_name,
+                document_type=schema.document_type,
+            )
             document.title = schema.title
             document.confidence = max(document.confidence, 0.72)
         return bundle
@@ -8314,14 +9021,23 @@ OCR text:
         schema: DocumentReviewSchema,
         *,
         filename: str,
+        user_primary_filename: str = "",
     ) -> None:
         """Use schema type/role only when deterministic classification is missing."""
 
+        primary_name = user_primary_filename or (bundle.primary_goods_document or "")
+        assigned_role = schema_role_for_record(
+            schema.role,
+            filename=filename,
+            user_primary_filename=primary_name,
+            document_type=schema.document_type,
+        )
         if not bundle.documents:
             bundle.documents.append(
                 DocumentRecord(
+                    filename=filename,
                     document_type=schema.document_type,
-                    role=schema.role,
+                    role=assigned_role,
                     confidence=min(extraction.confidence, 0.72),
                     title=schema.title,
                 )
@@ -8332,7 +9048,12 @@ OCR text:
             return
         if document.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
             document.document_type = schema.document_type
-            document.role = schema.role
+            document.role = schema_role_for_record(
+                schema.role,
+                filename=record_upload_filename(document) or filename,
+                user_primary_filename=primary_name,
+                document_type=schema.document_type,
+            )
             document.confidence = min(extraction.confidence, 0.72)
             document.title = schema.title
 
@@ -9148,6 +9869,8 @@ OCR text:
         """Build a supporting goods line from one schema item."""
 
         description = " ".join(item.description.split()).strip()
+        if looks_like_money_only_text(description):
+            description = ""
         if not description and not supporting_facts:
             return None
         description_fact = (

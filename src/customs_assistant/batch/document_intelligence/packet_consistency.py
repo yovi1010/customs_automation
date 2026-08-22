@@ -1739,14 +1739,19 @@ def _is_empty_payload_value(value: object) -> bool:
     return value is None or value == "" or value == [] or value == {}
 
 
-def _collect_observations(bundle: DocumentBundle) -> list[_FactObservation]:
+def _collect_observations(
+    bundle: DocumentBundle,
+    *,
+    include_alternatives: bool = True,
+) -> list[_FactObservation]:
     """Collect packet facts from declaration facts, records, and evidence groups."""
 
     observations: list[_FactObservation] = []
     for fact in bundle.declaration_facts.all_facts():
         observations.extend(_observations_from_declaration_fact(fact))
-    for fact in bundle.declaration_facts.alternatives:
-        observations.extend(_observations_from_declaration_fact(fact))
+    if include_alternatives:
+        for fact in bundle.declaration_facts.alternatives:
+            observations.extend(_observations_from_declaration_fact(fact))
     for record in bundle.documents:
         observations.extend(_observations_from_document_record(record))
 

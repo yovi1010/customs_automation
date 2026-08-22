@@ -46,33 +46,35 @@ def render_flow_file_list(files: list[dict[str, object]]) -> object:
                 else flow_badge(t("flow.upload_supporting_badge"), "muted")
             )
             body.append(
-                Label(
-                    Input(
-                        type="radio",
-                        name="flow-primary",
-                        cls="flow-radio",
-                        checked=is_primary,
-                        hx_post=f"/batch/flow/file/{file_id}/primary",
-                        hx_target="#flow-file-list",
-                        hx_swap="outerHTML",
-                    ),
-                    Div(
-                        Div(
-                            str(row.get("filename") or ""),
-                            style="font-weight:600;color:#0F172A",
+                Div(
+                    Label(
+                        Input(
+                            type="radio",
+                            name="flow-primary",
+                            cls="flow-radio",
+                            checked=is_primary,
+                            hx_post=f"/batch/flow/file/{file_id}/primary",
+                            hx_target="#flow-file-list",
+                            hx_swap="outerHTML",
                         ),
-                        Div(_file_size_label(row), cls="flow-muted"),
-                        style="flex:1",
+                        Div(
+                            Div(
+                                str(row.get("filename") or ""),
+                                style="font-weight:600;color:#0F172A",
+                            ),
+                            Div(_file_size_label(row), cls="flow-muted"),
+                            style="flex:1",
+                        ),
+                        badge,
+                        cls="flow-file-row",
+                        style="flex:1;border-bottom:0;padding:0",
                     ),
-                    badge,
                     Button(
                         "✕",
                         type="button",
                         cls="flow-btn flow-btn-ghost",
                         title=t("flow.upload_remove"),
-                        hx_delete=f"/batch/flow/file/{file_id}",
-                        hx_target="#flow-file-list",
-                        hx_swap="outerHTML",
+                        hx_post=f"/batch/flow/file/{file_id}/delete",
                     ),
                     cls=f"flow-file-row{' is-primary' if is_primary else ''}",
                 )
@@ -124,17 +126,33 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
                         Input(
                             type="file",
                             name="files",
+                            id="flow-file-input",
                             multiple=True,
                             accept=".pdf,.png,.jpg,.jpeg,.xlsx,.xls,.csv",
-                            style="margin-top:16px",
+                            onchange="this.form.requestSubmit()",
                         ),
                         Button(
                             t("flow.upload_button"),
-                            type="submit",
+                            type="button",
                             cls="flow-btn flow-btn-secondary",
                             style="margin-top:16px",
+                            onclick="event.stopPropagation(); document.getElementById('flow-file-input').click()",
                         ),
+                        P(t("flow.upload_drop_or_click"), cls="flow-muted", style="margin-top:8px"),
                         cls="flow-drop",
+                        onclick="document.getElementById('flow-file-input').click()",
+                        ondragover="event.preventDefault(); this.classList.add('is-dragover');",
+                        ondragleave="event.preventDefault(); this.classList.remove('is-dragover');",
+                        ondrop="""
+                            event.preventDefault();
+                            event.stopPropagation();
+                            this.classList.remove('is-dragover');
+                            const files = event.dataTransfer.files;
+                            if (!files.length) { return; }
+                            const input = document.getElementById('flow-file-input');
+                            input.files = files;
+                            input.dispatchEvent(new Event('change', { bubbles: true }));
+                        """,
                     ),
                     hx_post="/batch/flow/upload",
                     hx_target="#flow-file-list",
