@@ -31,7 +31,7 @@
       "origin": "needs_review",
       "packet_completeness": "needs_review",
       "review": "needs_review",
-      "taric_ntm": "needs_review",
+      "taric_ntm": "not_checked",
       "triage_segmentation": "ready",
       "valuation": "needs_review",
       "xsd": "not_checked"
@@ -41,12 +41,11 @@
       "completeness.decl-line-001.classification.approval",
       "completeness.decl-line-001.origin.action.origin:agreement_selection",
       "completeness.decl-line-001.origin.evidence",
+      "completeness.decl-line-001.taric.enrichment",
       "completeness.shipment.shipment.valuation",
       "filing.origin.decl-line-001.0",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
-      "filing.taric_ntm.decl-line-001.0",
-      "taric_enrichment:missing:effective_date:decl-line-001",
       "filing.valuation.decl-line-001.0",
       "filing.valuation.decl-line-001.1"
     ],
@@ -284,55 +283,8 @@
   ],
   "taric_enrichment_state": [
     {
-      "alternative_candidate_codes": [
-        "6806200000"
-      ],
-      "applicability_status": "not_checked",
-      "base_duty_rate": null,
-      "blocking_action_count": 0,
-      "candidate_duty_rate": null,
-      "component_statuses": {
-        "calculation": {
-          "reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
-          "source": "",
-          "source_retrieved_at": null,
-          "source_version": "",
-          "status": "not_checked"
-        },
-        "duty_expression": {
-          "reason": "",
-          "source": "",
-          "source_retrieved_at": null,
-          "source_version": "",
-          "status": "not_checked"
-        },
-        "measure_conditions": {
-          "reason": "",
-          "source": "",
-          "source_retrieved_at": null,
-          "source_version": "",
-          "status": "not_checked"
-        },
-        "ntm": {
-          "reason": "",
-          "source": "",
-          "source_retrieved_at": null,
-          "source_version": "",
-          "status": "not_checked"
-        },
-        "primary_measure_discovery": {
-          "reason": "",
-          "source": "",
-          "source_retrieved_at": null,
-          "source_version": "",
-          "status": "not_checked"
-        }
-      },
-      "discovery_status": "not_checked",
-      "effective_duty_rate": null,
-      "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
       "line_id": "decl-line-001",
-      "mfn_duty_rate": null,
+      "reason": "classification_review_pending",
       "status": "not_checked",
       "taric_code": "6806209000"
     }
@@ -416,7 +368,8 @@
         "classification.approval",
         "origin.action.origin:agreement_selection",
         "origin.evidence",
-        "shipment.valuation"
+        "shipment.valuation",
+        "taric.enrichment"
       ],
       "confirm_classification": [
         "approved_handoff.line_not_in_snapshot",
@@ -426,14 +379,12 @@
       "confirm_origin": [
         "approved_handoff.line_not_in_snapshot",
         "approved_handoff.not_available",
-        "approved_handoff.snapshot_not_approved",
-        "origin.not_ready"
+        "approved_handoff.snapshot_not_approved"
       ],
       "confirm_valuation": [
         "approved_handoff.line_not_in_snapshot",
         "approved_handoff.not_available",
-        "approved_handoff.snapshot_not_approved",
-        "valuation.not_ready"
+        "approved_handoff.snapshot_not_approved"
       ],
       "create_bg415a_snapshot": [
         "approved_handoff.not_available",

@@ -180,7 +180,7 @@ async def test_set6_acceptance_guardrails_are_explicit() -> None:
     taric_state = snapshot["taric_enrichment_state"]
     assert len(taric_state) == 1
     assert taric_state[0]["status"] == "not_checked"
-    assert taric_state[0]["effective_duty_rate"] is None
+    assert taric_state[0].get("effective_duty_rate") is None
     assert snapshot["canonical_readiness"]["status"] == "blocked"
     assert "completeness.decl-line-001.classification.approval" in snapshot[
         "canonical_readiness"

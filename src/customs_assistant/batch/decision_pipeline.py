@@ -979,6 +979,7 @@ class BatchDecisionPipeline:
             job=job,
             bundle=document_bundle,
         )
+        _clear_duty_when_taric_enrichment_skipped(processed_items, taric_enrichments)
         group_taric_statuses = build_group_taric_enrichment_statuses(
             line_groups,
             taric_enrichments,
@@ -1625,6 +1626,31 @@ def _calculation_component_status(
         source_retrieved_at=source.source_retrieved_at,
         reason=reason,
     )
+
+
+def _clear_duty_when_taric_enrichment_skipped(
+    items: list[ProcessedLineItem],
+    taric_enrichments: list[DeclarationTaricEnrichment],
+) -> None:
+    """Keep origin/valuation duty from looking selected when TARIC did not run.
+
+    Official measure lookup is deferred until classification approval. Origin and
+    valuation may still resolve a candidate A.TR/MFN rate; without a TARIC
+    enrichment those rates must stay reviewable ``not_checked`` outputs.
+    """
+
+    enriched_line_ids = {enrichment.line_id for enrichment in taric_enrichments}
+    for item in items:
+        if not item.line_id or item.line_id in enriched_line_ids:
+            continue
+        _mark_item_duty_not_checked(
+            item,
+            reason=(
+                "TARIC/NTM enrichment was not checked because classification "
+                "is still pending review."
+            ),
+        )
+        _append_missing(item, "taric_duty")
 
 
 def _mark_item_duty_not_checked(item: ProcessedLineItem, *, reason: str) -> None:

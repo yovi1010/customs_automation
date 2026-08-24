@@ -13,6 +13,7 @@ from customs_assistant.batch.approved_snapshot_handoff import ApprovedSnapshotHa
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
+    _clear_duty_when_taric_enrichment_skipped,
     _lines_with_selected_classification,
     _processed_item_from_declaration,
     _provider_report,
@@ -61,6 +62,7 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationStatus,
 )
 from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
+from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricEnrichment,
@@ -236,6 +238,42 @@ def test_provisional_taric_never_leaves_a_valuation_duty_as_authoritative() -> N
     assert item.duty_treatment_review_required is True
     assert "classification.approval" in item.missing_information
     assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+def test_skipped_taric_never_leaves_a_valuation_duty_as_authoritative() -> None:
+    """Pending classification with no TARIC object still clears resolved duty."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="set9-line-1",
+        description="Expanded perlite",
+        customs_value=315.0,
+        duty_rate=0.0,
+        duty_amount=0.0,
+        duty_treatment_basis="EU_TR_CUSTOMS_UNION_ATR",
+        duty_treatment_review_required=False,
+        duty_treatment_result=DutyTreatmentResult(
+            line_id="set9-line-1",
+            route="customs_union",
+            status="selected",
+            duty_rate=0.0,
+            duty_amount=0.0,
+            treatment_basis="EU_TR_CUSTOMS_UNION_ATR",
+            review_required=False,
+        ),
+        missing_information=["package.package_count"],
+    )
+
+    _clear_duty_when_taric_enrichment_skipped([item], [])
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert item.duty_treatment_basis == "UNRESOLVED_DUTY_RATE"
+    assert item.duty_treatment_review_required is True
+    assert item.duty_treatment_result is not None
+    assert item.duty_treatment_result.status == "requires_review"
+    assert item.duty_treatment_result.treatment_basis == "UNRESOLVED_DUTY_RATE"
+    assert "taric_duty" in item.missing_information
 
 
 def test_approved_taric_calculation_keeps_source_version_and_timestamp() -> None:
