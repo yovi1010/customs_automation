@@ -3576,6 +3576,7 @@ class ReconcilerMergingMixin:
             transport_conflict=(
                 transport_conflict
                 if packing_like
+                or DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(support_record)
                 else transport_conflict or quantity_conflict or package_count_conflict
             ),
             product_mismatch=product_mismatch,
@@ -4118,7 +4119,9 @@ class ReconcilerMergingMixin:
             "route_to": "transport.route_to",
         }[field_name]
         fact = getattr(group, field_name, None)
-        if isinstance(fact, DeclarationFact) and self._fact_has_authorized_source(fact, authorized):
+        if not isinstance(fact, DeclarationFact):
+            return
+        if self._fact_has_authorized_source(fact, authorized):
             return
         if isinstance(fact, DeclarationFact) and not any(
             self._declaration_fact_dedup_key(existing) == self._declaration_fact_dedup_key(fact)
