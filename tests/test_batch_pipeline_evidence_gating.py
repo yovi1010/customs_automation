@@ -557,7 +557,7 @@ async def test_batch_processing_with_confirmed_primary_commercial_invoice_can_pr
     assert job.normalized_declaration_lines
     assert job.classification_workbenches
     assert job.declaration_classification_workbenches
-        assert job.declaration_taric_enrichments == []
+    assert job.declaration_taric_enrichments == []
     assert job.declaration_valuation_worksheet is not None
     assert job.decision_synthesis is not None
     assert job.decision_synthesis.line_summaries[0].selected_taric_code == "3901209000"
