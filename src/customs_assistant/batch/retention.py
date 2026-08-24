@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from customs_assistant.batch.orchestration import (
     BatchJobDeletionReason,
     BatchJobRepository,
+    UnreadableBatchJobError,
 )
 
 if TYPE_CHECKING:
@@ -648,7 +649,10 @@ class BatchRetentionService:
         )
         jobs: list[BatchJob] = []
         for job_id in list(self.job_repository):
-            job = self.job_repository[job_id]
+            try:
+                job = self.job_repository[job_id]
+            except (KeyError, UnreadableBatchJobError):
+                continue
             if owner_id is not None and job.owner_id != owner_id:
                 continue
             if tenant_id is not None and job.tenant_id != tenant_id:

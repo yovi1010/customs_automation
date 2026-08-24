@@ -25,6 +25,7 @@ from customs_assistant.batch.orchestration import (
     BatchJobDeletionReason,
     BatchJobRepository,
     DurableStageOrchestrator,
+    UnreadableBatchJobError,
 )
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.batch.retention import (
@@ -163,6 +164,27 @@ def test_job_legal_hold_retains_entire_linked_packet_and_all_derivatives(
     assert raw.get_for_owner("alice", file_id) is not None
     assert jobs.get_scoped("held", owner_id="alice", tenant_id="default") is not None
     assert purges == []
+
+
+def test_cleanup_expired_skips_unreadable_job_payloads(tmp_path: Path) -> None:
+    """Schema-incompatible stored jobs must not crash retention or hide readable jobs."""
+
+    service, raw, jobs = _service(tmp_path)
+    jobs["good"] = BatchJob(job_id="good", owner_id="alice")
+    jobs["stale-schema"] = BatchJob(job_id="stale-schema", owner_id="alice")
+    with sqlite3.connect(jobs.path) as connection:
+        connection.execute(
+            "UPDATE batch_jobs SET payload=? WHERE job_id='stale-schema'",
+            ('{"job_id":"stale-schema","status":"not-a-real-status"}',),
+        )
+        connection.commit()
+
+    with pytest.raises(UnreadableBatchJobError):
+        jobs["stale-schema"]
+    assert jobs.try_get("stale-schema") is None
+    assert jobs.get_scoped("stale-schema", owner_id="alice", tenant_id="default") is None
+    assert service.cleanup_expired(now=datetime.now(UTC)) == 0
+    assert jobs.get_scoped("good", owner_id="alice", tenant_id="default") is not None
 
 
 def test_owner_deletion_is_scoped_and_idempotent_across_both_repositories(

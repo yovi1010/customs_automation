@@ -5,16 +5,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import sqlite3
 from collections.abc import Iterator, MutableMapping
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from customs_assistant.batch.document_intelligence.review_commands import ReviewRevisionConflict
 from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem
+
+logger = logging.getLogger(__name__)
 
 
 class StageState(StrEnum):
@@ -54,6 +57,14 @@ class StageAttempt(BaseModel):
     artifact_digest: str | None = None
     next_attempt_at: datetime | None = None
     diagnostic: str | None = None
+
+
+class UnreadableBatchJobError(ValueError):
+    """Persisted job JSON does not match the current ``BatchJob`` schema."""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(f"persisted batch job is unreadable: {job_id}")
 
 
 class LeaseLostError(RuntimeError):
@@ -185,7 +196,23 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             r = c.execute("SELECT payload FROM batch_jobs WHERE job_id=?", (key,)).fetchone()
         if r is None:
             raise KeyError(key)
-        return BatchJob.model_validate_json(r[0])
+        return self._job_from_payload(key, r[0])
+
+    def try_get(self, job_id: str) -> BatchJob | None:
+        """Return a job, or ``None`` when it is missing or schema-incompatible."""
+
+        try:
+            return self[job_id]
+        except (KeyError, UnreadableBatchJobError):
+            return None
+
+    @staticmethod
+    def _job_from_payload(job_id: str, payload: str) -> BatchJob:
+        try:
+            return BatchJob.model_validate_json(payload)
+        except ValidationError as exc:
+            logger.warning("Persisted batch job is unreadable; skipping job_id=%s", job_id)
+            raise UnreadableBatchJobError(job_id) from exc
 
     def __setitem__(self, key: str, value: BatchJob) -> None:
         if key != value.job_id:
@@ -210,7 +237,12 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
                 (job_id, owner_id, tenant_id),
             ).fetchone()
-        return BatchJob.model_validate_json(row[0]) if row is not None else None
+        if row is None:
+            return None
+        try:
+            return self._job_from_payload(job_id, row[0])
+        except UnreadableBatchJobError:
+            return None
 
     def touch_scoped(
         self,
@@ -790,7 +822,10 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             cutoff = cutoff.replace(tzinfo=UTC)
         removed = 0
         for job_id in list(self):
-            job = self[job_id]
+            try:
+                job = self[job_id]
+            except UnreadableBatchJobError:
+                continue
             last_accessed = job.last_accessed
             if last_accessed.tzinfo is None:
                 last_accessed = last_accessed.astimezone(UTC)

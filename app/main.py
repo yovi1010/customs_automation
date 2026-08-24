@@ -4653,9 +4653,25 @@ async def _startup_batch_runtime() -> None:
 
     global _retention_maintenance_task, _retention_runtime_loop, _runtime_readiness_task
     _retention_runtime_loop = asyncio.get_running_loop()
-    await asyncio.to_thread(_run_retention_maintenance_once)
+    try:
+        await asyncio.to_thread(_run_retention_maintenance_once)
+    except Exception as exc:
+        log_safe_event(
+            logger,
+            logging.ERROR,
+            "app.retention_startup_failed",
+            error=exc,
+        )
     if callable(_recover_pending_batch_jobs):
-        await asyncio.to_thread(_recover_pending_batch_jobs)
+        try:
+            await asyncio.to_thread(_recover_pending_batch_jobs)
+        except Exception as exc:
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "app.batch_recovery_startup_failed",
+                error=exc,
+            )
     cleanup_expired = getattr(batch_retention_service, "cleanup_expired", None)
     if callable(cleanup_expired) and (
         _retention_maintenance_task is None or _retention_maintenance_task.done()
