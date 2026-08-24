@@ -187,10 +187,13 @@ def pin_user_primary_records(
     records: Sequence[DocumentRecord],
     user_primary_filename: str,
 ) -> DocumentRecord | None:
-    """Keep ``PRIMARY_GOODS_INVOICE`` on exactly one user-marked upload file.
+    """Keep ``PRIMARY_GOODS_INVOICE`` on one goods-invoice segment.
 
-    Document types are not changed. Extra invoice-like primaries become
-    supporting valuation records; other families keep their supporting role.
+    Reviewer primary marks an uploaded file, not every page segment inside
+    it. The commercial-invoice (or invoice-like fallback) record on that
+    file stays primary; freight, origin, and other segments keep their
+    supporting roles. Extra invoice-like primaries on other files become
+    supporting valuation records.
 
     Args:
         records: Shipment document records after merge or editor enrich.
@@ -202,10 +205,31 @@ def pin_user_primary_records(
 
     primary_name = upload_filename(user_primary_filename)
     if primary_name:
+        selected = next(
+            (
+                record
+                for record in records
+                if record.role is not DocumentRole.IGNORE
+                and filenames_match_upload(record_upload_filename(record), primary_name)
+                and record.document_type is DocumentType.COMMERCIAL_INVOICE
+            ),
+            None,
+        )
+        if selected is None:
+            selected = next(
+                (
+                    record
+                    for record in records
+                    if record.role is DocumentRole.PRIMARY_GOODS_INVOICE
+                    and filenames_match_upload(record_upload_filename(record), primary_name)
+                    and record.document_type in _INVOICE_LIKE_TYPES
+                ),
+                None,
+            )
         for record in records:
             if record.role is DocumentRole.IGNORE:
                 continue
-            if filenames_match_upload(record_upload_filename(record), primary_name):
+            if record is selected:
                 _set_role(record, DocumentRole.PRIMARY_GOODS_INVOICE)
             elif record.role is DocumentRole.PRIMARY_GOODS_INVOICE:
                 _set_role(record, supporting_role_for_document_type(record.document_type))

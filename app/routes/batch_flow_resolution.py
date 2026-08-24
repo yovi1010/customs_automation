@@ -31,9 +31,7 @@ from customs_assistant.batch.document_intelligence.review_state import (
 if TYPE_CHECKING:
     from customs_assistant.batch.models import BatchJob
 
-COMPARISON_FIELD_KEYS: frozenset[str] = frozenset(
-    spec.field_key for spec in _FIELD_SPECS
-)
+COMPARISON_FIELD_KEYS: frozenset[str] = frozenset(spec.field_key for spec in _FIELD_SPECS)
 _DIFF_PICK_REASON = "diff_resolution_value_pick"
 
 

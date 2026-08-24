@@ -387,7 +387,13 @@ def test_workflow_scenarios_keep_independent_gates_and_stale_export_protection(
     assert supporting_workflow["bg415a_status"] == "blocked"
 
     origin_conflict = _resolved_job()
-    origin_conflict.items[0].filing_readiness = _filing(origin_finality="requires_input")
+    origin_conflict.items[0] = origin_conflict.items[0].model_copy(
+        update={
+            "origin_country": None,
+            "origin_decision_id": None,
+            "filing_readiness": _filing(origin_finality="requires_input"),
+        }
+    )
     origin_workflow = _workflow_snapshot(origin_conflict)
     assert "confirm_classification" in origin_workflow["allowed_actions"]
     assert "confirm_origin" in origin_workflow["blocked_actions"]

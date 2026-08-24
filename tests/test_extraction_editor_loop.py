@@ -585,3 +585,82 @@ def test_pin_user_primary_keeps_one_primary_file() -> None:
     assert records[1].role is DocumentRole.SUPPORTING_VALUATION
     assert records[1].document_type is DocumentType.COMMERCIAL_INVOICE
     assert records[2].role is DocumentRole.SUPPORTING_TRANSPORT
+
+
+def test_pin_user_primary_keeps_supporting_segments_of_the_same_upload() -> None:
+    """Page segments of the marked primary PDF are not all goods invoices."""
+
+    from customs_assistant.batch.document_intelligence.primary_pinning import (
+        pin_user_primary_records,
+    )
+
+    records = [
+        DocumentRecord(
+            filename="packet.pdf#pages=1",
+            parent_filename="packet.pdf",
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        ),
+        DocumentRecord(
+            filename="packet.pdf#pages=2",
+            parent_filename="packet.pdf",
+            document_type=DocumentType.FREIGHT_INVOICE,
+            role=DocumentRole.SUPPORTING_VALUATION,
+        ),
+        DocumentRecord(
+            filename="packet.pdf#pages=3",
+            parent_filename="packet.pdf",
+            document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+        ),
+    ]
+
+    pinned = pin_user_primary_records(records, "packet.pdf")
+
+    assert pinned is records[0]
+    assert records[0].role is DocumentRole.PRIMARY_GOODS_INVOICE
+    assert records[1].role is DocumentRole.SUPPORTING_VALUATION
+    assert records[2].role is DocumentRole.SUPPORTING_ORIGIN
+
+
+def test_pin_user_primary_demotes_same_upload_segments_stamped_primary() -> None:
+    """A bundled PDF must not promote freight or A.TR pages to goods invoice."""
+
+    from customs_assistant.batch.document_intelligence.primary_pinning import (
+        pin_user_primary_records,
+    )
+
+    records = [
+        DocumentRecord(
+            filename="packet.pdf#pages=1",
+            parent_filename="packet.pdf",
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        ),
+        DocumentRecord(
+            filename="packet.pdf#pages=2",
+            parent_filename="packet.pdf",
+            document_type=DocumentType.FREIGHT_INVOICE,
+            role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        ),
+        DocumentRecord(
+            filename="packet.pdf#pages=3",
+            parent_filename="packet.pdf",
+            document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        ),
+        DocumentRecord(
+            filename="packet.pdf#pages=4",
+            parent_filename="packet.pdf",
+            document_type=DocumentType.CREDIT_NOTE,
+            role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        ),
+    ]
+
+    pinned = pin_user_primary_records(records, "packet.pdf")
+
+    assert pinned is records[0]
+    assert records[0].role is DocumentRole.PRIMARY_GOODS_INVOICE
+    assert records[1].role is not DocumentRole.PRIMARY_GOODS_INVOICE
+    assert records[2].role is DocumentRole.SUPPORTING_ORIGIN
+    assert records[3].role is DocumentRole.SUPPORTING_VALUATION
