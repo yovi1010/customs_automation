@@ -1912,12 +1912,14 @@ class DocumentReconciler(
             primary_record,
             processable_documents,
         )
-        pinned_primary = pin_user_primary_records(
-            document_records,
-            user_primary_filename(processable_documents),
-        )
-        if pinned_primary is not None:
-            primary_record = pinned_primary
+        user_primary = user_primary_filename(processable_documents)
+        if user_primary:
+            pinned_primary = pin_user_primary_records(
+                document_records,
+                user_primary,
+            )
+            if pinned_primary is not None:
+                primary_record = pinned_primary
         primary_invoice_scope = self._build_primary_invoice_scope(
             document_records,
             primary_record,
