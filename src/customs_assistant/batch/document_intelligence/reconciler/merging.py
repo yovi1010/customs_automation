@@ -3866,7 +3866,10 @@ class ReconcilerMergingMixin:
                     return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
                 return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
             return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+        transport_typed = DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(record)
         if applicability == DocumentLinkApplicability.UNLINKED:
+            if transport_typed and not transport_conflict:
+                return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
             return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
         if record.document_type in {
             DocumentType.CUSTOMS_DECLARATION,
@@ -3887,20 +3890,13 @@ class ReconcilerMergingMixin:
             DocumentType.SUPPLIER_DECLARATION,
         }:
             return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
-        transport_typed = DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(record)
         if transport_typed:
-            if transport_conflict or (
-                applicability != DocumentLinkApplicability.LINKED and not has_strong_link
-            ):
+            if transport_conflict:
                 if shared_goods and not has_strong_link:
                     return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
                 if applicability != DocumentLinkApplicability.LINKED:
                     return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
-            if applicability == DocumentLinkApplicability.LINKED or (
-                has_strong_link and not transport_conflict
-            ):
-                return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
-            return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
         if shared_goods and not has_strong_link and not shared_quantities:
             return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
         if applicability == DocumentLinkApplicability.NEEDS_REVIEW:
@@ -4161,7 +4157,15 @@ class ReconcilerMergingMixin:
         primary_id = primary_record.document_id or primary_record.segment_id
         for record in records:
             record_id = record.document_id or record.segment_id
-            keys = {item for item in (record.filename, record_id) if item}
+            keys = {
+                item
+                for item in (
+                    record.filename,
+                    record.parent_filename,
+                    record_id,
+                )
+                if item
+            }
             is_primary = record is primary_record or (
                 bool(primary_id) and record_id == primary_id
             ) or record.role == DocumentRole.PRIMARY_GOODS_INVOICE

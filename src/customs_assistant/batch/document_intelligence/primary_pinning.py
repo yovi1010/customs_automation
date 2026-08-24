@@ -190,9 +190,10 @@ def pin_user_primary_records(
     """Keep ``PRIMARY_GOODS_INVOICE`` on one goods-invoice segment.
 
     Reviewer primary marks an uploaded file, not every page segment inside
-    it. The commercial-invoice (or invoice-like fallback) record on that
-    file stays primary; freight, origin, and other segments keep their
-    supporting roles. Extra invoice-like primaries on other files become
+    it. Only a record that is already ``PRIMARY_GOODS_INVOICE`` on that
+    file is kept as primary, preferring a commercial invoice and then any
+    other invoice-like primary. Reviewer-overridden supporting invoices
+    are not promoted. Extra invoice-like primaries on other files become
     supporting valuation records.
 
     Args:
@@ -209,7 +210,7 @@ def pin_user_primary_records(
             (
                 record
                 for record in records
-                if record.role is not DocumentRole.IGNORE
+                if record.role is DocumentRole.PRIMARY_GOODS_INVOICE
                 and filenames_match_upload(record_upload_filename(record), primary_name)
                 and record.document_type is DocumentType.COMMERCIAL_INVOICE
             ),
@@ -230,8 +231,8 @@ def pin_user_primary_records(
             if record.role is DocumentRole.IGNORE:
                 continue
             if record is selected:
-                _set_role(record, DocumentRole.PRIMARY_GOODS_INVOICE)
-            elif record.role is DocumentRole.PRIMARY_GOODS_INVOICE:
+                continue
+            if record.role is DocumentRole.PRIMARY_GOODS_INVOICE:
                 _set_role(record, supporting_role_for_document_type(record.document_type))
         return _first_primary_record(records)
 

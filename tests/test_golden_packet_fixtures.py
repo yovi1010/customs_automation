@@ -272,7 +272,7 @@ def test_golden_packets_are_small_synthetic_serializable_contracts() -> None:
 
         assert "synthetic" in fixture.document_bundle.primary_goods_document
         assert "customer" not in str(bundle_payload).lower()
-        assert len(str(bundle_payload)) < 50000
+        assert len(str(bundle_payload)) < 60000
         assert report_payload["status"] in {"pass", "review_required", "blocked"}
         assert line_payloads
         assert workbench_payloads

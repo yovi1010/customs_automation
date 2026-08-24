@@ -618,9 +618,10 @@ class TARICClassifier:
         self._children_cache: dict[str, list[tuple[str, str]]] = {}
         self._model_provider = config.provider.value
         self._model_id = config.model
-        if self.llm.__class__.__name__ == "MockLLMProvider":
+        llm_impl = getattr(self.llm, "_inner", self.llm)
+        if llm_impl.__class__.__name__ == "MockLLMProvider":
             self._model_provider = "mock"
-            self._model_id = str(getattr(self.llm, "model", "mock") or "mock")
+            self._model_id = str(getattr(llm_impl, "model", "mock") or "mock")
         self._taric_version = get_config().taric_version
         self._classification_cache_version = f"{self._taric_version}|{BTI_RETRIEVAL_ALGORITHM_VERSION}"
         self._closed = False

@@ -2691,12 +2691,34 @@ class ShipmentFactExtractorMixin:
             match
             for match in unitless
             if not self._amount_match_is_form_box(line, match)
+            and not self._amount_followed_by_explicit_non_mass_unit(line, match)
             and (
                 "," in match.group("amount")
                 or "." in match.group("amount")
                 or len(re.sub(r"\D", "", match.group("amount"))) >= 4
             )
         ]
+
+    @staticmethod
+    def _amount_followed_by_explicit_non_mass_unit(line: str, match: re.Match[str]) -> bool:
+        """Return whether a unit token after the amount is not a mass unit.
+
+        Unitless mass parsing must not swallow values such as ``54,838 M3``.
+        """
+
+        after = line[match.end("amount") :]
+        unit_match = re.match(r"\s*([A-Za-z][A-Za-z0-9^³]*)\b", after)
+        if unit_match is None:
+            return False
+        return unit_match.group(1).casefold() not in {
+            "kg",
+            "kgs",
+            "kilogram",
+            "kilograms",
+            "t",
+            "tonne",
+            "tonnes",
+        }
 
     @staticmethod
     def _amount_match_is_form_box(line: str, match: re.Match[str]) -> bool:

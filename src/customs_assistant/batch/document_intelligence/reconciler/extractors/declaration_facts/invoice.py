@@ -100,6 +100,11 @@ _TOTAL_FOOTER_LABEL_RE = re.compile(
     r"^(?:invoice\s+)?total(?:\s+(?:amount|invoice|due|payable))?\s*[:.]?\s*$",
     flags=re.IGNORECASE,
 )
+_CIF_OR_FREIGHT_TOTAL_RE = re.compile(
+    r"\b(?:total\s+cif|cif\s+total|total\s+c\.i\.f\.|c\.i\.f\.\s+total|"
+    r"total\s+freight|freight\s+total)\b",
+    flags=re.IGNORECASE,
+)
 
 
 class InvoiceFactExtractorMixin:
@@ -239,9 +244,15 @@ class InvoiceFactExtractorMixin:
                 line=line,
                 line_number=line_number,
             )
+        cif_or_freight_total = self._line_is_cif_or_freight_total(
+            line,
+            following_line,
+            joined_total_line,
+        )
         selectable_goods_value = (
             has_goods_value_label
             and not is_tax
+            and not cif_or_freight_total
             and semantic_level
             in {
                 DeclarationAmountSemanticLevel.SUBTOTAL,
@@ -296,7 +307,11 @@ class InvoiceFactExtractorMixin:
                 material=True,
                 requires_confirmation=True,
             )
-            if bundle.invoice.goods_value is None and joined_total_line != line:
+            if (
+                bundle.invoice.goods_value is None
+                and joined_total_line != line
+                and not cif_or_freight_total
+            ):
                 bundle.invoice.goods_value = self._make_declaration_fact(
                     key="invoice.goods_value",
                     category=DeclarationFactCategory.INVOICE,
@@ -406,6 +421,13 @@ class InvoiceFactExtractorMixin:
             )
         ]
         return retained, reason
+
+    @staticmethod
+    def _line_is_cif_or_freight_total(*parts: str) -> bool:
+        """Return whether amount text is a CIF or freight document total."""
+
+        joined = " ".join(part for part in parts if part)
+        return _CIF_OR_FREIGHT_TOTAL_RE.search(joined) is not None
 
     @staticmethod
     def _invoice_amount_semantic_level(

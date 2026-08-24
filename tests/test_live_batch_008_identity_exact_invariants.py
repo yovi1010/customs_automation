@@ -129,6 +129,7 @@ def test_source_document_id_survives_anchor_to_provenance() -> None:
         artifacts={},
         reviewed_values={},
         document_ids={"commercial invoice.pdf": "mutable-filename-fallback"},
+        reviewer_confirmed_fact_keys=frozenset(),
     )
     assert projected.sources[0].document_id == "upload:11:pages:1"
 

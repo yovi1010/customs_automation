@@ -481,7 +481,8 @@ async def test_document_bundle_job_stores_ready_packet_review_summary() -> None:
         not candidate.selected for candidate in trace.classification_dossiers[0].candidates
     )
     assert trace.taric_enrichment_traces[0].input.taric_code == "3901209000"
-    assert trace.taric_enrichment_traces[0].output is not None
+    assert trace.taric_enrichment_traces[0].output is None
+    assert trace.taric_enrichment_traces[0].status == "not_checked"
     assert trace.valuation_worksheet is not None
     assert trace.origin_workbench
     assert trace.decision_synthesis is not None

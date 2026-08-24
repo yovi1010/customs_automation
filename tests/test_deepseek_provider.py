@@ -69,7 +69,7 @@ async def test_get_llm_provider_returns_deepseek_provider(fake_openai, monkeypat
         )
     )
 
-    assert isinstance(provider, DeepSeekProvider)
+    assert isinstance(getattr(provider, "_inner", provider), DeepSeekProvider)
     assert _FakeAsyncOpenAI.init_calls == [
         {
             "api_key": "test-deepseek-key",
