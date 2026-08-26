@@ -4,25 +4,48 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+from fasthtml.common import Div
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
 from app.pages.batch_flow.declaration import (
+    EDITABLE_XML_PATHS,
     DeclarationFieldView,
     build_declaration_field_views,
     render_declaration_body,
     render_export_modal,
 )
-from app.pages.batch_flow.diffs import UnknownDocumentCard, render_flow_diffs_page
-from app.pages.batch_flow.draft import render_flow_draft_body, render_flow_draft_pending
+from app.pages.batch_flow.diffs import (
+    UnknownDocumentCard,
+    render_flow_diffs_body,
+    render_flow_diffs_page,
+)
+from app.pages.batch_flow.draft import (
+    render_flow_draft_body,
+    render_flow_draft_page,
+    render_flow_draft_pending,
+)
+from app.pages.batch_flow.routes import (
+    _DRAFT_FREE_TEXT_KEYS,
+    _LODGING_XML_PATH,
+    _auto_confirm_and_start,
+    _type_overrides,
+    _unknown_document_cards,
+)
 from app.pages.batch_flow.scan import (
+    FLOW_SCAN_TYPE_VALUES,
     ScanView,
     aggregate_scan_documents,
     build_scan_view,
+    document_type_label,
     render_flow_scan_page,
     source_filename,
 )
+from app.pages.batch_flow.ui import flow_stepper
 from app.pages.batch_flow.upload import render_flow_upload_page
+from app.routes.batch_flow_resolution import apply_diff_value_pick
+from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     ComparisonFieldStatus,
     ComparisonSourceValue,
@@ -30,8 +53,16 @@ from customs_assistant.batch.document_intelligence.packet_comparison import (
     PacketComparisonField,
     PacketComparisonMatrix,
 )
-from customs_assistant.batch.models import ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandType,
+)
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
+from customs_assistant.batch.duty_treatment import EU_ORIGIN_NO_IMPORT_DUTY
+from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 from customs_assistant.misv.bg415a.field_catalog import get_bg415a_field_catalog
+from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
 
 
 def _matrix(*fields: PacketComparisonField) -> PacketComparisonMatrix:
@@ -164,6 +195,29 @@ def test_scan_ocr_failure_on_primary_invoice_is_a_hard_stop() -> None:
     assert "Retry OCR" in html
 
 
+def test_scan_accepts_production_ocr_file_tuples() -> None:
+    """Live scan routes pass (file_id, filename, status, is_primary) tuples."""
+
+    set_lang("en")
+    view = build_scan_view(
+        ocr_files=(
+            (135, "01_invoice.pdf", "completed", True),
+            (136, "02_cmr.pdf", "running", False),
+        ),
+        job=None,
+        matrix=None,
+    )
+    html = to_xml(render_flow_scan_page(view))
+
+    assert view.phase == "ocr"
+    assert view.documents[0].file_id == 135
+    assert view.documents[0].status == "done"
+    assert view.documents[1].status == "processing"
+    assert "01_invoice.pdf" in html
+    assert "OCR and analysis" in html
+    assert "/batch/flow/file/135/preview" in html
+
+
 def test_scan_happy_path_skips_optional_missing_and_opens_draft() -> None:
     """Optional missing fields (insurance) must not force the diffs screen."""
 
@@ -284,8 +338,8 @@ def test_scan_routes_required_missing_and_mismatches_to_diffs() -> None:
 
     assert view.phase == "ready_diffs"
     html = to_xml(render_flow_scan_page(view))
-    assert "To the differences" in html
-    assert "/batch/flow/diffs-1/diffs" in html
+    assert "To extracted-data analysis" in html
+    assert "/batch/flow/diffs-1/scan/continue" in html
     assert "next screen" in html.lower()
     assert "packing.pdf: 25680 kg" not in html
 
@@ -328,7 +382,7 @@ def test_scan_collapses_page_segments_to_one_document_row() -> None:
     assert names == ["Bill_of_Landing.pdf", "commercial_invoice.pdf"]
     bol = next(row for row in rows if row.filename == "Bill_of_Landing.pdf")
     invoice = next(row for row in rows if row.filename == "commercial_invoice.pdf")
-    assert bol.type_label == "Bill of lading"
+    assert bol.type_label == "Bill of lading (B/L)"
     assert bol.badge_label == "Supporting"
     assert invoice.badge_label == "Primary"
     assert source_filename("Bill_of_Landing.pdf#pages=5-6") == "Bill_of_Landing.pdf"
@@ -355,6 +409,89 @@ def test_scan_collapses_page_segments_to_one_document_row() -> None:
     )
     assert "Bill_of_Landing.pdf#pages=" not in html
     assert html.count("Bill_of_Landing.pdf") >= 1
+
+
+def test_scan_groups_uploads_by_source_file_id_not_shared_parent() -> None:
+    """A leaked parent filename must not collapse distinct uploads into one row."""
+
+    set_lang("en")
+    records = (
+        SimpleNamespace(
+            filename="commercial_invoice.pdf#pages=1",
+            parent_filename="commercial_invoice.pdf",
+            source_file_id=142,
+            document_id="file-142-pages-1",
+            document_type=SimpleNamespace(value="commercial_invoice"),
+            role=SimpleNamespace(value="primary_goods_invoice"),
+        ),
+        SimpleNamespace(
+            filename="CMR.pdf#pages=1",
+            parent_filename="commercial_invoice.pdf",
+            source_file_id=145,
+            document_id="file-145-pages-1",
+            document_type=SimpleNamespace(value="cmr"),
+            role=SimpleNamespace(value="supporting_transport"),
+        ),
+    )
+    rows = aggregate_scan_documents(
+        records,
+        primary_filename="commercial_invoice.pdf",
+    )
+    by_id = {row.file_id: row for row in rows}
+    assert len(rows) == 2
+    assert by_id[142].type_value == "commercial_invoice"
+    assert by_id[142].filename == "commercial_invoice.pdf"
+    assert by_id[145].type_value == "cmr"
+    assert by_id[145].filename == "CMR.pdf"
+
+
+def test_scan_classified_cmr_select_is_selected_and_enabled() -> None:
+    """Classified supporting files keep their type and remain overrideable."""
+
+    set_lang("en")
+    records = (
+        SimpleNamespace(
+            filename="commercial_invoice.pdf#pages=1",
+            parent_filename="commercial_invoice.pdf",
+            source_file_id=142,
+            document_id="file-142-pages-1",
+            document_type=SimpleNamespace(value="commercial_invoice"),
+            role=SimpleNamespace(value="primary_goods_invoice"),
+        ),
+        SimpleNamespace(
+            filename="CMR.pdf#pages=1",
+            parent_filename="CMR.pdf",
+            source_file_id=145,
+            document_id="file-145-pages-1",
+            document_type=SimpleNamespace(value="cmr"),
+            role=SimpleNamespace(value="supporting_transport"),
+        ),
+    )
+    job = SimpleNamespace(
+        job_id="hostalen-1",
+        status=SimpleNamespace(value=JobStatus.AWAITING_REVIEW.value),
+        document_bundle=SimpleNamespace(documents=records),
+        error=None,
+    )
+    view = build_scan_view(
+        ocr_files=(
+            (142, "commercial_invoice.pdf", "completed", True),
+            (145, "CMR.pdf", "completed", False),
+        ),
+        job=job,
+        matrix=_matrix(
+            _field("party.seller", ComparisonFieldStatus.MATCH, agreed_value="Seller"),
+        ),
+    )
+    html = to_xml(render_flow_scan_page(view))
+    cmr = next(row for row in view.documents if row.file_id == 145)
+    assert cmr.type_value == "cmr"
+    assert cmr.document_id == "file-145-pages-1"
+    assert 'value="cmr" selected' in html or 'selected value="cmr"' in html
+    assert "/batch/flow/hostalen-1/document/file-145-pages-1/type" in html
+    cmr_block = html.split("CMR.pdf", 1)[1].split("</select>", 1)[0]
+    assert "disabled" not in cmr_block
+    assert 'value="commercial_invoice" selected' not in cmr_block
 
 
 def test_scan_primary_badge_follows_upload_radio_not_role() -> None:
@@ -476,7 +613,7 @@ def test_scan_validation_block_with_bundle_opens_diffs() -> None:
     html = to_xml(render_flow_scan_page(view))
 
     assert view.phase == "ready_diffs"
-    assert "To the differences" in html
+    assert "To extracted-data analysis" in html
     assert "needs a review before a draft" not in html.lower()
     assert "CMR.pdf#pages=1: 935" not in html
 
@@ -541,7 +678,7 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
     assert "scan.pdf" in html
     assert "Leave as undetermined" in html
     assert "Balkan Polymers AD" in html
-    assert "found in the packet" in html
+    assert "was not extracted" in html
     assert "1 missing" in html.lower() or "missing" in html.lower()
     assert "Continue with flagged differences" in html
     assert "To the draft" in html
@@ -594,8 +731,40 @@ def test_draft_table_opens_taric_origin_and_value_sheets() -> None:
     assert "/batch/flow/job-draft/sheet/taric/1" in html
     assert "/batch/flow/job-draft/sheet/origin/1" in html
     assert "/batch/flow/job-draft/sheet/value/1" in html
+    assert 'hx-post="/batch/flow/job-draft/line/1/override"' in html
+    assert '"kind": "duty"' in html
+    assert 'placeholder="to be checked"' in html
     assert "Download draft XML" in html
-    assert "Full declaration" in html
+    assert "/batch/flow/job-draft/export/modal" in html
+
+
+def test_draft_duty_cell_shows_eu_exempted_badge() -> None:
+    """Completed TARIC no-measure for EU origin is labeled 0% exempted."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=100.0,
+        currency="EUR",
+        duty_rate=0.0,
+        duty_treatment_basis=EU_ORIGIN_NO_IMPORT_DUTY,
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    assert "0% exempted" in html
+    assert 'value="0"' in html
 
 
 def test_full_declaration_groups_catalog_and_marks_missing_required() -> None:
@@ -642,7 +811,7 @@ def test_xml_export_modal_gates_on_missing_lodging_office() -> None:
         )
     )
 
-    assert "waiting for required fields" in html.lower()
+    assert "xml is waiting for 1 field" in html.lower()
     assert "Lodging customs office" in html
     assert "Fill in and download XML" in html
 
@@ -771,6 +940,76 @@ def test_diffs_missing_cards_use_field_specific_copy() -> None:
     assert "invoice goods value plus freight" in html
     assert "packing list or CMR" in html
     assert "Net weight is usually on the packing list" in html
+
+
+def test_diffs_origin_missing_card_does_not_claim_packet_absence() -> None:
+    """Origin missing copy must not say the packet has no country of origin."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_body(
+            "job-origin-missing",
+            _matrix(
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MISSING,
+                    required=True,
+                ),
+            ),
+        )
+    )
+
+    assert "was not extracted" in html
+    assert "found in the packet" not in html
+    assert "certificate of origin may be in the packet" in html
+
+
+def test_diffs_singleton_mismatch_uses_confirm_copy() -> None:
+    """A one-option weight card must not say documents disagree."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_page(
+            "job-confirm",
+            _matrix(
+                _field(
+                    "package.net_weight",
+                    ComparisonFieldStatus.MISMATCH,
+                    sources=[
+                        ComparisonSourceValue(
+                            source_document="packing_list.pdf",
+                            page_range=[1],
+                            value_text="23.375,00 KGS",
+                            excerpt="23.375,00KGS",
+                            suggested=True,
+                        )
+                    ],
+                    options=[
+                        ComparisonValueOption(
+                            option_id="package.net_weight:23375",
+                            value_text="23.375,00 KGS",
+                            source_documents=["packing_list.pdf"],
+                            suggested=True,
+                        )
+                    ],
+                    suggested_option_id="package.net_weight:23375",
+                ),
+            ),
+        )
+    )
+
+    assert "Confirm: Package Net Weight" in html or "Confirm:" in html
+    assert "Documents disagree" not in html
+    assert "Only one value was extracted" in html
+    assert "Use 23.375,00 KGS" in html
+
+
+def test_scan_inspection_certificate_is_a_dropdown_type() -> None:
+    """Inspection certificates must be selectable instead of falling through to invoice."""
+
+    set_lang("en")
+    assert "inspection_certificate" in FLOW_SCAN_TYPE_VALUES
+    assert document_type_label("inspection_certificate") == "Inspection certificate"
 
 
 def test_auto_confirm_posts_primary_document_identity(

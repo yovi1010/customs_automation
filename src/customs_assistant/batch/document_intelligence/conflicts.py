@@ -567,6 +567,7 @@ _PARTY_ROLE_WORDS = {
     "продавач",
 }
 _PARTY_SUFFIX_WORDS = {
+    "anonim",
     "as",
     "co",
     "company",
@@ -584,6 +585,9 @@ _PARTY_SUFFIX_WORDS = {
     "plc",
     "sa",
     "san",
+    "sanayi",
+    "sirket",
+    "sirketi",
     "sti",
     "tic",
     "ticaret",
@@ -592,28 +596,51 @@ _PARTY_SUFFIX_WORDS = {
 _PARTY_ADDRESS_WORDS = {
     "address",
     "bagcilar",
+    "blok",
     "blvd",
     "bul",
     "bulgaria",
+    "buyukdere",
     "cad",
+    "cadde",
+    "center",
     "city",
     "country",
     "fl",
+    "fulya",
     "haskovo",
+    "ic",
     "istanbul",
     "kapi",
     "mah",
     "mahm",
     "mh",
     "no",
+    "plaza",
     "road",
+    "sisli",
     "sofia",
     "str",
     "street",
     "tasocagi",
+    "torun",
     "turkey",
+    "turkiye",
     "yolu",
 }
+_PARTY_FORM_TITLE_WORDS = {
+    "cmr",
+    "consignment",
+    "hamule",
+    "note",
+    "senedi",
+    "uluslararasi",
+}
+_PARTY_FORM_TAIL_RE = re.compile(
+    r"\b(?:uluslararas[ıi]\s+hamule\s+senedi|international\s+consignment\s+note|"
+    r"lettre\s+de\s+voiture)\b.*$",
+    re.IGNORECASE,
+)
 
 
 def normalize_party_identity(value: CustomsMetadataValue) -> str:
@@ -641,13 +668,19 @@ def normalize_party_identity(value: CustomsMetadataValue) -> str:
             }
         )
     )
+    folded = _PARTY_FORM_TAIL_RE.sub("", folded)
     lowered = folded.casefold()
+    raw_tokens = re.findall(r"[a-zа-я0-9]{2,}", lowered)
+    # Strip leading role labels ("Seller Plasmar") but keep role words inside a
+    # legal name ("Synthetic Seller Ltd" must not collapse to "SYNTHETIC").
+    while raw_tokens and raw_tokens[0] in _PARTY_ROLE_WORDS:
+        raw_tokens = raw_tokens[1:]
     tokens = [
         token
-        for token in re.findall(r"[a-zа-я0-9]{2,}", lowered)
-        if token not in _PARTY_ROLE_WORDS
-        and token not in _PARTY_SUFFIX_WORDS
+        for token in raw_tokens
+        if token not in _PARTY_SUFFIX_WORDS
         and token not in _PARTY_ADDRESS_WORDS
+        and token not in _PARTY_FORM_TITLE_WORDS
         and not token.isdigit()
     ]
     if tokens:

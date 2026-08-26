@@ -16,6 +16,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentRole,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.models import DocumentShipmentLinkage
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     ComparisonFieldStatus,
     build_packet_comparison_matrix,
@@ -311,6 +312,58 @@ def test_tiny_real_packing_list_weights_are_kept() -> None:
     assert "9" in str(packages.net_weight.value)
 
 
+def test_packing_list_phone_number_is_not_gross_weight() -> None:
+    """Istanbul area-code telephone numbers must not become cargo mass."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        PACKING LIST
+        13) Net-weight 14) Gross-weight
+        23.375,00KGS
+        23.923,00KGS
+        TOTAL
+        23.375,00KGS
+        23.923,00KGS
+        Tel: 0212 669 89 90
+        """,
+        filename="packing_list.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    packages = bundle.declaration_facts.packages
+    assert packages.gross_weight is not None
+    assert "23923" in str(packages.gross_weight.value).replace(".", "").replace(",", "")
+    assert "0212" not in str(packages.gross_weight.value)
+    assert packages.net_weight is not None
+    assert "23375" in str(packages.net_weight.value).replace(".", "").replace(",", "")
+
+
+def test_cmr_box_eleven_gross_is_not_copied_as_net() -> None:
+    """CMR box 11 gross mass must not also fill net weight."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        CMR
+        Marka ve No. Koli/paket adedi Ambalaj şekli/metodu Malın mahiyeti / cinsi
+        10 Statistical number İstatistik numarası
+        11 Gross weight in Kg Kg. olarak brüt ağırlık
+        12 Volume in m3
+        935 PACKAGES PE - HDPE PIPE
+        23.923,00KGS
+        """,
+        filename="CMR.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.CMR,
+    )
+
+    packages = bundle.declaration_facts.packages
+    assert packages.gross_weight is not None
+    assert "23923" in str(packages.gross_weight.value).replace(".", "").replace(",", "")
+    if packages.net_weight is not None:
+        assert "23923" not in str(packages.net_weight.value).replace(".", "").replace(",", "")
+
+
 def test_european_thousands_gross_is_not_treated_as_eleven() -> None:
     """11,250 KG is eleven thousand, not CMR box 11."""
 
@@ -370,6 +423,44 @@ def test_packet_asks_reviewer_when_bl_weight_exceeds_packing_and_cmr() -> None:
     assert "consignment" in (bl_option.note or "").casefold() or "larger" in (bl_option.note or "").casefold()
     issue_ids = {issue.issue_id for issue in consistency.issues}
     assert any(issue_id.startswith("weight_mismatch:") or issue_id.startswith("weight_scope_mismatch:") for issue_id in issue_ids)
+
+
+def test_weight_scope_mismatch_readmits_unlinked_bill_of_lading(monkeypatch) -> None:
+    """A B/L consignment mass must stay selectable even if shipment gating drops it."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            _input(
+                "packing_list.pdf",
+                PACKING_LIST_COLUMN_HEADER,
+                DocumentType.PACKING_LIST,
+                DocumentRole.SUPPORTING_PACKING,
+            ),
+            _input(
+                "Bill_of_Landing.pdf",
+                BILL_OF_LADING_LARGER_CONSIGNMENT,
+                DocumentType.BILL_OF_LADING,
+                DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        "customs_assistant.batch.document_intelligence.packet_comparison.source_shipment_linkages",
+        lambda _bundle: {
+            "packing_list.pdf": DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT,
+            "Bill_of_Landing.pdf": DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY,
+        },
+    )
+    consistency = PacketConsistencyReviewer().review(bundle)
+    matrix = build_packet_comparison_matrix(bundle, consistency_report=consistency)
+    net = _field(matrix, "package.net_weight")
+    assert net.status == ComparisonFieldStatus.MISMATCH
+    assert len(net.options) >= 2
+    assert any(
+        "landing" in doc.lower() or "lading" in doc.lower()
+        for option in net.options
+        for doc in option.source_documents
+    )
 
 
 def test_net_exceeding_gross_forces_reviewer_choice() -> None:

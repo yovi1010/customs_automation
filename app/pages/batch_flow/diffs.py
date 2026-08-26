@@ -99,12 +99,24 @@ def _conflict_card(job_id: str, field_item: object) -> object:
     label = _field_label(field_item)
     sources = list(getattr(field_item, "sources", ()) or ())
     options = list(getattr(field_item, "options", ()) or ())
+    singleton = len(options) <= 1
+    title_key = "flow.diffs_confirm_title" if singleton else "flow.diffs_conflict_title"
+    note = (
+        P(
+            t("flow.diffs_confirm_note"),
+            cls="flow-pad",
+            style="padding-top:0;margin:0 0 8px",
+        )
+        if singleton
+        else None
+    )
     return Div(
         Div(
             flow_badge(label, "warn"),
-            Strong(t("flow.diffs_conflict_title").format(field=label)),
+            Strong(t(title_key).format(field=label)),
             cls="flow-conflict-h",
         ),
+        note,
         Div(*(_source_card(source) for source in sources[:3]), cls="flow-compare"),
         *(_choice_row(job_id, field_item, option) for option in options),
         cls="flow-card",
@@ -176,6 +188,7 @@ def _missing_note_key(field_item: object) -> str:
         "package.gross_weight": "flow.diffs_missing_note_gross_weight",
         "package.net_weight": "flow.diffs_missing_note_net_weight",
         "package.package_count": "flow.diffs_missing_note_packages",
+        "country.origin_country": "flow.diffs_missing_note_origin",
     }.get(field_key, "flow.diffs_missing_note")
 
 

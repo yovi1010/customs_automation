@@ -11,6 +11,7 @@ from app.main import (
     _persist_review_state,
     _resolved_primary_batch_file,
     _review_state_from_form,
+    _shipment_has_confirmed_primary_invoice,
 )
 from app.pages.batch.fasthtml_routes import OcrTextPanel
 from customs_assistant.batch.document_intelligence.models import (
@@ -111,6 +112,33 @@ def test_reviewed_primary_resolves_to_its_source_upload_not_first_file() -> None
     resolved = _resolved_primary_batch_file(files, bundle)
 
     assert resolved is files[1]
+
+
+def test_pinned_upload_name_resolves_page_segment_primary_invoice() -> None:
+    """Pinned upload names still bind the page-segment commercial invoice."""
+
+    files = [
+        {"id": 141, "filename": "CMR.pdf", "is_primary": False},
+        {"id": 142, "filename": "commercial_invoice.pdf", "is_primary": True},
+    ]
+    bundle = DocumentBundle(
+        bundle_id="hostalen",
+        documents=[
+            DocumentRecord(
+                document_id="file-142-pages-1",
+                filename="commercial_invoice.pdf#pages=1",
+                parent_filename="commercial_invoice.pdf",
+                source_file_id=142,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            )
+        ],
+        primary_goods_document="commercial_invoice.pdf",
+        primary_goods_document_id="file-142-pages-1",
+    )
+
+    assert _shipment_has_confirmed_primary_invoice(bundle) is True
+    assert _resolved_primary_batch_file(files, bundle) is files[1]
 
 
 def test_review_correction_survives_reload_and_invalidates_cached_bundle(

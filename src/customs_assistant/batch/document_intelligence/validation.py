@@ -80,6 +80,25 @@ def _document_references_overlap(
     return bool(source_aliases & allowed_aliases)
 
 
+def _record_matches_selected_primary(record: DocumentRecord, bundle: DocumentBundle) -> bool:
+    """Return whether a record is the selected primary invoice.
+
+    Page-segment filenames (``file.pdf#pages=1``) must match the upload name
+    stored on ``primary_goods_document`` after pinning.
+    """
+
+    selected_id = (bundle.primary_goods_document_id or "").strip()
+    if selected_id and selected_id in {record.document_id, record.segment_id}:
+        return True
+    selected_name = (bundle.primary_goods_document or "").strip()
+    if not selected_name:
+        return False
+    return _document_references_overlap(
+        {record.filename, record.document_id or "", record.segment_id or ""},
+        {selected_name, selected_id},
+    )
+
+
 class DocumentValidationStatus(StrEnum):
     """Overall document validation status."""
 
@@ -357,7 +376,7 @@ def _document_family_records(
             selected_primary = [
                 record
                 for record in primary_invoice_records
-                if (record.filename or "").strip() == primary_filename
+                if _record_matches_selected_primary(record, bundle)
                 and not _record_has_unconfirmed_material_triage_disagreement(record)
             ]
             if selected_primary:
@@ -642,7 +661,9 @@ class DocumentValidationEngine:
             document for document in primary_role_records if document.document_type == DocumentType.COMMERCIAL_INVOICE
         ]
         confirmed_primary_records = [
-            document for document in commercial_primary_records if document.filename == bundle.primary_goods_document
+            document
+            for document in commercial_primary_records
+            if _record_matches_selected_primary(document, bundle)
         ]
         if not confirmed_primary_records:
             issues.append(

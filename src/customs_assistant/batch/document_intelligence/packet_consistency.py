@@ -2301,7 +2301,7 @@ def _observations_from_declaration_fact(
         page_range = (anchor.page_number,) if anchor.page_number is not None else ()
         observations.append(
             _FactObservation(
-                field_key=anchor.field_path or fact.key,
+                field_key=fact.key,
                 value=fact.value,
                 source_document=anchor.source_document or "bundle",
                 source_document_type=anchor.source_document_type,

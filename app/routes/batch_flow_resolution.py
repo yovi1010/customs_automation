@@ -10,6 +10,8 @@ valuation, and the BG415A mapper through the reviewed-snapshot projection.
 from __future__ import annotations
 
 import hashlib
+import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from app.routes.batch_review_surface import append_packet_review_command
@@ -33,6 +35,102 @@ if TYPE_CHECKING:
 
 COMPARISON_FIELD_KEYS: frozenset[str] = frozenset(spec.field_key for spec in _FIELD_SPECS)
 _DIFF_PICK_REASON = "diff_resolution_value_pick"
+_FILE_ID_FROM_DOCUMENT_RE = re.compile(r"^file-(?P<file_id>\d+)(?:-pages-.*)?$")
+
+
+def changed_scan_type_overrides(
+    bundle: object | None,
+    overlays: Mapping[str, str],
+) -> dict[str, str]:
+    """Return document_id → type for overlays that differ from stored types.
+
+    Overlays left as ``unknown`` are skipped so unresolved files stay
+    review-only until the reviewer picks a type.
+    """
+
+    if bundle is None:
+        return {}
+    stored: dict[str, str] = {}
+    for record in getattr(bundle, "documents", ()) or ():
+        document_id = str(getattr(record, "document_id", "") or "")
+        if not document_id:
+            continue
+        stored[document_id] = str(
+            getattr(getattr(record, "document_type", None), "value", "") or ""
+        )
+    changed: dict[str, str] = {}
+    for document_id, overlay in overlays.items():
+        next_type = str(overlay or "").strip()
+        if not next_type or next_type == "unknown":
+            continue
+        if stored.get(document_id) == next_type:
+            continue
+        if document_id not in stored:
+            continue
+        changed[document_id] = next_type
+    return changed
+
+
+def source_file_id_for_document(bundle: object | None, document_id: str) -> int | None:
+    """Return the uploaded file id for one bundle document."""
+
+    if bundle is None or not document_id:
+        return None
+    for record in getattr(bundle, "documents", ()) or ():
+        if str(getattr(record, "document_id", "") or "") != document_id:
+            continue
+        source_file_id = getattr(record, "source_file_id", None)
+        if isinstance(source_file_id, int):
+            return source_file_id
+        break
+    match = _FILE_ID_FROM_DOCUMENT_RE.fullmatch(document_id)
+    if match is None:
+        return None
+    return int(match.group("file_id"))
+
+
+def replace_packet_review_snapshot_preserving_reclassify(job: BatchJob) -> None:
+    """Rebuild revision-zero snapshot after a Scan type re-extract.
+
+    Keeps ``RECLASSIFY_DOCUMENT`` overlays for audit. Drops stale Diffs value
+    picks because field options may have changed with the new bundle.
+    """
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return
+    reclassify = []
+    log = job.packet_review_command_log
+    if log is not None:
+        reclassify = [
+            command
+            for command in log.commands
+            if command.command_type is ReviewCommandType.RECLASSIFY_DOCUMENT
+        ]
+    ledger, command_log = initialize_packet_review_state(
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        bundle=bundle,
+        validation_report=job.document_validation_report,
+        reviewed_ocr_draft=job.reviewed_ocr_draft,
+        reviewed_ocr_rows=job.reviewed_ocr_rows,
+    )
+    job.packet_snapshot_ledger = ledger
+    job.packet_review_command_log = command_log
+    for command in reclassify:
+        log = job.packet_review_command_log
+        append_packet_review_command(
+            job,
+            actor_id=command.actor_id,
+            expected_revision=log.revision if log is not None else 0,
+            command_type=ReviewCommandType.RECLASSIFY_DOCUMENT,
+            target_id=command.target_id,
+            reason=command.reason,
+            field_key=command.field_key,
+            after_value=command.after_value,
+            idempotency_key=command.idempotency_key,
+        )
+
 
 
 def ensure_job_packet_review_state(job: BatchJob) -> None:

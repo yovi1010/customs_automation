@@ -1,0 +1,182 @@
+"""Duty percent lookup and amount calc after draft TARIC/origin edits."""
+
+from __future__ import annotations
+
+import pytest
+
+from customs_assistant.batch.draft_duty import (
+    apply_looked_up_duty_rate,
+    apply_manual_duty_percent,
+    parse_duty_percent,
+    recalculate_line_duty_amount,
+    refresh_line_duty_from_taric,
+)
+from customs_assistant.batch.duty_treatment import EU_ORIGIN_NO_IMPORT_DUTY
+from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
+from customs_assistant.core.duty_service import DutyResult, TaricDutyLookupOutcome
+
+
+def _item(**overrides: object) -> ProcessedLineItem:
+    payload: dict[str, object] = {
+        "line_number": 1,
+        "description": "HDPE pipe",
+        "taric_code": "3917219000",
+        "origin_country": "DE",
+        "customs_value": 25712.50,
+        "currency": "EUR",
+        "status": ItemStatus.SUCCESS,
+    }
+    payload.update(overrides)
+    return ProcessedLineItem(**payload)
+
+
+class _FakeDutyService:
+    def __init__(
+        self,
+        result: DutyResult | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.result = result if result is not None else DutyResult(rate=6.5, source="taric")
+        self.error = error
+        self.calls: list[tuple[str, str]] = []
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> DutyResult:
+        self.calls.append((taric_code, origin_country))
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def test_parse_duty_percent_accepts_comma_and_clear() -> None:
+    assert parse_duty_percent("6,5") == 6.5
+    assert parse_duty_percent("12%") == 12.0
+    assert parse_duty_percent("  ") is None
+
+
+def test_parse_duty_percent_rejects_negative() -> None:
+    with pytest.raises(ValueError, match="invalid_duty_percent"):
+        parse_duty_percent("-1")
+
+
+@pytest.mark.asyncio
+async def test_lookup_applies_rate_and_amount_for_taric_and_origin() -> None:
+    item = _item(duty_rate_override=12.0, duty_rate=12.0)
+    service = _FakeDutyService(DutyResult(rate=6.5, source="taric"))
+
+    result = await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert service.calls == [("3917219000", "DE")]
+    assert result is not None
+    assert item.duty_rate == 6.5
+    assert item.duty_rate_override is None
+    assert item.duty_amount == 1671.31
+
+
+@pytest.mark.asyncio
+async def test_lookup_skips_when_origin_missing() -> None:
+    item = _item(origin_country=None, duty_rate=5.0)
+    service = _FakeDutyService()
+
+    result = await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert result is None
+    assert service.calls == []
+    assert item.duty_rate == 5.0
+
+
+@pytest.mark.asyncio
+async def test_lookup_clears_rate_when_taric_returns_none() -> None:
+    item = _item(duty_rate=6.5, duty_amount=100.0, origin_country="CN")
+    service = _FakeDutyService(DutyResult(rate=None, source="taric"))
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+
+
+@pytest.mark.asyncio
+async def test_eu_origin_no_measure_is_indicative_zero_exempted() -> None:
+    item = _item(origin_country="DE", duty_rate=None)
+    service = _FakeDutyService(
+        DutyResult(
+            rate=None,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.NO_MEASURE,
+        )
+    )
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert item.duty_treatment_basis == EU_ORIGIN_NO_IMPORT_DUTY
+    assert "exempted" in (item.duty_breakdown or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_non_eu_no_measure_stays_empty() -> None:
+    item = _item(origin_country="CN")
+    service = _FakeDutyService(
+        DutyResult(
+            rate=None,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.NO_MEASURE,
+        )
+    )
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate is None
+    assert item.duty_treatment_basis != EU_ORIGIN_NO_IMPORT_DUTY
+
+
+@pytest.mark.asyncio
+async def test_lookup_clears_non_ad_valorem_sentinel() -> None:
+    item = _item(duty_rate=6.5)
+    service = _FakeDutyService(DutyResult(rate=-1.0, source="taric"))
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+
+
+@pytest.mark.asyncio
+async def test_lookup_failure_leaves_percent_empty() -> None:
+    item = _item(duty_rate=6.5)
+    service = _FakeDutyService(error=RuntimeError("upstream"))
+
+    result = await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert result is None
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+
+
+def test_manual_percent_recomputes_amount() -> None:
+    item = _item()
+    apply_manual_duty_percent(item, 6.5)
+    assert item.duty_rate_override == 6.5
+    assert item.duty_rate == 6.5
+    assert item.duty_amount == 1671.31
+
+
+def test_value_change_recomputes_amount_from_existing_rate() -> None:
+    item = _item(duty_rate=10.0, customs_value=100.0)
+    item.customs_value = 200.0
+    recalculate_line_duty_amount(item)
+    assert item.duty_amount == 20.0
+
+
+def test_looked_up_rate_replaces_manual_override() -> None:
+    item = _item(duty_rate_override=12.0, duty_rate=12.0)
+    apply_looked_up_duty_rate(item, 0.0)
+    assert item.duty_rate_override is None
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0

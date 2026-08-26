@@ -32,6 +32,7 @@ from app.pages.batch_flow.ui import (
     source_card,
     taric_code_html,
 )
+from customs_assistant.batch.duty_treatment import EU_ORIGIN_NO_IMPORT_DUTY
 
 
 def _matrix_value(matrix: object, field_key: str) -> str:
@@ -149,21 +150,41 @@ def render_flow_draft_pending(job_id: str, error_message: str = "") -> object:
     )
 
 
-def _duty_cell(item: object) -> object:
+def _duty_percent_display(item: object) -> str:
     duty_rate = getattr(item, "duty_rate", None)
+    if duty_rate is None or float(duty_rate) < 0:
+        return ""
+    return f"{float(duty_rate):g}"
+
+
+def _duty_cell(job_id: str, item: object) -> object:
+    line_number = int(getattr(item, "line_number", 0) or 0)
     proof = str(getattr(item, "proof_of_origin", "") or "")
-    if duty_rate is None:
-        return Span(
-            t("flow.draft_duty_unknown"),
-            " ",
-            flow_badge(t("flow.draft_duty_unknown"), "muted"),
-        )
-    if float(duty_rate) == 0 and "atr" in proof.lower():
-        return Div(
-            "0% с A.TR ",
-            flow_badge(t("flow.draft_duty_unknown"), "muted"),
-        )
-    return f"{duty_rate:g}%"
+    hint = None
+    duty_rate = getattr(item, "duty_rate", None)
+    basis = str(getattr(item, "duty_treatment_basis", "") or "")
+    if basis == EU_ORIGIN_NO_IMPORT_DUTY:
+        hint = flow_badge(t("flow.draft_duty_eu_exempt"), "ok")
+    elif duty_rate is not None and float(duty_rate) == 0 and "atr" in proof.lower():
+        hint = Span(t("flow.draft_duty_atr_hint"), cls="flow-muted")
+    return Div(
+        Input(
+            cls="flow-text flow-mono",
+            name="value",
+            value=_duty_percent_display(item),
+            placeholder=t("flow.draft_duty_unknown"),
+            inputmode="decimal",
+            hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
+            hx_trigger="change, blur",
+            hx_vals='{"kind": "duty"}',
+            hx_target="#flow-draft-save-status",
+            hx_swap="innerHTML",
+            hx_include="this",
+        ),
+        Span("%", cls="flow-duty-suffix"),
+        hint,
+        cls="flow-duty-edit",
+    )
 
 
 def _line_row(
@@ -253,7 +274,7 @@ def _line_row(
             hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
             **sheet_attrs,
         ),
-        Td(_duty_cell(item)),
+        Td(_duty_cell(job_id, item)),
     )
 
 

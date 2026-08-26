@@ -106,6 +106,7 @@ class PartyFactExtractorMixin:
         r"gross\s+weight|commodity\s+description|description\s+of\s+goods|"
         r"country\s+of\s+goods\s+origin|hs\s+code|"
         r"shipper\s+seal|seal\s*:|"
+        r"uluslararas[ıi]\s+hamule\s+senedi|international\s+consignment\s+note|"
         r"quantity\s*\(|fatura\s+no|fatura\s+tarihi|ettn|"
         r"s[ıi]ra\s+no|malzeme\s*/\s*hizmet|mal\s*/\s*hizmet|toplam)\b|"
         r"\d+\)\s*(?:no\.?|l/?c(?:\s*no)?)\s*&?).*?$",

@@ -20,7 +20,10 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
 )
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
-from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
+from tests.fixtures.golden_packet_fixtures import (
+    _document_record,
+    build_happy_path_golden_packet,
+)
 
 
 def _happy_bundle() -> DocumentBundle:
@@ -510,6 +513,98 @@ def test_matrix_service_invoice_vat_is_not_a_seller_option() -> None:
 
     assert "203056860" not in (field.agreed_value or "")
     assert all("203056860" not in option.value_text for option in field.options)
+
+
+def test_matrix_abbreviated_cmr_seller_matches_invoice_legal_name() -> None:
+    """CMR short legal name plus form-title tail is the same seller as the invoice."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.parties.seller = _fact(
+        "party.seller",
+        DeclarationFactCategory.PARTY,
+        "PLASMAR PLASTIK VE KIMYA SANAYI VE DIS TICARET A.S. "
+        "FULYA MAH BUYUKDERE CAD TORUN CENTER D BLOK NO:74D SISLI ISTANBUL TURKIYE",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "party.shipper",
+            DeclarationFactCategory.PARTY,
+            "PLASMAR PLASTIK VE KIMYA SAN VE DIS FULYA MAH BUYUKDERE CAD "
+            "TORUN CENTER D BLOK NO:74 ISTANBUL / TURKIYE ULUSLARARASI HAMULE "
+            "SENEDI INTERNATIONAL CONSIGNMENT NOTE",
+            "synthetic_cmr.pdf",
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "party.seller")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert not field.options
+
+
+def test_matrix_layout_field_path_still_exposes_invoice_goods_value() -> None:
+    """Layout cell paths must not hide a commercial-invoice goods value."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.invoice.total_amount = None
+    bundle.declaration_facts.invoice.goods_value = DeclarationFact(
+        key="invoice.goods_value",
+        category=DeclarationFactCategory.INVOICE,
+        value="25.712,50 EUR",
+        confidence=0.9,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document="synthetic_invoice.pdf",
+                field_path="16) Amount",
+                excerpt="EUR 25.712,50",
+                page_number=1,
+                confidence=0.9,
+            )
+        ],
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "invoice.total_amount")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert "25712" in (field.agreed_value or "").replace(".", "").replace(",", "")
+
+
+def test_matrix_atr_broker_invoice_currency_is_not_a_goods_option() -> None:
+    """A mis-typed broker invoice in BGN must not compete with invoice EUR."""
+
+    bundle = _happy_bundle()
+    bundle.documents.append(
+        DocumentRecord(
+            filename="custom_import_inv.pdf",
+            document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+            facts=[
+                _evidence(
+                    "currency.transaction_currency",
+                    "BGN",
+                    "custom_import_inv.pdf",
+                )
+            ],
+        )
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "currency.transaction_currency",
+            DeclarationFactCategory.CURRENCY,
+            "BGN",
+            "custom_import_inv.pdf",
+        )
+    )
+
+    field = _field(
+        build_packet_comparison_matrix(bundle), "currency.transaction_currency"
+    )
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.agreed_value.upper() == "EUR"
+    assert all(option.value_text.upper() != "BGN" for option in field.options)
 
 
 def test_matrix_short_and_addressed_party_names_group() -> None:

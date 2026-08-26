@@ -213,6 +213,13 @@ _UNIT_LIKE_CURRENCY_TOKENS = frozenset({"KG", "KGS", "KGM", "CBM", "M3", "MT", "
 _WEIGHT_TOLERANCE = (Decimal("0.50"), Decimal("0.01"))
 _VALUE_TOLERANCE = (Decimal("1.00"), Decimal("0.02"))
 _COUNT_TOLERANCE = (Decimal("0"), Decimal("0"))
+_CONSIGNMENT_WEIGHT_TYPES = frozenset(
+    {
+        DocumentType.BILL_OF_LADING,
+        DocumentType.AIR_WAYBILL,
+        DocumentType.TRANSPORT_DOCUMENT,
+    }
+)
 
 
 def _normalize_amount(value: object) -> str:
@@ -290,12 +297,25 @@ _NON_COMPARABLE_CURRENCY_OPTION_TYPES = {
     DocumentType.AIR_WAYBILL,
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.CMR,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    DocumentType.CERTIFICATE_OF_ORIGIN,
+    DocumentType.CUSTOMS_DECLARATION,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION,
+    DocumentType.CUSTOMS_VALUE_DECLARATION,
+    DocumentType.PAYMENT_ORDER,
 }
 
 
 def _clean_party_display(value: object) -> str:
     display = _normalized_text_value(value)
     cleaned = _PARTY_CAPTION_PREFIX_RE.sub("", display, count=1).strip(" ,.;:-()")
+    cleaned = re.sub(
+        r"\b(?:uluslararas[ıi]\s+hamule\s+senedi|international\s+consignment\s+note|"
+        r"lettre\s+de\s+voiture)\b.*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip(" ,.;:-")
     if not cleaned or _PARTY_SEAL_VALUE_RE.fullmatch(cleaned):
         return ""
     if _PARTY_BOILERPLATE_RE.search(cleaned) or _PARTY_VAT_ONLY_RE.fullmatch(cleaned):
@@ -523,23 +543,32 @@ def _build_field(
 ) -> PacketComparisonField:
     """Build one checklist field comparison from packet observations."""
 
-    field_observations = filter_checklist_observations(
-        spec.field_key,
-        [
-            observation
-            for observation in observations
-            if _canonical_field_key(observation.field_key) in spec.source_keys
-            and spec.normalizer(observation.value)
-            and _observation_usable_for_spec(spec, observation)
-        ],
-        primary_documents=primary_documents,
-        source_linkages=source_linkages,
-    )
+    candidates = [
+        observation
+        for observation in observations
+        if _canonical_field_key(observation.field_key) in spec.source_keys
+        and spec.normalizer(observation.value)
+        and _observation_usable_for_spec(spec, observation)
+    ]
     related_issue_ids = [
         issue_id
         for issue_id in issue_ids
         if any(issue_id.startswith(prefix) for prefix in spec.issue_prefixes)
     ]
+    field_observations = filter_checklist_observations(
+        spec.field_key,
+        candidates,
+        primary_documents=primary_documents,
+        source_linkages=source_linkages,
+    )
+    if (
+        spec.field_key in {"package.gross_weight", "package.net_weight"}
+        and any(issue_id.startswith("weight_scope_mismatch:") for issue_id in related_issue_ids)
+    ):
+        field_observations = _merge_consignment_weight_observations(
+            field_observations,
+            candidates,
+        )
 
     if not field_observations:
         return PacketComparisonField(
@@ -595,6 +624,33 @@ def _build_field(
     else:
         field.agreed_value = _display_value_for_spec(spec, groups[suggested_key][0])
     return field
+
+
+def _merge_consignment_weight_observations(
+    field_observations: list[_FactObservation],
+    candidates: list[_FactObservation],
+) -> list[_FactObservation]:
+    """Re-admit B/L-style masses dropped by shipment-linkage gating.
+
+    Weight-scope issues compare packing-list/CMR cargo mass with consignment
+    documents. Checklist gating may hide the consignment mass, leaving a
+    singleton "documents disagree" card. Put those masses back as options.
+    """
+
+    seen = {
+        (observation.source_document, str(observation.value))
+        for observation in field_observations
+    }
+    merged = list(field_observations)
+    for observation in candidates:
+        if observation.source_document_type not in _CONSIGNMENT_WEIGHT_TYPES:
+            continue
+        key = (observation.source_document, str(observation.value))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(observation)
+    return merged
 
 
 def _observation_usable_for_spec(

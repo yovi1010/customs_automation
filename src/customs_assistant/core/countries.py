@@ -231,3 +231,50 @@ def normalize_country_name(value: str | None) -> str | None:
 
     country = resolve_country_reference(value)
     return country.name if country is not None else None
+
+
+EU_MEMBER_COUNTRY_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "AT",
+        "BE",
+        "BG",
+        "HR",
+        "CY",
+        "CZ",
+        "DK",
+        "EE",
+        "FI",
+        "FR",
+        "DE",
+        "GR",
+        "HU",
+        "IE",
+        "IT",
+        "LV",
+        "LT",
+        "LU",
+        "MT",
+        "NL",
+        "PL",
+        "PT",
+        "RO",
+        "SK",
+        "SI",
+        "ES",
+        "SE",
+    }
+)
+
+
+def is_eu_member_country(value: str | None) -> bool:
+    """Return whether the value normalizes to an EU member state.
+
+    Args:
+        value: ISO-2 code or accepted country alias.
+
+    Returns:
+        ``True`` when the country is an EU member; otherwise ``False``.
+    """
+
+    code = normalize_country_code(value)
+    return code in EU_MEMBER_COUNTRY_CODES if code is not None else False

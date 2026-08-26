@@ -1042,6 +1042,35 @@ class BatchProcessor:
                 job.packet_finalization.cache_reused = cache_reused
             self.jobs[job_id] = job
 
+    def attach_packet_artifacts(
+        self,
+        job_id: str,
+        *,
+        document_bundle: DocumentBundle,
+        validation_report: DocumentValidationReport | None = None,
+    ) -> None:
+        """Keep classified packet state on the job before invoice-build."""
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            job.document_bundle = document_bundle
+            if validation_report is not None:
+                job.document_validation_report = validation_report
+                job.packet_review_summary = build_packet_review_summary(validation_report)
+                job.packet_review_queue = _build_observed_packet_review_queue(
+                    validation_report, document_bundle=document_bundle
+                )
+                job.packet_readiness = _build_observed_packet_readiness(
+                    job.packet_review_queue,
+                    required_documents_present=validation_report.can_process,
+                    document_bundle=document_bundle,
+                    validation_report=validation_report,
+                )
+            _ensure_packet_review_state(job)
+            self.jobs[job_id] = job
+
     def mark_packet_finalization_blocked(
         self,
         job_id: str,

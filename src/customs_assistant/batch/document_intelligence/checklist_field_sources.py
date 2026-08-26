@@ -46,6 +46,22 @@ _NON_GOODS_CURRENCY_TYPES = frozenset(
         DocumentType.FREIGHT_INVOICE,
         DocumentType.INSURANCE_CERTIFICATE,
         DocumentType.PAYMENT_ORDER,
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.PRIOR_CUSTOMS_CALCULATION,
+        DocumentType.CUSTOMS_VALUE_DECLARATION,
+        DocumentType.PACKING_LIST,
+        DocumentType.CMR,
+        DocumentType.BILL_OF_LADING,
+        DocumentType.TRANSPORT_DOCUMENT,
+    }
+)
+_GOODS_CURRENCY_TYPES = frozenset(
+    {
+        DocumentType.COMMERCIAL_INVOICE,
+        DocumentType.PROFORMA_INVOICE,
+        DocumentType.CREDIT_NOTE,
     }
 )
 _GOODS_DESCRIPTION_TYPES = frozenset(
@@ -268,7 +284,7 @@ def _observation_allowed(
     if field_key in _CURRENCY_FIELDS:
         if document_type in _NON_GOODS_CURRENCY_TYPES:
             return False
-        return True
+        return is_primary or document_type in _GOODS_CURRENCY_TYPES
     if field_key in _TRANSPORT_IDENTITY_FIELDS:
         return is_primary or document_type in _TRANSPORT_IDENTITY_TYPES
     if field_key in _PARTY_FIELDS:

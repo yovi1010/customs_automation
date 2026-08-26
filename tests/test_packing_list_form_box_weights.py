@@ -38,6 +38,21 @@ def _weight_text(value: object) -> str:
     return str(value or "").replace(" ", "").casefold()
 
 
+def test_numbered_form_box_headers_do_not_crash_reconciliation() -> None:
+    """Numbered 13)/14) headers must resolve column roles without NameError."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        "PACKING LIST\n13) Net-weight\n14) Gross-weight\n23.375,00KGS\n23.923,00KGS\n",
+        filename="packing_list.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    packages = bundle.declaration_facts.packages
+    assert packages.net_weight is not None
+    assert packages.gross_weight is not None
+
+
 def test_numbered_packing_list_uses_european_kgs_not_form_box_or_invoice_qty() -> None:
     """13) Net-weight / 14) Gross-weight with 23.375,00KGS must beat box 11 and 24750."""
 

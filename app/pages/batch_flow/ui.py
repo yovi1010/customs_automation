@@ -111,6 +111,9 @@ input.flow-text, select.flow-text { width: 100%; border: 1px solid #E2E8F0; bord
 input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outline-offset: 1px; }
 .flow-kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 16px; align-items: center; }
 .flow-cell-edit { display: flex; flex-direction: column; gap: 8px; min-width: 160px; }
+.flow-duty-edit { display: flex; align-items: center; gap: 8px; min-width: 96px; }
+.flow-duty-edit input.flow-text { width: 72px; padding: 8px; }
+.flow-duty-suffix { color: #64748B; font-weight: 600; }
 .flow-line-no { width: 56px; }
 .flow-scan-wrap { max-width: 800px; margin: 0 auto; }
 .flow-card-h { padding: 16px; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; justify-content: space-between; gap: 12px; }

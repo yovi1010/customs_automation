@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
@@ -203,6 +204,13 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.approval_gate import (
     build_material_approval_gate,
 )
+from customs_assistant.batch.document_intelligence.primary_pinning import (
+    filenames_match_upload,
+    record_upload_filename,
+)
+from customs_assistant.batch.document_intelligence.validation import (
+    _record_matches_selected_primary,
+)
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandSourceReference,
     ReviewCommandType,
@@ -229,6 +237,7 @@ from customs_assistant.batch.document_intelligence.review_state import (
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
 )
+from customs_assistant.batch.document_intelligence.triage import _ROLE_BY_TYPE
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
@@ -4547,10 +4556,10 @@ def _linked_supporting_verified_text(
 def _shipment_has_confirmed_primary_invoice(bundle: DocumentBundle) -> bool:
     """Return whether a shipment bundle has a usable primary commercial invoice."""
 
-    return bool(bundle.primary_goods_document) and any(
+    return any(
         document.document_type == DocumentType.COMMERCIAL_INVOICE
-        and document.role.value == "primary_goods_invoice"
-        and document.filename == bundle.primary_goods_document
+        and document.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        and _record_matches_selected_primary(document, bundle)
         for document in bundle.documents
     )
 
@@ -4567,9 +4576,9 @@ def _resolved_primary_batch_file(
         (
             document
             for document in bundle.documents
-            if document.filename == bundle.primary_goods_document
-            and document.document_type == DocumentType.COMMERCIAL_INVOICE
+            if document.document_type == DocumentType.COMMERCIAL_INVOICE
             and document.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            and _record_matches_selected_primary(document, bundle)
         ),
         None,
     )
@@ -4586,12 +4595,15 @@ def _resolved_primary_batch_file(
         )
         if matched is not None:
             return matched
-    source_filename = primary_record.parent_filename or primary_record.filename
+    source_name = record_upload_filename(primary_record) or primary_record.filename
     return next(
         (
             row
             for row in files
-            if str(_batch_row_value(row, "filename", "")) == source_filename
+            if filenames_match_upload(
+                str(_batch_row_value(row, "filename", "")),
+                source_name,
+            )
         ),
         None,
     )
@@ -6787,6 +6799,8 @@ async def _run_packet_finalization_stage(
     percent: int,
     safe_message: str,
     operation: Callable[[], Awaitable[_FinalizationResult]],
+    document_bundle: DocumentBundle | None = None,
+    validation_report: DocumentValidationReport | None = None,
 ) -> _FinalizationResult:
     """Run one timed finalization operation and persist reviewable failure state."""
 
@@ -6823,6 +6837,8 @@ async def _run_packet_finalization_stage(
                 f"Packet {stage.value.replace('_', ' ')} timed out. "
                 "Review the packet and retry."
             ),
+            document_bundle=document_bundle,
+            validation_report=validation_report,
         )
         raise _PacketFinalizationStopped from None
     except _ReviewedGoodsPrimaryBindingError:
@@ -6835,6 +6851,8 @@ async def _run_packet_finalization_stage(
             stage=stage,
             status=PacketFinalizationStatus.FAILED,
             safe_message=safe_message,
+            document_bundle=document_bundle,
+            validation_report=validation_report,
         )
         raise _PacketFinalizationStopped from None
     except Exception as exc:
@@ -6852,6 +6870,8 @@ async def _run_packet_finalization_stage(
                 f"Packet {stage.value.replace('_', ' ')} could not be completed. "
                 "Review the packet and retry."
             ),
+            document_bundle=document_bundle,
+            validation_report=validation_report,
         )
         raise _PacketFinalizationStopped from None
 
@@ -6973,6 +6993,175 @@ async def _enrich_finalized_shipment_bundle(
             user_primary_filename=user_primary_filename,
         )
     return agent.record_unchecked_documents(enriched)
+
+
+async def apply_flow_scan_type_overrides(
+    job: BatchJob,
+    *,
+    files: list[object],
+    session_id: str,
+    overlays: Mapping[str, str],
+) -> None:
+    """Re-extract files whose Scan type overlay differs from the stored type.
+
+    Args:
+        job: Batch job with a reconciled document bundle.
+        files: Session upload rows used to rebuild packet inputs.
+        session_id: Owner session for review-state persistence.
+        overlays: Latest ``RECLASSIFY_DOCUMENT`` type choices keyed by
+            document_id.
+
+    Raises:
+        ValueError: When a reclassified file has no OCR text.
+    """
+
+    from app.routes.batch_flow_resolution import (
+        changed_scan_type_overrides,
+        replace_packet_review_snapshot_preserving_reclassify,
+        source_file_id_for_document,
+    )
+
+    bundle = job.document_bundle
+    changed = changed_scan_type_overrides(bundle, overlays)
+    if not changed or bundle is None:
+        return
+
+    changed_file_types: dict[int, str] = {}
+    for document_id, next_type in changed.items():
+        file_id = source_file_id_for_document(bundle, document_id)
+        if file_id is None:
+            continue
+        changed_file_types[file_id] = next_type
+    if not changed_file_types:
+        return
+
+    for file_id in changed_file_types:
+        ocr_text = str(_ocr_cache.get(file_id, "") or "").strip()
+        if not ocr_text:
+            raise ValueError("ocr_missing")
+
+    review_state = _stored_review_state(files)
+    records_by_file: dict[int, list[object]] = {}
+    for record in bundle.documents:
+        file_id = record.source_file_id
+        if not isinstance(file_id, int):
+            parsed = source_file_id_for_document(bundle, record.document_id)
+            if parsed is None:
+                continue
+            file_id = parsed
+        records_by_file.setdefault(file_id, []).append(record)
+
+    for file_id, records in records_by_file.items():
+        fields = dict(review_state.get(file_id, {}))
+        next_type = changed_file_types.get(file_id)
+        if next_type is None:
+            types = [
+                str(getattr(getattr(record, "document_type", None), "value", "") or "")
+                for record in records
+            ]
+            majority = Counter(types).most_common(1)[0][0] if types else ""
+            if not majority or majority == "unknown":
+                continue
+            next_type = majority
+        try:
+            document_type = DocumentType(next_type)
+        except ValueError:
+            continue
+        fields["field_document_type"] = document_type.value
+        role = _ROLE_BY_TYPE.get(document_type)
+        if role is not None:
+            fields["field_document_role"] = role.value
+        if file_id in changed_file_types:
+            fields["field_document_review_confirmed"] = "true"
+        review_state[file_id] = fields
+
+    _persist_review_state(session_id, files, review_state)
+    files = list(get_session_batch_files(session_id))
+    file_dicts = [dict(row) if isinstance(row, dict) else row for row in files]
+
+    primary = _explicit_primary_batch_file(files)
+    primary_id = _batch_row_id(primary) if primary is not None else None
+    form_snapshot: dict[str, object] = {
+        "field_review_state_json": json.dumps(
+            review_state,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    }
+    ocr_text = ""
+    if primary_id is not None:
+        form_snapshot["document_file_id"] = str(primary_id)
+        filename = str(_batch_row_value(primary, "filename", "") or "")
+        if filename:
+            form_snapshot["document_filename"] = filename
+        ocr_text = str(_ocr_cache.get(primary_id, "") or "")
+
+    _, _active_file_id, shipment_bundle = _build_verified_documents_context(
+        file_dicts,
+        form_snapshot,
+        ocr_text,
+        _ocr_cache,
+        _triage_cache,
+        _ocr_page_text_cache,
+        _ocr_page_result_cache,
+        f"batch-review:{session_id}:scan-reextract:{job.job_id}",
+        session_id,
+    )
+
+    agent = DocumentObjectExtractionAgent()
+    user_primary_filename = next(
+        (
+            str(_batch_row_value(row, "filename", "") or "")
+            for row in files
+            if bool(_batch_row_value(row, "is_primary", False))
+        ),
+        "",
+    )
+    enriched = shipment_bundle.model_copy(deep=True)
+    for file_id, next_type in changed_file_types.items():
+        filename = next(
+            (
+                str(_batch_row_value(row, "filename", "") or "")
+                for row in files
+                if _batch_row_id(row) == file_id
+            ),
+            "",
+        )
+        if not filename:
+            continue
+        _document_enrichment_complete_ids.discard(file_id)
+        _document_bundle_cache.pop(file_id, None)
+        file_ocr = str(_ocr_cache.get(file_id, "") or "")
+        layout_artifact = _ocr_layout_artifact_cache.get(file_id)
+        try:
+            document_type = DocumentType(next_type)
+        except ValueError:
+            continue
+        enriched = await agent.enrich_bundle(
+            ocr_text=file_ocr,
+            base_bundle=enriched,
+            filename=filename,
+            source_type="authoritative_llm_schema_extraction",
+            document_type_override=document_type,
+            language=get_lang(),
+            layout_artifact=layout_artifact,
+            user_primary_filename=user_primary_filename,
+        )
+    enriched = agent.record_unchecked_documents(enriched)
+    validation_report = DocumentValidationEngine().validate(enriched)
+    batch_processor.attach_packet_artifacts(
+        job.job_id,
+        document_bundle=enriched,
+        validation_report=validation_report,
+    )
+    updated = batch_processor.jobs.get(job.job_id) or job
+    replace_packet_review_snapshot_preserving_reclassify(updated)
+    batch_processor.save_authorized_job(updated)
+    job.document_bundle = updated.document_bundle
+    job.document_validation_report = updated.document_validation_report
+    job.packet_snapshot_ledger = updated.packet_snapshot_ledger
+    job.packet_review_command_log = updated.packet_review_command_log
 
 
 def _build_finalized_uploaded_invoice(
@@ -7154,11 +7343,18 @@ async def _finalize_confirmed_batch_job(
             validation_report=validation_report,
         )
         raise _PacketFinalizationStopped
+    batch_processor.attach_packet_artifacts(
+        request.job_id,
+        document_bundle=shipment_bundle,
+        validation_report=validation_report,
+    )
     invoice = await _run_packet_finalization_stage(
         request,
         stage=PacketFinalizationStage.INVOICE_BUILD,
         percent=90,
         safe_message=t("batch.packet_stage_invoice_build"),
+        document_bundle=shipment_bundle,
+        validation_report=validation_report,
         operation=lambda: asyncio.to_thread(
             _build_finalized_uploaded_invoice,
             request,

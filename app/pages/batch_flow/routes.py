@@ -8,9 +8,12 @@ BG415A export services without duplicating that machinery.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import hashlib
 import json
+import logging
+import threading
 import uuid
 from typing import TYPE_CHECKING
 
@@ -58,8 +61,10 @@ from app.pages.batch_flow.upload import render_flow_file_list, render_flow_uploa
 from app.routes.batch_flow_resolution import (
     COMPARISON_FIELD_KEYS,
     apply_diff_value_pick,
+    changed_scan_type_overrides,
     comparison_matrix_for_job,
     ensure_job_packet_review_state,
+    source_file_id_for_document,
 )
 from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.document_intelligence.review_commands import (
@@ -67,6 +72,12 @@ from customs_assistant.batch.document_intelligence.review_commands import (
 )
 from customs_assistant.batch.document_intelligence.review_questions import (
     ReviewImpactDomain,
+)
+from customs_assistant.batch.draft_duty import (
+    apply_manual_duty_percent,
+    parse_duty_percent,
+    recalculate_line_duty_amount,
+    refresh_line_duty_from_taric,
 )
 
 if TYPE_CHECKING:
@@ -79,6 +90,9 @@ _LODGING_XML_PATH = "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode"
 _DRAFT_FREE_TEXT_KEYS: frozenset[str] = frozenset(
     {"flow.procedure", "flow.invoice_ref", "flow.declarant"}
 )
+_logger = logging.getLogger(__name__)
+_scan_reextract_state: dict[str, dict[str, str]] = {}
+_scan_reextract_lock = threading.Lock()
 
 
 def _appmain():
@@ -121,6 +135,130 @@ def _type_overrides(job: BatchJob) -> dict[str, str]:
         ):
             chosen[command.target_id] = command.after_value
     return chosen
+
+
+def _scan_continue_redirect(job_id: str, next_step: str) -> Response:
+    destination = (
+        f"/batch/flow/{job_id}/draft"
+        if next_step == "draft"
+        else f"/batch/flow/{job_id}/diffs"
+    )
+    return Response(
+        content="",
+        media_type="text/html",
+        headers={"HX-Redirect": destination},
+    )
+
+
+def _approve_flow_packet_for_draft(
+    appmain,
+    job: BatchJob,
+    *,
+    actor_id: str,
+    reason: str = "flow_proceed",
+) -> None:
+    """Approve the packet and resume the decision pipeline toward draft."""
+
+    ensure_job_packet_review_state(job)
+    if job.packet_snapshot_ledger is None or not job.packet_snapshot_ledger.snapshots:
+        raise ValueError("review_pending")
+    appmain.batch_processor.save_authorized_job(job)
+    ledger = job.packet_snapshot_ledger
+    already_approved = ledger is not None and ledger.active_approval is not None
+    if not already_approved:
+        expected_revision = _log_revision(job)
+        appended = append_packet_review_command(
+            job,
+            actor_id=actor_id,
+            expected_revision=expected_revision,
+            command_type=ReviewCommandType.APPROVE_DOMAIN,
+            target_id="packet",
+            reason=reason,
+            idempotency_key=f"flow_approve:{job.job_id}:{expected_revision}:{reason}",
+        )
+        if appended:
+            appmain.batch_processor.save_reviewed_job(
+                job, expected_revision=expected_revision
+            )
+    appmain.batch_processor.schedule_approved_job_resume(
+        job.job_id,
+        owner_id=job.owner_id,
+        tenant_id=job.tenant_id,
+    )
+
+
+def _changed_file_ids_missing_ocr(
+    appmain, job: BatchJob, changed: dict[str, str]
+) -> bool:
+    bundle = job.document_bundle
+    for document_id in changed:
+        file_id = source_file_id_for_document(bundle, document_id)
+        if file_id is None:
+            return True
+        if not str(appmain._ocr_cache.get(file_id, "") or "").strip():
+            return True
+    return False
+
+
+def _run_scan_type_reextract(
+    job_id: str,
+    session_id: str,
+    next_step: str,
+    overlays: dict[str, str],
+) -> None:
+    """Apply Scan type overlays in a worker, then mark poll state done."""
+
+    appmain = _appmain()
+    try:
+        asyncio.run(
+            _apply_scan_type_reextract(
+                appmain,
+                job_id=job_id,
+                session_id=session_id,
+                next_step=next_step,
+                overlays=overlays,
+            )
+        )
+        with _scan_reextract_lock:
+            _scan_reextract_state[job_id] = {"status": "done", "next": next_step}
+    except ValueError as exc:
+        error = "ocr_missing" if str(exc) == "ocr_missing" else "failed"
+        _logger.warning("Scan type re-extract failed for job_id=%s: %s", job_id, error)
+        with _scan_reextract_lock:
+            _scan_reextract_state[job_id] = {"status": "error", "error": error}
+    except Exception:
+        _logger.exception("Scan type re-extract failed for job_id=%s", job_id)
+        with _scan_reextract_lock:
+            _scan_reextract_state[job_id] = {"status": "error", "error": "failed"}
+
+
+async def _apply_scan_type_reextract(
+    appmain,
+    *,
+    job_id: str,
+    session_id: str,
+    next_step: str,
+    overlays: dict[str, str],
+) -> None:
+    job = appmain.batch_processor.jobs.get(job_id)
+    if job is None:
+        raise ValueError("job_missing")
+    files = list(appmain.get_session_batch_files(session_id))
+    await appmain.apply_flow_scan_type_overrides(
+        job,
+        files=files,
+        session_id=session_id,
+        overlays=overlays,
+    )
+    if next_step != "draft":
+        return
+    job = appmain.batch_processor.jobs.get(job_id) or job
+    _approve_flow_packet_for_draft(
+        appmain,
+        job,
+        actor_id=session_id or "reviewer",
+        reason="flow_proceed",
+    )
 
 
 def _unknown_document_cards(job: BatchJob) -> tuple[UnknownDocumentCard, ...]:
@@ -329,7 +467,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
     return reservation.job_id
 
 
-def _scan_view(session) -> ScanView:
+def _scan_view(session, *, error_message: str = "") -> ScanView:
     """Build the current scan projection, auto-starting finalization."""
 
     appmain = _appmain()
@@ -362,12 +500,21 @@ def _scan_view(session) -> ScanView:
         unknown_documents = tuple(
             card.filename for card in _unknown_document_cards(job)
         )
+    if job is not None:
+        job_id = job.job_id
+    reextracting = False
+    if job_id:
+        with _scan_reextract_lock:
+            state = _scan_reextract_state.get(job_id)
+        reextracting = bool(state and state.get("status") == "running")
     return build_scan_view(
         ocr_files=ocr_files,
         job=job,
         matrix=matrix,
         unknown_documents=unknown_documents,
         type_overrides=type_overrides,
+        reextracting=reextracting,
+        error_message=error_message,
     )
 
 
@@ -798,6 +945,25 @@ def register_batch_flow_routes(rt) -> None:
 
     @rt("/batch/flow/scan/list")
     async def get(session):
+        job_id = str(session.get(_FLOW_JOB_SESSION_KEY) or "")
+        if job_id:
+            with _scan_reextract_lock:
+                state = dict(_scan_reextract_state.get(job_id) or {})
+            if state.get("status") == "done":
+                with _scan_reextract_lock:
+                    _scan_reextract_state.pop(job_id, None)
+                return _scan_continue_redirect(job_id, state.get("next") or "diffs")
+            if state.get("status") == "error":
+                with _scan_reextract_lock:
+                    _scan_reextract_state.pop(job_id, None)
+                error_key = (
+                    "flow.error_reextract_ocr_missing"
+                    if state.get("error") == "ocr_missing"
+                    else "flow.error_reextract_failed"
+                )
+                return render_scan_list_panel(
+                    _scan_view(session, error_message=t(error_key))
+                )
         return render_scan_list_panel(_scan_view(session))
 
     @rt("/batch/flow/file/{file_id}/preview")
@@ -964,6 +1130,57 @@ def register_batch_flow_routes(rt) -> None:
             )
         return render_scan_list_panel(_scan_view(session))
 
+    @rt("/batch/flow/{job_id}/scan/continue")
+    async def post(request, job_id: str, session):
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        form = await request.form()
+        next_step = str(form.get("next") or "diffs").strip()
+        if next_step not in {"diffs", "draft"}:
+            next_step = "diffs"
+        overlays = _type_overrides(job)
+        changed = changed_scan_type_overrides(job.document_bundle, overlays)
+        if not changed:
+            if next_step == "draft":
+                try:
+                    _approve_flow_packet_for_draft(
+                        appmain,
+                        job,
+                        actor_id=_session_id(session) or "reviewer",
+                        reason="flow_proceed",
+                    )
+                except ValueError as exc:
+                    return _error_fragment(
+                        t("flow.error_review_pending")
+                        if str(exc) == "review_pending"
+                        else _flow_review_error_message(exc)
+                    )
+                except RuntimeError as exc:
+                    return _error_fragment(_flow_review_error_message(exc))
+            return _scan_continue_redirect(job_id, next_step)
+        if _changed_file_ids_missing_ocr(appmain, job, changed):
+            return render_scan_list_panel(
+                _scan_view(
+                    session,
+                    error_message=t("flow.error_reextract_ocr_missing"),
+                )
+            )
+        with _scan_reextract_lock:
+            existing = _scan_reextract_state.get(job_id)
+            if existing and existing.get("status") == "running":
+                return render_scan_list_panel(_scan_view(session))
+            _scan_reextract_state[job_id] = {"status": "running", "next": next_step}
+        thread = threading.Thread(
+            target=_run_scan_type_reextract,
+            args=(job_id, _session_id(session), next_step, dict(overlays)),
+            daemon=True,
+            name=f"scan-reextract-{job_id[:8]}",
+        )
+        thread.start()
+        return render_scan_list_panel(_scan_view(session))
+
     @rt("/batch/flow/{job_id}/proceed")
     async def post(request, job_id: str, session):
         appmain = _appmain()
@@ -1125,11 +1342,12 @@ def register_batch_flow_routes(rt) -> None:
         form = await request.form()
         kind = str(form.get("kind") or "")
         value = str(form.get("value") or "").strip()
-        if not value:
+        if kind != "duty" and not value:
             return _error_fragment(t("flow.error_empty_override"))
 
         field_path = ""
         old_value: str | None = None
+        refresh_duty = False
         if kind == "taric":
             digits = "".join(ch for ch in value if ch.isdigit())
             if len(digits) != 10:
@@ -1138,6 +1356,7 @@ def register_batch_flow_routes(rt) -> None:
             old_value = item.taric_code
             item.taric_code = digits
             item.classification_candidate_confirmed = True
+            refresh_duty = True
         elif kind == "origin":
             country = value.upper()
             if len(country) != 2 or not country.isalpha():
@@ -1145,6 +1364,7 @@ def register_batch_flow_routes(rt) -> None:
             field_path = "origin_country"
             old_value = item.origin_country
             item.origin_country = country
+            refresh_duty = True
         elif kind == "value":
             try:
                 amount = float(value.replace(",", "."))
@@ -1157,6 +1377,17 @@ def register_batch_flow_routes(rt) -> None:
                 f"{item.customs_value:.2f}" if item.customs_value is not None else None
             )
             item.customs_value = amount
+            recalculate_line_duty_amount(item)
+        elif kind == "duty":
+            try:
+                percent = parse_duty_percent(value)
+            except ValueError:
+                return _error_fragment(t("flow.error_invalid_duty_rate"))
+            field_path = "duty_rate_override"
+            old_value = (
+                f"{item.duty_rate:g}" if item.duty_rate is not None else None
+            )
+            apply_manual_duty_percent(item, percent)
         else:
             return _error_fragment(t("flow.error_invalid_override_kind"))
 
@@ -1174,8 +1405,12 @@ def register_batch_flow_routes(rt) -> None:
         else:
             item.valuation_override_records.append(record)
         item.user_edited = True
+        if refresh_duty:
+            await refresh_line_duty_from_taric(item)
         item_index = job.items.index(item)
         appmain.batch_processor.save_authorized_item(job, item_index=item_index)
+        if kind == "duty":
+            return render_draft_save_status()
         return _draft_body(session, job)
 
     @rt("/batch/flow/{job_id}/draft/field")
