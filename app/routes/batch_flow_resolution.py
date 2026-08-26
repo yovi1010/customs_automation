@@ -152,5 +152,5 @@ def apply_diff_value_pick(
         field_key=field_key,
         after_value=value.strip(),
         reason=reason,
-        idempotency_key=f"diff_pick:{field_key}:{pick_digest}",
+        idempotency_key=f"diff_pick:{field_key}:{pick_digest}:r{expected_revision}",
     )

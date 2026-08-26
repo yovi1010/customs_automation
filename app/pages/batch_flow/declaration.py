@@ -22,6 +22,8 @@ from app.pages.batch_flow.ui import (
     flow_badge,
     flow_banner,
     flow_footer,
+    flow_meta_bar,
+    flow_packet_label,
     flow_stepper,
     flow_styles,
 )
@@ -326,6 +328,7 @@ def render_flow_declaration_page(
 
     return Div(
         flow_styles(),
+        flow_meta_bar(packet_label=flow_packet_label(job_id=job_id)),
         flow_stepper("draft"),
         Div(
             H1(t("flow.decl_title")),
@@ -453,9 +456,15 @@ def render_export_modal(
             ),
             P(t("flow.export_unsigned_note"), cls="flow-muted", style="margin-top:8px"),
             Div(
-                close_button,
+                Button(
+                    t("flow.export_cancel"),
+                    cls="flow-btn flow-btn-secondary",
+                    hx_get="/batch/flow/modal/close",
+                    hx_target="#flow-modal",
+                    hx_swap="innerHTML",
+                ),
                 A(
-                    "Excel",
+                    t("flow.draft_excel"),
                     href=f"/batch/export/{job_id}/excel",
                     cls="flow-btn flow-btn-secondary",
                     style="text-decoration:none",

@@ -124,6 +124,8 @@ def test_packet_consistency_issue_type_vocabulary_covers_foundation_cases() -> N
         "origin_mismatch",
         "value_mismatch",
         "weight_mismatch",
+        "weight_scope_mismatch",
+        "weight_source_gap",
         "party_mismatch",
         "incoterm_mismatch",
         "semantic_goods_conflict",

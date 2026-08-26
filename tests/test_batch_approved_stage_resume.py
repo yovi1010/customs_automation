@@ -311,8 +311,10 @@ async def test_approved_blocked_before_decision_job_can_resume(tmp_path) -> None
 
 
 @pytest.mark.asyncio
-async def test_decision_stage_inconsistency_stops_before_provider_reasoning(tmp_path) -> None:
-    """Approved evidence may wait for a decision correction without calling models."""
+async def test_decision_stage_inconsistency_does_not_stop_after_packet_approval(
+    tmp_path,
+) -> None:
+    """Packet approval waives decision-stage conflicts so draft resume can run."""
 
     repository = BatchJobRepository(tmp_path / "batch.sqlite")
     job, result = _approved_job("approved-decision-conflict")
@@ -321,7 +323,7 @@ async def test_decision_stage_inconsistency_stops_before_provider_reasoning(tmp_
     gate = SimpleNamespace(
         blockers=(
             SimpleNamespace(
-                issue_id="invoice_line_value_mismatch:goods-001",
+                issue_id="bundle_conflict:seller",
                 blocks_stage="decision",
             ),
         )
@@ -330,22 +332,15 @@ async def test_decision_stage_inconsistency_stops_before_provider_reasoning(tmp_
     with patch(
         "customs_assistant.batch.processor.build_material_approval_gate",
         return_value=gate,
-    ), pytest.raises(ApprovedStageResumeBlockedError) as blocked:
-        await processor.resume_approved_job(
+    ):
+        resumed = await processor.resume_approved_job(
             job.job_id,
             owner_id="owner-1",
             tenant_id="tenant-1",
         )
 
-    assert blocked.value.issue_id == "invoice_line_value_mismatch:goods-001"
-    processor.decision_pipeline.run.assert_not_awaited()
-    persisted = repository.get_scoped(
-        job.job_id,
-        owner_id="owner-1",
-        tenant_id="tenant-1",
-    )
-    assert persisted is not None
-    assert persisted.status is JobStatus.AWAITING_REVIEW
+    assert resumed.status is ApprovedStageResumeStatus.COMPLETED
+    processor.decision_pipeline.run.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -422,6 +417,44 @@ async def test_approved_resume_persists_once_and_survives_processor_restart(tmp_
     assert duplicate.status is ApprovedStageResumeStatus.ALREADY_COMPLETED
     assert duplicate.job_status is JobStatus.COMPLETE
     restarted.decision_pipeline.run.assert_not_awaited()
+
+
+def test_schedule_retries_review_wait_approved_stage(tmp_path) -> None:
+    """A parked approved-decision stage can be retried after the reviewer proceeds."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("review-wait-retry")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    processor._launch_approved_job_resume = lambda _request: False
+
+    first = processor.schedule_approved_job_resume(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert first.status is ApprovedStageResumeStatus.IN_PROGRESS
+    queued = processor.stage_orchestrator.recoverable()[0]
+    claimed = processor.stage_orchestrator.claim(
+        queued.job_id,
+        queued.stage,
+        queued.input_key,
+        "test-review-wait",
+        lease_seconds=60,
+    )
+    assert claimed is not None
+    processor.stage_orchestrator.wait_for_review(claimed)
+
+    retried = processor.schedule_approved_job_resume(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert retried.status is ApprovedStageResumeStatus.IN_PROGRESS
+    queued = processor.stage_orchestrator.recoverable()
+    assert queued
+    assert queued[0].state is StageState.QUEUED
 
 
 @pytest.mark.asyncio

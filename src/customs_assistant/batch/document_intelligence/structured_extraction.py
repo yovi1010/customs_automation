@@ -9354,6 +9354,26 @@ OCR text:
                 facts.parties.carrier = fact
             case "transport.vessel_or_vehicle":
                 facts.transport.vessel_or_vehicle = fact
+            case "transport.bl_number":
+                facts.transport.bl_number = fact
+                if facts.reference_numbers.transport_reference is None:
+                    facts.reference_numbers.transport_reference = fact
+            case "transport.voyage":
+                facts.transport.voyage = fact
+            case "transport.port_of_loading":
+                facts.transport.port_of_loading = fact
+                if facts.transport.route_from is None:
+                    facts.transport.route_from = fact
+                    bundle.transport_evidence.route_from = fact.to_evidence_fact()
+            case "transport.port_of_discharge":
+                facts.transport.port_of_discharge = fact
+                if facts.transport.route_to is None:
+                    facts.transport.route_to = fact
+                    bundle.transport_evidence.route_to = fact.to_evidence_fact()
+            case "transport.place_of_receipt":
+                facts.transport.place_of_receipt = fact
+            case "transport.place_of_delivery":
+                facts.transport.place_of_delivery = fact
             case "package.package_count":
                 facts.packages.package_count = fact
             case "package.package_type":
@@ -10196,6 +10216,18 @@ OCR text:
                 return facts.transport.carrier is not None
             case "transport.vessel_or_vehicle":
                 return facts.transport.vessel_or_vehicle is not None
+            case "transport.bl_number":
+                return facts.transport.bl_number is not None
+            case "transport.voyage":
+                return facts.transport.voyage is not None
+            case "transport.port_of_loading":
+                return facts.transport.port_of_loading is not None
+            case "transport.port_of_discharge":
+                return facts.transport.port_of_discharge is not None
+            case "transport.place_of_receipt":
+                return facts.transport.place_of_receipt is not None
+            case "transport.place_of_delivery":
+                return facts.transport.place_of_delivery is not None
             case "package.package_count":
                 return facts.packages.package_count is not None
             case "package.package_type":

@@ -97,6 +97,40 @@ def test_finalization_timeout_becomes_reviewable_blocker() -> None:
     assert issue.field_key == "packet.finalization.triage"
 
 
+def test_finalization_validation_block_with_bundle_initializes_snapshot() -> None:
+    """Validation blockers that keep a bundle must still create a review snapshot."""
+
+    from tests.fixtures.golden_packet_fixtures import build_blocked_golden_packet
+
+    processor = BatchProcessor()
+    reservation = processor.reserve_job(
+        owner_id="owner-1",
+        intake_idempotency_key="validation-block-key",
+        packet_input_hash="packet-hash",
+    )
+    fixture = build_blocked_golden_packet()
+
+    processor.mark_packet_finalization_blocked(
+        reservation.job_id,
+        stage=PacketFinalizationStage.VALIDATION,
+        status=PacketFinalizationStatus.FAILED,
+        safe_message=(
+            "Packet validation needs reviewer confirmation before customs "
+            "decisions can start."
+        ),
+        document_bundle=fixture.document_bundle,
+        validation_report=fixture.validation_report,
+    )
+
+    job = processor.get_job(reservation.job_id, owner_id="owner-1")
+    assert job is not None
+    assert job.status == JobStatus.BLOCKED_BEFORE_DECISION
+    assert job.document_bundle is not None
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.snapshots
+    assert job.packet_review_command_log is not None
+
+
 def test_authoritative_finalization_trace_reaches_persisted_batch_job(
     monkeypatch,
     tmp_path,

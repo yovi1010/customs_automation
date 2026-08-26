@@ -325,7 +325,11 @@ class InvoiceFactExtractorMixin:
                     material=True,
                     requires_confirmation=True,
                 )
-        if bundle.currencies.transaction_currency is None:
+        if bundle.currencies.transaction_currency is None and currency not in {
+            "KG",
+            "KGS",
+            "KGM",
+        }:
             bundle.currencies.transaction_currency = self._make_declaration_fact(
                 key="currency.transaction_currency",
                 category=DeclarationFactCategory.CURRENCY,
@@ -621,8 +625,11 @@ class InvoiceFactExtractorMixin:
                 "transport_reference",
                 (
                     "bill of lading number",
+                    "bill of landing number",
                     "bill of lading no",
+                    "bill of landing no",
                     "bill of lading",
+                    "bill of landing",
                     "b/l number",
                     "b/l no",
                     "bl no",

@@ -711,3 +711,381 @@ def test_resolved_ocr_text_falls_back_to_cache_when_posted_text_is_empty() -> No
         )
         == "cached cmr"
     )
+
+def test_matched_weight_row_shows_source_document() -> None:
+    """Match rows for weights still show which document agreed."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_body(
+            "job-weight-match",
+            _matrix(
+                _field(
+                    "package.gross_weight",
+                    ComparisonFieldStatus.MATCH,
+                    agreed_value="22840 KGS",
+                    sources=[
+                        ComparisonSourceValue(
+                            source_document="packing_list.pdf",
+                            value_text="22840 KGS",
+                            excerpt="GROSS WEIGHT 22840 KGS",
+                        )
+                    ],
+                )
+            ),
+        )
+    )
+
+    assert "22840 KGS" in html
+    assert "From packing_list.pdf" in html
+    assert "Match" in html
+
+
+def test_diffs_missing_cards_use_field_specific_copy() -> None:
+    """Missing invoice value and weights must not share one customs-value note."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_body(
+            "job-missing",
+            _matrix(
+                _field(
+                    "invoice.total_amount",
+                    ComparisonFieldStatus.MISSING,
+                    required=True,
+                ),
+                _field(
+                    "package.gross_weight",
+                    ComparisonFieldStatus.MISSING,
+                    required=True,
+                ),
+                _field(
+                    "package.net_weight",
+                    ComparisonFieldStatus.MISSING,
+                    required=True,
+                ),
+            ),
+        )
+    )
+
+    assert "invoice goods value plus freight" in html
+    assert "packing list or CMR" in html
+    assert "Net weight is usually on the packing list" in html
+
+
+def test_auto_confirm_posts_primary_document_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scan auto-start must send the legacy identity fields reconciliation needs."""
+
+    import app.main as app_main
+
+    files = [
+        {"id": 12, "filename": "cmr.pdf", "is_primary": False},
+        {"id": 11, "filename": "commercial_invoice.pdf", "is_primary": True},
+    ]
+    launched: list[object] = []
+    completed = app_main.OcrExecutionStatus.COMPLETED
+    monkeypatch.setattr(
+        app_main,
+        "_ocr_execution_state",
+        {
+            11: SimpleNamespace(status=completed),
+            12: SimpleNamespace(status=completed),
+        },
+    )
+    monkeypatch.setattr(app_main, "_ocr_cache", {11: "INVOICE OCR", 12: "CMR OCR"})
+    monkeypatch.setattr(app_main, "_stored_review_state", lambda _files: {})
+    monkeypatch.setattr(app_main, "_persist_review_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(
+        app_main.batch_processor,
+        "reserve_job",
+        lambda **_kwargs: SimpleNamespace(job_id="job-agentic", created=True),
+    )
+    monkeypatch.setattr(app_main, "_launch_confirmed_batch_finalization", launched.append)
+    monkeypatch.setattr(app_main, "_retention_epoch_by_job", {})
+
+    job_id = _auto_confirm_and_start(app_main, {"session_id": "sess-1"}, files)
+
+    assert job_id == "job-agentic"
+    assert len(launched) == 1
+    request = launched[0]
+    assert request.form["document_file_id"] == "11"
+    assert request.form["document_filename"] == "commercial_invoice.pdf"
+    assert request.ocr_text == "INVOICE OCR"
+
+
+def test_diffs_error_banner_keeps_body_wrapper() -> None:
+    """Pick failures must stay inside #flow-diffs-body so HTMX does not wipe the screen."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_body(
+            "job-1",
+            _matrix(),
+            error_message="The reviewed packet snapshot is not available yet.",
+        )
+    )
+
+    assert 'id="flow-diffs-body"' in html
+    assert "The reviewed packet snapshot is not available yet." in html
+
+
+def test_diffs_get_initializes_snapshot_and_pick_keeps_body(monkeypatch) -> None:
+    """A blocked job without a ledger can still pick values without wiping diffs."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    set_lang("en")
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    job = BatchJob(
+        job_id="flow-diffs-snap-1",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        document_validation_report=fixture.validation_report,
+        error=(
+            "Packet validation needs reviewer confirmation before customs "
+            "decisions can start."
+        ),
+    )
+
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        pick = client.post(
+            f"/batch/flow/{job.job_id}/diffs/pick",
+            data={"field_key": "party.seller", "value": "Synthetic Seller GmbH"},
+        )
+        stored = processor.get_job(
+            job.job_id, owner_id=job.owner_id, tenant_id="default"
+        )
+
+    assert pick.status_code == 200
+    assert 'id="flow-diffs-body"' in pick.text
+    assert "Reviewed packet snapshot is not available." not in pick.text
+    assert stored is not None
+    assert stored.packet_snapshot_ledger is not None
+    assert stored.packet_snapshot_ledger.snapshots
+
+
+def test_draft_banners_and_lodging_warn_when_office_empty() -> None:
+    """Happy-path, resolved, flagged, and lodging-empty banners are distinct."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Resin",
+        taric_code="3904100025",
+        origin_country="TR",
+        customs_value=100.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    matrix = _matrix(
+        _field("party.seller", ComparisonFieldStatus.MATCH, agreed_value="Seller")
+    )
+    empty_office = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=matrix,
+            worksheet=None,
+            flagged=False,
+            lodging_office="",
+        )
+    )
+    assert "lodging customs office is missing" in empty_office.lower()
+    resolved = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=matrix,
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+            diffs_seen=True,
+        )
+    )
+    assert "Differences were applied" in resolved
+    assert "/batch/flow/job-draft/diffs" in resolved
+    flagged = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=matrix,
+            worksheet=None,
+            flagged=True,
+            lodging_office="BG003240",
+            diffs_seen=True,
+        )
+    )
+    assert "flagged differences" in flagged.lower()
+
+
+def test_draft_page_skip_diffs_and_export_ready_modal() -> None:
+    """Happy-path draft chrome and the ready export modal match v3."""
+
+    set_lang("en")
+    page = to_xml(
+        render_flow_draft_page("job-draft", Div("body"), skip_diffs=True)
+    )
+    assert "is-skip" in page
+    ready = to_xml(
+        render_export_modal(
+            "job-xml",
+            can_download=True,
+            missing_labels=(),
+            has_warnings=True,
+            lodging_office_missing=False,
+            filename_hint="BG415A_job-xml_draft.xml",
+        )
+    )
+    assert "Cancel" in ready
+    assert "/batch/export/job-xml/excel" in ready
+    assert "Download draft XML" in ready
+
+
+def test_draft_pending_surfaces_resume_error() -> None:
+    """A parked decision resume must show the job error instead of spinning silently."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_draft_pending(
+            "job-pending",
+            error_message="Resolve the missing evidence before classification.",
+        )
+    )
+
+    assert "Resolve the missing evidence before classification." in html
+    assert 'hx-get="/batch/flow/job-pending/draft/body"' in html
+
+
+def test_flow_review_commands_append_without_mutating_the_bundle() -> None:
+    """Type overlay, header CORRECT_FACT, and goods edits stay on the command log."""
+
+    bundle = build_happy_path_golden_packet().document_bundle.model_copy(deep=True)
+    from customs_assistant.batch.document_intelligence.models import (
+        DocumentRole,
+        DocumentType,
+    )
+
+    unknown = bundle.documents[-1].model_copy(
+        update={
+            "document_type": DocumentType.UNKNOWN,
+            "role": DocumentRole.UNKNOWN,
+        }
+    )
+    documents = list(bundle.documents)
+    documents[-1] = unknown
+    bundle = bundle.model_copy(update={"documents": documents})
+    original_type = unknown.document_type
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="flow-cmd-1",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    job = BatchJob(
+        job_id="flow-cmd-1",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+    assert len(_unknown_document_cards(job)) == 1
+
+    appended = append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.RECLASSIFY_DOCUMENT,
+        target_id=unknown.document_id,
+        reason="flow_scan_type_override",
+        field_key="document.type",
+        after_value="cmr",
+        idempotency_key=f"flow_doc_type:{unknown.document_id}:cmr",
+    )
+    assert appended is True
+    assert job.document_bundle is not None
+    assert job.document_bundle.documents[-1].document_type is original_type
+    assert _type_overrides(job)[unknown.document_id] == "cmr"
+    assert _unknown_document_cards(job) == ()
+
+    appended_fact = append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=job.packet_review_command_log.revision,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="flow.procedure",
+        field_key="flow.procedure",
+        after_value="IM 40 + 000",
+        reason="flow_draft_field_correction",
+        idempotency_key="flow_draft_field:flow.procedure:test",
+    )
+    assert appended_fact is True
+    snapshot = job.packet_snapshot_ledger.current_snapshot
+    assert snapshot.reviewed_values["flow.procedure"] == "IM 40 + 000"
+
+    picked = apply_diff_value_pick(
+        job,
+        field_key="incoterm.code",
+        value="FCA Istanbul",
+        actor_id="reviewer-1",
+        reason="flow_draft_field_correction",
+    )
+    assert picked is True
+    assert job.packet_review_command_log.commands[-1].command_type is (
+        ReviewCommandType.CORRECT_FACT
+    )
+
+    line_id = job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0].line_id
+    appended_row = append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=job.packet_review_command_log.revision,
+        command_type=ReviewCommandType.EDIT_GOODS_ROW,
+        target_id=line_id,
+        reason="flow_draft_goods_edit",
+        description="Corrected HDPE resin",
+        quantity="1000",
+        unit="kg",
+        idempotency_key=f"flow_goods:{line_id}:description:test",
+    )
+    assert appended_row is True
+    assert job.packet_review_command_log.commands[-1].command_type is (
+        ReviewCommandType.EDIT_GOODS_ROW
+    )
+    row = next(
+        item
+        for item in job.packet_snapshot_ledger.current_snapshot.reviewed_rows
+        if item.line_id == line_id
+    )
+    assert row.description == "Corrected HDPE resin"
+
+
+def test_happy_path_draft_stepper_marks_diffs_skipped() -> None:
+    """A no-issue draft keeps step 3 visible but muted."""
+
+    set_lang("en")
+    html = to_xml(flow_stepper("draft", skip_diffs=True))
+    assert "is-skip" in html
+    assert "none" in html
+    set_lang("bg")
+    assert "няма" in to_xml(flow_stepper("draft", skip_diffs=True))
+
+
+def test_lodging_stays_on_the_declaration_field_store() -> None:
+    """Draft lodging edits reuse the BG415A office path, not a second store."""
+
+    assert _LODGING_XML_PATH in EDITABLE_XML_PATHS
+    assert _DRAFT_FREE_TEXT_KEYS == frozenset(
+        {"flow.procedure", "flow.invoice_ref", "flow.declarant"}
+    )
+

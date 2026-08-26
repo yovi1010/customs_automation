@@ -1113,6 +1113,8 @@ class BatchProcessor:
             job.packet_finalization.completed_at = now
             job.status = JobStatus.BLOCKED_BEFORE_DECISION
             job.error = safe_message
+            if job.document_bundle is not None:
+                _ensure_packet_review_state(job)
             self.jobs[job_id] = job
 
     def recover_pending_jobs(self) -> int:
@@ -1501,6 +1503,7 @@ class BatchProcessor:
             request,
             stage_version=_APPROVED_DECISION_STAGE_VERSION,
         )
+        stage = self._requeue_approved_decision_if_waiting(orchestrator, stage)
         if stage.state is StageState.COMPLETED:
             persisted = repository.get_scoped(
                 job_id,
@@ -1581,20 +1584,6 @@ class BatchProcessor:
                 raise ApprovedStageResumeBlockedError(
                     "approved_resume.document_bundle_missing",
                     "The approved packet document bundle is unavailable.",
-                )
-            decision_gate = build_material_approval_gate(current)
-            decision_blocker = next(
-                (
-                    blocker
-                    for blocker in decision_gate.blockers
-                    if blocker.blocks_stage == "decision"
-                ),
-                None,
-            )
-            if decision_blocker is not None:
-                raise ApprovedStageResumeBlockedError(
-                    decision_blocker.issue_id,
-                    "Resolve the highlighted packet inconsistency before classification.",
                 )
             current.status = JobStatus.PROCESSING
             current.error = None
@@ -1763,6 +1752,7 @@ class BatchProcessor:
             request,
             stage_version=_APPROVED_DECISION_STAGE_VERSION,
         )
+        stage = self._requeue_approved_decision_if_waiting(orchestrator, stage)
         if stage.state is StageState.COMPLETED:
             return self._approved_stage_resume_result(
                 request,
@@ -1772,7 +1762,6 @@ class BatchProcessor:
         if stage.state in {
             StageState.BLOCKED,
             StageState.CANCELLED,
-            StageState.REVIEW_WAIT,
         }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.stage_not_runnable",
@@ -1818,6 +1807,17 @@ class BatchProcessor:
                 self._active_approved_resume_threads.pop(worker_key, None)
                 raise
         return True
+
+    @staticmethod
+    def _requeue_approved_decision_if_waiting(
+        orchestrator: DurableStageOrchestrator,
+        stage: StageAttempt,
+    ) -> StageAttempt:
+        """Move a parked approved-decision stage back onto the runnable queue."""
+
+        if stage.state is not StageState.REVIEW_WAIT:
+            return stage
+        return orchestrator.resume(stage.job_id, stage.stage, stage.input_key)
 
     def _run_approved_job_resume(self, request: ApprovedStageResumeRequest) -> None:
         """Run one approved decision resume in an isolated event loop."""

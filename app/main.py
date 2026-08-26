@@ -4328,6 +4328,24 @@ def _build_verified_documents_context(
     return "\n\n".join(sections), active_file_id, shipment_bundle
 
 
+def _raw_ocr_text_for_file(
+    file_id: int,
+    *,
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+) -> str:
+    """Return posted OCR for the active file when present, else cached OCR.
+
+    Empty posted text does not override the cache. The verification-panel
+    overlay applies only when OCR text was actually submitted.
+    """
+
+    if file_id == active_file_id and active_ocr_text:
+        return active_ocr_text
+    return ocr_cache.get(file_id, "")
+
+
 def _verified_ocr_text_for_file(
     file_record: dict,
     *,
@@ -6820,14 +6838,11 @@ async def _run_packet_finalization_stage(
         )
         raise _PacketFinalizationStopped from None
     except Exception as exc:
-        logger.warning(
-            "Packet finalization stage failed",
-            extra={
-                "event": "batch.packet_finalization.failed",
-                "job_id": request.job_id,
-                "stage": stage.value,
-                "exception_type": type(exc).__name__,
-            },
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            f"batch.packet_finalization.failed.{stage.value}",
+            error=exc,
         )
         batch_processor.mark_packet_finalization_blocked(
             request.job_id,

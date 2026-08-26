@@ -473,7 +473,7 @@ class DocumentReconciler(
     )
     _WEIGHT_RE = re.compile(
         r"\b(?P<label>gross[\s-]+weight|net[\s-]+weight|brutto(?:[\s-]+(?:weight|gewicht))?|gewicht)\s*[:#-]?\s*"
-        rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
+        rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<unit>kg|kgs|kgm|kilograms?|mt|mts|t|tonnes?)\b",
         re.IGNORECASE,
     )
     _TRANSPORT_MODE_RE = re.compile(

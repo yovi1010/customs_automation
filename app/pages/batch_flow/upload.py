@@ -5,7 +5,7 @@ from __future__ import annotations
 from fasthtml.common import H1, H2, Button, Div, Form, Input, Label, P, Span
 
 from app.i18n import t
-from app.pages.batch_flow.ui import flow_badge, flow_footer, flow_stepper, flow_styles
+from app.pages.batch_flow.ui import flow_badge, flow_footer, flow_meta_bar, flow_packet_label, flow_stepper, flow_styles
 
 
 def _file_size_label(row: dict[str, object]) -> str:
@@ -114,6 +114,7 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
     )
     return Div(
         flow_styles(),
+        flow_meta_bar(),
         flow_stepper("upload"),
         Div(
             H1(t("flow.upload_title")),

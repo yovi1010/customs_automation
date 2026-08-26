@@ -14,6 +14,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationGoodsLine,
     DocumentBundle,
+    DocumentRole,
     DocumentType,
     InsuranceInclusionDecision,
     InsuranceMonetaryFact,
@@ -75,7 +76,7 @@ def declaration_valuation_shipment_input_from_bundle(
     incoterm_text = _fact_text(facts.incoterms.incoterm)
     incoterm = _incoterm_code(incoterm_text)
     incoterm_named_place = _fact_text(facts.incoterms.named_place) or _incoterm_named_place_from_text(incoterm_text)
-    currency = _fact_text(facts.currencies.transaction_currency) or _first_line_currency(facts.goods.lines) or ""
+    currency = _goods_transaction_currency(bundle)
     notes = _valuation_notes_from_bundle(bundle)
     route_legs = transport_route_legs_from_bundle(bundle)
     notes.extend(f"route_leg_review_required={issue}" for issue in route_leg_consistency_issues(route_legs))
@@ -2793,6 +2794,54 @@ def _fact_text(fact: DeclarationFact | None) -> str | None:
         value = value.get("raw_value") or value.get("raw_date") or value.get("parsed_date") or value
     text = str(value).strip()
     return text or None
+
+
+def _goods_transaction_currency(bundle: DocumentBundle) -> str:
+    """Return the commercial-invoice currency used as the valuation base."""
+
+    facts = bundle.declaration_facts
+    selected = facts.currencies.transaction_currency
+    candidates: list[DeclarationFact] = []
+    if selected is not None:
+        candidates.append(selected)
+    candidates.extend(
+        fact
+        for fact in facts.alternatives
+        if fact.key == "currency.transaction_currency"
+    )
+    records_by_filename = {
+        record.filename: record for record in bundle.documents if record.filename
+    }
+    for fact in candidates:
+        if _currency_fact_is_from_goods_invoice(fact, bundle, records_by_filename):
+            text = _fact_text(fact)
+            if text:
+                return text
+    return _fact_text(selected) or _first_line_currency(facts.goods.lines) or ""
+
+
+def _currency_fact_is_from_goods_invoice(
+    fact: DeclarationFact,
+    bundle: DocumentBundle,
+    records_by_filename: dict[str, object],
+) -> bool:
+    """Return whether a currency fact came from the primary goods invoice."""
+
+    for anchor in fact.anchors or ():
+        filename = str(getattr(anchor, "source_document", "") or "")
+        if filename and filename == bundle.primary_goods_document:
+            return True
+        record = records_by_filename.get(filename)
+        if record is None:
+            source_type = str(getattr(anchor, "source_type", "") or "")
+            if source_type == DocumentType.COMMERCIAL_INVOICE.value:
+                return True
+            continue
+        if getattr(record, "role", None) == DocumentRole.PRIMARY_GOODS_INVOICE:
+            return True
+        if getattr(record, "document_type", None) == DocumentType.COMMERCIAL_INVOICE:
+            return True
+    return False
 
 
 def _first_line_currency(lines: list[DeclarationGoodsLine]) -> str | None:

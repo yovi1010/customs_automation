@@ -170,6 +170,34 @@ def test_diff_pick_is_idempotent_for_identical_retry() -> None:
     assert len(job.packet_review_command_log.commands) == command_count
 
 
+def test_diff_pick_can_reselect_a_previous_value() -> None:
+    """Switching away from a value and back must not collide on the pick key."""
+
+    job = _job_with_gross_weight_conflict()
+    apply_diff_value_pick(
+        job,
+        field_key="package.gross_weight",
+        value="25680 kg",
+        actor_id="reviewer-1",
+    )
+    apply_diff_value_pick(
+        job,
+        field_key="package.gross_weight",
+        value="24000 kg",
+        actor_id="reviewer-1",
+    )
+
+    restored = apply_diff_value_pick(
+        job,
+        field_key="package.gross_weight",
+        value="25680 kg",
+        actor_id="reviewer-1",
+    )
+
+    assert restored is True
+    assert matrix_selected_values(job)["package.gross_weight"] == "25680 kg"
+
+
 def test_diff_pick_rejects_unknown_field_key() -> None:
     """Unsupported field keys fail loudly instead of silently recording."""
 

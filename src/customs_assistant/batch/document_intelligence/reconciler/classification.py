@@ -73,6 +73,15 @@ from customs_assistant.core.models import (
 logger = logging.getLogger(__name__)
 
 _ATR_FILENAME_STEMS = {"atr", "atrmovementcertificate", "atrcertificate"}
+_BILL_OF_LADING_FILENAME_STEMS = {
+    "billoflading",
+    "billoflanding",
+    "oceanbilloflading",
+    "seawaybill",
+    "conosament",
+    "konosament",
+    "konosement",
+}
 
 _CUSTOMS_DOCUMENT_MARKERS: tuple[
     tuple[DocumentType, DocumentRole, str, tuple[str, ...]],
@@ -345,7 +354,7 @@ _ORIGIN_CERTIFICATE_STRUCTURE_RE = re.compile(
     re.IGNORECASE,
 )
 _BILL_OF_LADING_TITLE_RE = re.compile(
-    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+lading\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
+    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+la[dn]ding\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
     re.IGNORECASE,
 )
 _BILL_OF_LADING_STRUCTURAL_RE = re.compile(
@@ -366,6 +375,18 @@ class ReconcilerClassificationMixin:
         stem = re.sub(r"\.[^.]+$", "", basename)
         compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
         return compact in _ATR_FILENAME_STEMS
+
+    @staticmethod
+    def _filename_is_bill_of_lading(filename: str) -> bool:
+        """Return whether the filename itself identifies a bill of lading.
+
+        Accepts the common ``Bill_of_Landing`` spelling.
+        """
+
+        basename = re.split(r"[\\/]", filename or "")[-1]
+        stem = re.sub(r"\.[^.]+$", "", basename)
+        compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
+        return compact in _BILL_OF_LADING_FILENAME_STEMS
 
     def _commercial_invoice_signal_summary(
         self,
@@ -500,6 +521,13 @@ class ReconcilerClassificationMixin:
                 DocumentType.ATR_MOVEMENT_CERTIFICATE,
                 DocumentRole.SUPPORTING_ORIGIN,
                 "A.TR movement certificate",
+                TradeTokenMatch(alias=filename, start=0, end=len(filename)),
+            )
+        if customs_marker is None and self._filename_is_bill_of_lading(filename):
+            customs_marker = (
+                DocumentType.BILL_OF_LADING,
+                DocumentRole.SUPPORTING_TRANSPORT,
+                "Bill of lading",
                 TradeTokenMatch(alias=filename, start=0, end=len(filename)),
             )
         freight_match = match_any_signal(

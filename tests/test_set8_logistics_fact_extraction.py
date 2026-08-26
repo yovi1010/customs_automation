@@ -114,6 +114,12 @@ def test_set8_bill_of_lading_preserves_reference_route_vessel_and_containers() -
     assert facts.transport.route_from.value == "GEMLIK"
     assert facts.transport.route_to is not None
     assert facts.transport.route_to.value == "BURGAS"
+    assert facts.transport.bl_number is not None
+    assert facts.transport.bl_number.value == "BL/SET8/004"
+    assert facts.transport.port_of_loading is not None
+    assert facts.transport.port_of_loading.value == "GEMLIK"
+    assert facts.transport.port_of_discharge is not None
+    assert facts.transport.port_of_discharge.value == "BURGAS"
     assert [fact.value for fact in facts.transport.container_numbers] == [
         "ABCD1234567",
         "EFGH1234567",
@@ -206,3 +212,31 @@ def test_cross_document_logistics_mismatch_preserves_both_values_and_scope() -> 
         if entity.entity_id in conflict.affected_entity_ids
     }
     assert affected_types == {"transaction", "line"}
+
+
+def test_bill_of_lading_shipper_seal_is_not_the_shipper_name() -> None:
+    """B/L 'Shipper Seal' digits must not replace the shipper company."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        (
+            "BILL OF LADING\n"
+            "Shipper\n"
+            "PLASMAR PLASTIK VE KIMYA SAN VE DIS TIC LTD\n"
+            "ISTANBUL / TURKIYE\n"
+            "Shipper Seal: 9816009\n"
+            "Consignee\n"
+            "SAIPOL LTD\n"
+            "SOFIA / BULGARIA\n"
+        ),
+        filename="Bill_of_Landing.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.BILL_OF_LADING,
+    )
+
+    shipper = bundle.declaration_facts.parties.shipper
+    assert shipper is not None
+    assert "PLASMAR" in str(shipper.value).upper()
+    assert "9816009" not in str(shipper.value)
+    seller = bundle.declaration_facts.parties.seller
+    if seller is not None:
+        assert "9816009" not in str(seller.value)

@@ -686,7 +686,7 @@ _INSURANCE_CERTIFICATE_STRUCTURE_RE = re.compile(
     re.IGNORECASE,
 )
 _BILL_OF_LADING_TITLE_RE = re.compile(
-    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+lading\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
+    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+la[dn]ding\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
     re.IGNORECASE,
 )
 _BILL_OF_LADING_STRUCTURAL_RE = re.compile(

@@ -1,4 +1,4 @@
-"""Screen 2 — agent activity log while the packet is read and compared.
+"""Screen 2 — document list while the packet is read and classified.
 
 The narration is a deterministic projection of pipeline state (OCR execution
 states, packet finalization stage, document bundle triage, comparison matrix)
@@ -12,13 +12,28 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from fasthtml.common import H1, A, Button, Div, P, Span
+from fasthtml.common import (
+    H1,
+    H2,
+    H3,
+    A,
+    Button,
+    Div,
+    Iframe,
+    Option,
+    P,
+    Script,
+    Select,
+    Span,
+)
 
-from app.i18n import get_lang, t
+from app.i18n import t
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_banner,
     flow_footer,
+    flow_meta_bar,
+    flow_packet_label,
     flow_stepper,
     flow_styles,
 )
@@ -29,10 +44,30 @@ _TERMINAL_PHASES: frozenset[str] = frozenset(
     {"ready_diffs", "ready_draft", "blocked_ocr", "blocked"}
 )
 
+_OCR_DONE = frozenset({"completed"})
+_OCR_FAILED = frozenset({"failed", "timed_out"})
+_OCR_RUNNING = frozenset({"running", "retrying"})
+
+FLOW_SCAN_TYPE_VALUES: tuple[str, ...] = (
+    "commercial_invoice",
+    "proforma_invoice",
+    "freight_invoice",
+    "service_invoice",
+    "packing_list",
+    "cmr",
+    "bill_of_lading",
+    "atr_movement_certificate",
+    "certificate_of_origin",
+    "certificate_of_analysis",
+    "unknown",
+)
+
+CLASSIFIED_SCAN_TYPES: frozenset[str] = frozenset(FLOW_SCAN_TYPE_VALUES) - {"unknown"}
+
 
 @dataclass(frozen=True)
 class ScanLogLine:
-    """One narration line for the agent activity log."""
+    """Retained for compatibility; the v3 scan screen no longer narrates a log."""
 
     text: str
     tag: str
@@ -42,12 +77,17 @@ class ScanLogLine:
 
 @dataclass(frozen=True)
 class ScanDocumentRow:
-    """One document entry for the right-hand column."""
+    """One uploaded file on the scan list."""
 
     filename: str
-    type_label: str
-    badge_label: str
-    badge_tone: str
+    file_id: int | None = None
+    document_id: str = ""
+    type_value: str = ""
+    type_label: str = ""
+    status: str = "pending"
+    is_primary: bool = False
+    is_unknown: bool = False
+    icon_label: str = "PDF"
 
 
 @dataclass(frozen=True)
@@ -55,8 +95,8 @@ class ScanView:
     """Deterministic scan-screen projection consumed by the renderer."""
 
     phase: ScanPhase
-    log_lines: tuple[ScanLogLine, ...] = ()
     documents: tuple[ScanDocumentRow, ...] = ()
+    log_lines: tuple[ScanLogLine, ...] = ()
     facts: tuple[tuple[str, str], ...] = ()
     job_id: str = ""
     error_message: str = ""
@@ -64,7 +104,10 @@ class ScanView:
     diff_count: int = 0
     missing_count: int = 0
     match_count: int = 0
+    unknown_count: int = 0
     failed_files: tuple[str, ...] = ()
+    done_count: int = 0
+    total_count: int = 0
 
     @property
     def terminal(self) -> bool:
@@ -211,74 +254,37 @@ def blocked_stage_for_job(job: object) -> str:
 
 def build_scan_view(
     *,
-    ocr_files: tuple[tuple[str, str, bool], ...],
+    ocr_files: tuple[tuple[object, ...], ...],
     job: object | None,
     matrix: object | None,
     unknown_documents: tuple[str, ...] = (),
+    type_overrides: dict[str, str] | None = None,
 ) -> ScanView:
     """Project pipeline state into the scan-screen view model.
 
     Args:
-        ocr_files: Tuples of (filename, ocr_status, is_primary) where status
-            is one of queued/running/retrying/completed/failed/timed_out.
+        ocr_files: Tuples of (file_id, filename, ocr_status, is_primary) or
+            the legacy (filename, ocr_status, is_primary).
         job: The reserved ``BatchJob`` once finalization started, else None.
         matrix: ``PacketComparisonMatrix`` once a bundle exists, else None.
-        unknown_documents: Filenames triaged as unknown/unclassifiable.
+        unknown_documents: Filenames still treated as unknown after overlays.
+        type_overrides: document_id → reviewer type from ``RECLASSIFY_DOCUMENT``.
 
     Returns:
-        Deterministic ``ScanView`` with narration lines and phase.
+        Deterministic ``ScanView`` with document rows and phase.
     """
 
-    lines: list[ScanLogLine] = []
-    lang = get_lang()
-
+    overrides = type_overrides or {}
+    parsed = tuple(_parse_ocr_entry(entry) for entry in ocr_files)
     primary_failed = any(
-        is_primary and status in {"failed", "timed_out"}
-        for _, status, is_primary in ocr_files
+        is_primary and status in _OCR_FAILED for _, _, status, is_primary in parsed
     )
-    failed_files = tuple(
-        name for name, status, _ in ocr_files if status in {"failed", "timed_out"}
-    )
-    ocr_terminal = bool(ocr_files) and all(
-        status in {"completed", "failed", "timed_out"} for _, status, _ in ocr_files
+    failed_files = tuple(name for _, name, status, _ in parsed if status in _OCR_FAILED)
+    ocr_terminal = bool(parsed) and all(
+        status in _OCR_DONE | _OCR_FAILED for _, _, status, _ in parsed
     )
 
-    for name, status, _is_primary in ocr_files:
-        if status == "completed":
-            lines.append(
-                ScanLogLine(
-                    text=t("flow.scan_ocr_done").format(filename=name),
-                    tag=t("flow.scan_tag_ocr"),
-                    tone="ok",
-                )
-            )
-        elif status in {"failed", "timed_out"}:
-            lines.append(
-                ScanLogLine(
-                    text=t("flow.scan_ocr_failed").format(filename=name),
-                    tag=t("flow.scan_tag_ocr"),
-                    tone="err",
-                )
-            )
-        else:
-            lines.append(
-                ScanLogLine(
-                    text=t("flow.scan_ocr_reading").format(filename=name),
-                    tag=t("flow.scan_tag_ocr"),
-                    tone="muted",
-                    pending=True,
-                )
-            )
-
-    if primary_failed and ocr_terminal:
-        return ScanView(
-            phase="blocked_ocr",
-            log_lines=tuple(lines),
-            failed_files=failed_files,
-        )
-
-    documents: list[ScanDocumentRow] = []
-    facts: tuple[tuple[str, str], ...] = ()
+    bundle_records: tuple[object, ...] = ()
     job_id = ""
     user_primary = next(
         (name for name, _status, is_primary in ocr_files if is_primary),
@@ -413,80 +419,65 @@ def build_scan_view(
     if job is not None and status_value == "blocked_before_decision":
         return ScanView(
             phase="blocked",
-            log_lines=tuple(lines),
             documents=tuple(documents),
-            facts=facts,
             job_id=job_id,
             block_stage=blocked_stage_for_job(job),
         )
 
     if not ocr_terminal:
         phase: ScanPhase = "ocr"
+    elif validation_blocked:
+        phase = "ready_diffs"
     elif job is None or getattr(job, "document_bundle", None) is None or matrix is None:
         phase = "finalizing"
-        lines.append(
-            ScanLogLine(
-                text=t("flow.scan_finalizing"),
-                tag=t("flow.scan_tag_triage"),
-                tone="muted",
-                pending=True,
-            )
-        )
     elif status_value in {"awaiting_review", "complete"}:
         phase = "ready_diffs" if has_open_diffs else "ready_draft"
     else:
         phase = "deciding"
-        lines.append(
-            ScanLogLine(
-                text=t("flow.scan_deciding"),
-                tag=t("flow.scan_tag_compare"),
-                tone="muted",
-                pending=True,
-            )
-        )
 
+    done_count = sum(1 for row in documents if row.status in {"done", "failed"})
     return ScanView(
         phase=phase,
-        log_lines=tuple(lines),
         documents=tuple(documents),
-        facts=facts,
         job_id=job_id,
         diff_count=diff_count,
         missing_count=missing_count,
         match_count=match_count,
+        unknown_count=unknown_count,
         failed_files=failed_files,
+        done_count=done_count,
+        total_count=len(documents),
     )
 
 
-def render_scan_log_panel(view: ScanView) -> object:
-    """Render the polling scan panel (log + right column + footer CTA).
-
-    Args:
-        view: Current scan projection.
-
-    Returns:
-        FastHTML div with id ``flow-scan-panel``; keeps polling until the
-        view is terminal.
-    """
-
-    if view.phase == "blocked_ocr":
-        return _render_ocr_blocked(view)
-
-    log_children: list[object] = [
-        Div(t("flow.scan_activity"), cls="flow-label", style="margin-bottom:8px")
-    ]
-    for line in view.log_lines:
-        log_children.append(
-            Div(
-                Span("·", cls="flow-mono flow-muted"),
-                Span(line.text),
-                flow_badge(
-                    t("flow.scan_pending") if line.pending else line.tag,
-                    "muted" if line.pending else line.tone,
-                ),
-                cls=f"flow-log-line{' is-pending' if line.pending else ''}",
-            )
+def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
+    tone = "warn" if row.is_unknown else ("info" if row.is_primary else "muted")
+    options = [
+        Option(
+            document_type_label(value),
+            value=value,
+            selected=value == row.type_value,
         )
+        for value in FLOW_SCAN_TYPE_VALUES
+    ]
+    attrs: dict[str, object] = {
+        "name": "document_type",
+        "cls": f"flow-type-select is-{tone}",
+    }
+    if view.job_id and row.document_id:
+        attrs.update(
+            {
+                "hx_post": (
+                    f"/batch/flow/{view.job_id}/document/{row.document_id}/type"
+                ),
+                "hx_target": "#flow-scan-panel",
+                "hx_swap": "outerHTML",
+                "hx_trigger": "change",
+            }
+        )
+    else:
+        attrs["disabled"] = True
+    return Select(*options, **attrs)
 
     note = None
     if view.phase == "ready_diffs":
@@ -530,29 +521,60 @@ def render_scan_log_panel(view: ScanView) -> object:
         ),
         cls="flow-stack",
     )
-
-    footer = _scan_footer(view)
-    attrs: dict[str, object] = {}
-    if not view.terminal:
-        attrs = {
-            "hx_get": "/batch/flow/scan/log",
-            "hx_trigger": "every 1.2s",
-            "hx_target": "#flow-scan-panel",
-            "hx_swap": "outerHTML",
-        }
-    return Div(
-        Div(
+    file_cell = Div(
+        Span(row.icon_label, cls="flow-doc-icon", aria_hidden="true"),
+        Div(Div(row.filename, cls="flow-doc-name"), hint),
+        **filename_attrs,
+    )
+    if row.status == "pending":
+        aside = Div(
+            Div(t("flow.scan_waiting"), cls="flow-doc-state"),
+            cls="flow-doc-aside",
+        )
+    elif row.status == "processing":
+        aside = Div(
             Div(
-                Div(*log_children, note, cls="flow-card flow-pad"),
-                right_column,
-                cls="flow-grid-2",
+                Span(cls="flow-spinner"),
+                t("flow.scan_processing"),
+                cls="flow-doc-state is-processing",
             ),
-            cls="flow-stage",
-            style="padding-top:0",
+            cls="flow-doc-aside",
+        )
+    elif row.status == "failed":
+        aside = Div(
+            flow_badge(t("flow.ocrfail_failed_badge"), "err"),
+            cls="flow-doc-aside",
+        )
+    else:
+        aside = Div(
+            Span("✓", cls="flow-check", aria_hidden="true"),
+            _type_select(view, row),
+            cls="flow-doc-aside",
+        )
+    return Div(file_cell, aside, cls="flow-doc-row")
+
+
+def _scan_summary(view: ScanView) -> object | None:
+    if view.phase != "ready_diffs":
+        return None
+    total = view.diff_count + view.missing_count + view.match_count
+    message = t("flow.scan_compared").format(
+        total=total,
+        matches=view.match_count,
+        diffs=view.diff_count,
+        missing=view.missing_count,
+    )
+    if view.unknown_count:
+        message = f"{message} {t('flow.scan_summary_unknown').format(count=view.unknown_count)}"
+    return Div(
+        Div(message, cls="msg"),
+        A(
+            t("flow.scan_to_extracted"),
+            href=f"/batch/flow/{view.job_id}/diffs",
+            cls="flow-btn flow-btn-primary",
+            style="text-decoration:none;white-space:nowrap",
         ),
-        footer,
-        id="flow-scan-panel",
-        **attrs,
+        cls="flow-scan-summary is-warn",
     )
 
 
@@ -576,30 +598,29 @@ def _blocked_banner(view: ScanView) -> object:
 def _scan_footer(view: ScanView) -> object:
     """Render footer actions for the current scan phase."""
 
-    if view.phase == "ready_diffs":
-        return flow_footer(
-            Span(t("flow.scan_footer_hint"), cls="flow-hint"),
-            Div(cls="flow-spacer"),
-            A(
-                t("flow.scan_to_diffs"),
-                href=f"/batch/flow/{view.job_id}/diffs",
-                cls="flow-btn flow-btn-primary",
-                style="text-decoration:none",
-            ),
+    back = A(
+        t("flow.scan_back"),
+        href="/batch/flow",
+        cls="flow-btn flow-btn-secondary",
+        style="text-decoration:none",
+    )
+    draft_enabled = view.phase == "ready_draft" and bool(view.job_id)
+    draft_attrs: dict[str, object] = {
+        "cls": "flow-btn flow-btn-primary",
+        "type": "button",
+    }
+    if draft_enabled:
+        draft_attrs.update(
+            {
+                "hx_post": f"/batch/flow/{view.job_id}/proceed",
+                "hx_vals": '{"mode": "resolve"}',
+                "hx_target": "#flow-scan-panel",
+                "hx_swap": "beforeend",
+            }
         )
-    if view.phase == "ready_draft":
-        return flow_footer(
-            Span(t("flow.scan_footer_hint"), cls="flow-hint"),
-            Div(cls="flow-spacer"),
-            Button(
-                t("flow.scan_to_draft"),
-                cls="flow-btn flow-btn-primary",
-                hx_post=f"/batch/flow/{view.job_id}/proceed",
-                hx_vals='{"mode": "resolve"}',
-                hx_target="#flow-scan-panel",
-                hx_swap="beforeend",
-            ),
-        )
+    else:
+        draft_attrs["disabled"] = True
+    draft = Button(t("flow.scan_to_draft"), **draft_attrs)
     if view.phase == "blocked":
         return flow_footer(
             Span(
@@ -621,24 +642,47 @@ def _scan_footer(view: ScanView) -> object:
                 style="text-decoration:none",
             ),
         )
+    hint = (
+        t("flow.scan_footer_hint")
+        if view.phase in {"ready_diffs", "ready_draft", "ocr", "finalizing", "deciding"}
+        else t("flow.scan_running_hint")
+    )
     return flow_footer(
-        Span(t("flow.scan_running_hint"), cls="flow-hint"),
+        Span(hint, cls="flow-hint"),
         Div(cls="flow-spacer"),
+        back,
+        draft,
     )
 
 
 def _render_ocr_blocked(view: ScanView) -> object:
     """Render the hard-stop panel when the primary invoice cannot be read."""
 
-    failed = ", ".join(view.failed_files)
+    failed = ", ".join(view.failed_files) or t("flow.ocrfail_failed_badge")
+    rows = []
+    for row in view.documents:
+        badge = (
+            flow_badge(t("flow.ocrfail_failed_badge"), "err")
+            if row.is_primary or row.status == "failed"
+            else flow_badge(t("flow.ocrfail_ok_badge"), "ok")
+        )
+        rows.append(
+            Div(
+                Div(
+                    Div(row.filename, style="font-weight:600;color:#0F172A"),
+                    Div(row.type_label, cls="flow-muted"),
+                    style="flex:1",
+                ),
+                badge,
+                cls="flow-file-row",
+            )
+        )
     return Div(
         Div(
             H1(t("flow.ocrfail_title")),
             P(t("flow.ocrfail_lead"), cls="flow-lead"),
-            flow_banner(
-                t("flow.ocrfail_banner").format(files=failed),
-                "err",
-            ),
+            flow_banner(t("flow.ocrfail_banner").format(files=failed), "err"),
+            Div(*rows, cls="flow-card") if rows else None,
             cls="flow-stage",
             style="padding-top:0",
         ),
@@ -663,6 +707,174 @@ def _render_ocr_blocked(view: ScanView) -> object:
     )
 
 
+def render_scan_list_panel(view: ScanView) -> object:
+    """Render the polling scan panel (document list + footer CTA).
+
+    Args:
+        view: Current scan projection.
+
+    Returns:
+        FastHTML div with id ``flow-scan-panel``; keeps polling until the
+        view is terminal.
+    """
+
+    if view.phase == "blocked_ocr":
+        return _render_ocr_blocked(view)
+
+    all_done = view.total_count > 0 and view.done_count >= view.total_count
+    header_meta: object
+    if view.phase in {"ready_diffs", "ready_draft"}:
+        header_meta = flow_badge(t("flow.scan_ready"), "ok")
+    elif all_done and view.phase in {"finalizing", "deciding"}:
+        header_meta = Span(
+            t("flow.scan_processing"),
+            cls="flow-muted",
+            style="font-size:12px;font-weight:500",
+        )
+    else:
+        header_meta = Span(
+            f"{view.done_count} / {view.total_count}",
+            cls="flow-muted",
+            style="font-size:12px;font-weight:500",
+        )
+
+    note = None
+    if view.phase == "blocked":
+        note = flow_banner(view.error_message or t("flow.scan_note_blocked"), "err")
+
+    attrs: dict[str, object] = {}
+    if not view.terminal:
+        attrs = {
+            "hx_get": "/batch/flow/scan/list",
+            "hx_trigger": "every 1.2s",
+            "hx_target": "#flow-scan-panel",
+            "hx_swap": "outerHTML",
+        }
+    return Div(
+        Div(
+            H1(t("flow.scan_title")),
+            P(t("flow.scan_lead"), cls="flow-lead"),
+            note,
+            Div(
+                Div(
+                    Div(
+                        H3(t("flow.scan_list_title")),
+                        header_meta,
+                        cls="flow-card-h",
+                    ),
+                    Div(*(_doc_row(view, row) for row in view.documents)),
+                    _scan_summary(view),
+                    cls="flow-card",
+                ),
+                cls="flow-scan-wrap",
+            ),
+            cls="flow-stage",
+            style="padding-bottom:0",
+        ),
+        _scan_footer(view),
+        id="flow-scan-panel",
+        **attrs,
+    )
+
+
+def render_scan_log_panel(view: ScanView) -> object:
+    """Alias for the v3 list panel so existing poll routes keep working."""
+
+    return render_scan_list_panel(view)
+
+
+def render_document_preview(
+    file_id: int,
+    filename: str,
+    mime_type: str = "",
+) -> object:
+    """Render the source-document viewer modal.
+
+    Args:
+        file_id: Session-owned batch file id.
+        filename: Display name.
+        mime_type: Stored MIME type, used to pick img vs iframe.
+
+    Returns:
+        Overlay HTML. Zoom is client-side; no fields are extracted.
+    """
+
+    stream = f"/batch/file/{file_id}/stream"
+    is_image = mime_type.startswith("image/") or filename.lower().endswith(
+        (".png", ".jpg", ".jpeg", ".webp", ".gif")
+    )
+    frame = (
+        Div(
+            id="flow-preview-frame",
+            data_zoom="1",
+            cls="flow-preview-frame",
+            style=f"background-image:url('{stream}');background-size:contain;background-repeat:no-repeat;background-position:top center;min-height:720px;",
+        )
+        if is_image
+        else Div(
+            Iframe(
+                src=stream,
+                cls="flow-preview-frame",
+                id="flow-preview-frame",
+                data_zoom="1",
+                style="border:0;min-height:720px;width:100%;",
+            )
+        )
+    )
+    zoom_script = Script(
+        """
+        window.flowPreviewZoom = function(delta) {
+          var frame = document.getElementById('flow-preview-frame');
+          var label = document.getElementById('flow-preview-zoom');
+          if (!frame) return;
+          var current = parseFloat(frame.getAttribute('data-zoom') || '1');
+          var next = Math.round((current + delta) * 100) / 100;
+          if (next < 0.75) next = 0.75;
+          if (next > 1.75) next = 1.75;
+          frame.setAttribute('data-zoom', String(next));
+          frame.style.transform = 'scale(' + next + ')';
+          if (label) label.textContent = Math.round(next * 100) + '%';
+        };
+        """
+    )
+    return Div(
+        Div(
+            Div(
+                H2(filename or t("flow.scan_preview_title")),
+                Div(
+                    Button(
+                        "−",
+                        type="button",
+                        cls="flow-btn flow-btn-secondary",
+                        onclick="flowPreviewZoom(-0.25)",
+                    ),
+                    Span("100%", id="flow-preview-zoom", cls="flow-viewer-zoom"),
+                    Button(
+                        "+",
+                        type="button",
+                        cls="flow-btn flow-btn-secondary",
+                        onclick="flowPreviewZoom(0.25)",
+                    ),
+                    Button(
+                        t("flow.scan_preview_close"),
+                        cls="flow-btn flow-btn-secondary",
+                        hx_get="/batch/flow/modal/close",
+                        hx_target="#flow-modal",
+                        hx_swap="innerHTML",
+                    ),
+                    cls="flow-viewer-tools",
+                ),
+                cls="flow-viewer-h",
+            ),
+            Div(frame, cls="flow-viewer-b"),
+            zoom_script,
+            cls="flow-viewer",
+        ),
+        cls="flow-modal-back",
+        onclick="if(event.target===this) this.innerHTML=''",
+    )
+
+
 def render_flow_scan_page(view: ScanView) -> object:
     """Render the full scan screen shell (screen 2).
 
@@ -675,6 +887,7 @@ def render_flow_scan_page(view: ScanView) -> object:
 
     return Div(
         flow_styles(),
+        flow_meta_bar(packet_label=flow_packet_label(job_id=view.job_id)),
         flow_stepper("scan"),
         Div(
             H1(t("flow.scan_title")),

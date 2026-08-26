@@ -579,6 +579,55 @@ _TRANSPORT_FIELDS = [
 ]
 
 
+_BILL_OF_LADING_FIELDS = [
+    _field(
+        "transport.bl_number",
+        "B/L number",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_bl_number",
+    ),
+    _field(
+        "transport.voyage",
+        "Voyage",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_voyage",
+    ),
+    _field(
+        "transport.port_of_loading",
+        "Port of loading",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_port_of_loading",
+    ),
+    _field(
+        "transport.port_of_discharge",
+        "Port of discharge",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_port_of_discharge",
+    ),
+    _field(
+        "transport.place_of_receipt",
+        "Place of receipt",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_place_of_receipt",
+    ),
+    _field(
+        "transport.place_of_delivery",
+        "Place of delivery",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_place_of_delivery",
+    ),
+]
+
+
 _INSURANCE_FIELDS = [
     _field(
         "insurance.insured_value",
@@ -716,7 +765,7 @@ _PACKING_FIELDS = [
         ReviewFieldType.QUANTITY,
         material=True,
         section=ReviewUiSection.PACKING,
-        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.CMR, DocumentType.BILL_OF_LADING],
         form_field="field_gross_weight",
     ),
     _field(
@@ -725,7 +774,7 @@ _PACKING_FIELDS = [
         ReviewFieldType.QUANTITY,
         material=True,
         section=ReviewUiSection.PACKING,
-        source_priority=[DocumentType.PACKING_LIST],
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.CMR, DocumentType.BILL_OF_LADING],
         form_field="field_net_weight",
     ),
     _field(
@@ -1119,7 +1168,12 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.BILL_OF_LADING,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Bill of lading",
-        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+        fields=[
+            *_BILL_OF_LADING_FIELDS,
+            *_TRANSPORT_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
     ),
     DocumentType.CMR: DocumentReviewSchema(
         document_type=DocumentType.CMR,

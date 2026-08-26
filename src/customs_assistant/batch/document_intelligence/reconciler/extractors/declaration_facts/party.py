@@ -85,12 +85,14 @@ class PartyFactExtractorMixin:
     _PARTY_BLOCK_STOP_RE = re.compile(
         r"^(?:bill\s+to\s+party\b|ship\s+to\s+party\b|invoice\b|"
         r"invoice\s+number\b|invoice\s+date\b|commercial\s+invoice\s+no\b|"
-        r"date\b|container\b|terms\b|payment\b|original\s+invoice\b|"
-        r"place\s+of\s+(?:loading|discharge)\b|trax+x?\b|track\b|"
+        r"date\b|container\b|seal\b|shipper\s+seal\b|terms\b|payment\b|"
+        r"original\s+invoice\b|"
+        r"place\s+of\s+(?:loading|discharge|delivery|receipt)\b|trax+x?\b|track\b|"
         r"(?:\d+\s+)?ort\s+und\s+tag\b|место\s*/\s*ort\b|"
         r"packing\b|subtotal\b|total\b|net\s+weight\b|gross\s+weight\b|"
         r"commodity\s+description\b|description\s+of\s+goods\b|"
         r"country\s+of\s+goods\s+origin\b|hs\s+code\b|quantity\b|n\s+make\b|"
+        r"shipper'?s\s+load\b|load\s*,?\s*stow\b|said\s+to\s+(?:weigh|contain)\b|"
         r"fatura\s+no\b|fatura\s+tarihi\b|ettn\b|s[ıi]ra\s+no\b|"
         r"malzeme\b|mal\s*/\s*hizmet\b|<!--\s*table\b|<table\b)",
         re.IGNORECASE,
@@ -98,10 +100,12 @@ class PartyFactExtractorMixin:
     _PARTY_EMBEDDED_STOP_RE = re.compile(
         r"(?:\b(?:commercial\s+invoice\s+no|invoice\s+no|invoice\s+number|"
         r"invoice\s+date|date|packing\s+list\s+no|proforma\s+invoice\s+no|"
-        r"pro-forma\s+invoice\s+no|place\s+of\s+(?:loading|discharge)|terms\s+of\s+sale|"
+        r"pro-forma\s+invoice\s+no|place\s+of\s+(?:loading|discharge|delivery|receipt)|"
+        r"terms\s+of\s+sale|"
         r"terms\s+of\s+payment|packing\s*:|total\s+of|net\s+weight|"
         r"gross\s+weight|commodity\s+description|description\s+of\s+goods|"
         r"country\s+of\s+goods\s+origin|hs\s+code|"
+        r"shipper\s+seal|seal\s*:|"
         r"quantity\s*\(|fatura\s+no|fatura\s+tarihi|ettn|"
         r"s[ıi]ra\s+no|malzeme\s*/\s*hizmet|mal\s*/\s*hizmet|toplam)\b|"
         r"\d+\)\s*(?:no\.?|l/?c(?:\s*no)?)\s*&?).*?$",
@@ -128,23 +132,42 @@ class PartyFactExtractorMixin:
         r"or[iı]jinal\s+original|original\s+original|"
         r"no\s+[a-z]?\s*\d{4,}|"
         r"name\s*,?\s*anschrift\s*,?\s*land|"
-        r"name\s*,?\s*ad+ress\s*,?\s*country|"
-        r"name\s*,?\s*full\s+ad+ress\s*,?\s*country|"
+        r"name\s*,?\s*add?ress\s*,?\s*country|"
+        r"name\s*,?\s*full\s+add?ress\s*,?\s*country|"
+        r"isim\s*,?\s*add?ress?\s*,?\s*memleket(?:i)?|"
         r"ad\s*,?\s*a[çc][ıi]k\s+adres\s*,?\s*[üu]lke|"
-        r"optional\s*\)?\s*\(?\s*name\s*,?\s*full\s+ad+ress\s*,?\s*country|"
-        r"наименование\s*,?\s*адрес\s*,?\s*страна)\b",
+        r"optional\s*\)?\s*\(?\s*name\s*,?\s*full\s+add?ress\s*,?\s*country|"
+        r"наименование\s*,?\s*адрес\s*,?\s*страна|"
+        r"seal\s*:?\s*\d+|"
+        r"(?:shipper'?s\s+)?load\s*,?\s*stow|"
+        r"['\"]?s\s+load\s*,?\s*stow)\b",
         re.IGNORECASE,
     )
     _CMR_PARTY_ALIASES: dict[PartyRoleName, tuple[str, ...]] = {
-        "shipper": ("absender", "отправитель"),
-        "consignee": ("empfänger", "empfaenger", "получател", "receiver"),
+        "shipper": ("absender", "отправитель", "sender", "gönderen", "gonderen"),
+        "consignee": ("empfänger", "empfaenger", "получател", "receiver", "alacak", "alıcı", "alici"),
+        "carrier": ("frachtführer", "frachtfuehrer", "taşıyıcı", "tasiyici"),
     }
     _CMR_PARTY_SECTION_RE = re.compile(
-        r"^\s*(?:\d+\s*)?(?:absender|empfänger|empfaenger|отправитель|получател|receiver)\b",
+        r"^\s*(?:\d+\s*)?(?:absender|empfänger|empfaenger|отправитель|"
+        r"получател|receiver|consignee|sender|carrier|consignor|"
+        r"g[öo]nderen|alacak|al[ıi]c[ıi])\b",
+        re.IGNORECASE,
+    )
+    _PARTY_CAPTION_PREFIX_RE = re.compile(
+        r"^(?:(?:\d+\s*)?(?:g[öo]nderen|alacak|al[ıi]c[ıi]|absender|"
+        r"empfänger|empfaenger|consignee|consignor|sender|shipper|carrier|"
+        r"exporter|importer)\s+)?"
+        r"\(?\s*(?:name|isim|ad)\s*,?\s*(?:add?ress?e?|anschrift|adres(?:i)?)\s*,?\s*"
+        r"(?:country|land|memleket(?:i)?|[üu]lke)\s*\)?\s*",
         re.IGNORECASE,
     )
     _PARTY_AMOUNT_OR_REFERENCE_FRAGMENT_RE = re.compile(
         r"^(?:[A-Z]{1,6}\s*[-/]?\s*)?\d+(?:[.,]\d+)?(?:\s*[A-Z]{1,6})?$",
+        re.IGNORECASE,
+    )
+    _PARTY_VAT_ONLY_RE = re.compile(
+        r"^\s*(?:ддс|dds|vat|vkn|eik)\s*\.?\s*(?:no|nr|number|#)?\s*:?\s*[a-z]{0,3}\d{5,}\s*$",
         re.IGNORECASE,
     )
     _PARTY_ADDRESS_HINT_RE = re.compile(
@@ -623,6 +646,7 @@ class PartyFactExtractorMixin:
             ("importer", "Importer"),
             ("consignee", "Consignee"),
             ("shipper", "Shipper"),
+            ("carrier", "Carrier"),
         )
         for index, line in enumerate(lines):
             if not line:
@@ -664,6 +688,8 @@ class PartyFactExtractorMixin:
         value = str(fact.value or "").strip().casefold()
         return value in {"", "party", "to party", "bill to party", "ship to party"} or (
             self._is_party_label_fragment(value, ["en"])
+        ) or bool(self._PARTY_VALUE_REJECT_RE.search(str(fact.value or ""))) or bool(
+            self._PARTY_VAT_ONLY_RE.fullmatch(str(fact.value or "").strip())
         )
 
     def _party_fact_needs_counterparty_replacement(self, fact: DeclarationFact | None) -> bool:
@@ -719,7 +745,12 @@ class PartyFactExtractorMixin:
                 if collected:
                     break
                 continue
+            stripped = self._strip_party_caption_prefix(stripped)
+            if not stripped:
+                continue
             if self._PARTY_VALUE_REJECT_RE.search(stripped):
+                continue
+            if self._PARTY_VAT_ONLY_RE.fullmatch(stripped):
                 continue
             trimmed, stop_after_line = self._trim_party_line_at_embedded_stop(stripped)
             if trimmed:
@@ -727,7 +758,14 @@ class PartyFactExtractorMixin:
             if stop_after_line:
                 break
         value = " ".join(collected).strip(" ,.;:-")
+        value = self._strip_party_caption_prefix(value)
         return value[:220] if value else None
+
+    def _strip_party_caption_prefix(self, value: str) -> str:
+        """Drop CMR/box captions that OCR glued onto a printed party name."""
+
+        cleaned = self._PARTY_CAPTION_PREFIX_RE.sub("", value or "", count=1)
+        return cleaned.strip(" ,.;:-()")
 
     def _party_block_should_stop(
         self,
@@ -1326,7 +1364,14 @@ class PartyFactExtractorMixin:
             value = self._extract_label_value(line, labels)
             if not value:
                 continue
+            value = self._strip_party_caption_prefix(value)
+            if not value:
+                continue
             if self._is_party_label_fragment(value, language_codes):
+                continue
+            if self._PARTY_VALUE_REJECT_RE.search(value):
+                continue
+            if self._PARTY_VAT_ONLY_RE.fullmatch(value):
                 continue
             if self._CERTIFICATE_INSTRUCTION_CELL_RE.search(value):
                 continue
@@ -1355,7 +1400,7 @@ class PartyFactExtractorMixin:
     ) -> bool:
         """Return whether an extracted value is only another party label."""
 
-        normalized = re.sub(r"^[\\/\-|:;,.\s]+|[\\/\-|:;,.\s]+$", "", value or "").casefold()
+        normalized = re.sub(r"^[\\/\-|:;,.\s()]+|[\\/\-|:;,.\s()]+$", "", value or "").casefold()
         normalized = re.sub(r"\s+", " ", normalized)
         if not normalized:
             return True

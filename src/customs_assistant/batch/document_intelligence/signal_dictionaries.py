@@ -377,7 +377,7 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
         ),
         cmr_signals=("cmr", "c.m.r.", "цмр", "товарителница", "международна товарителница"),
         awb_signals=("awb", "a.w.b.", "въздушна товарителница", "air waybill"),
-        bill_of_lading_signals=("bill of lading", "коносамент", "b/l", "bl"),
+        bill_of_lading_signals=("bill of lading", "коносамент", "b/l", "bl", "bill of landing"),
         packing_list_signals=("опаковъчен лист", "пакетажен лист", "packing list"),
         proof_of_origin_signals=(
             "сертификат за произход",
@@ -504,7 +504,7 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
             "beynelmilel hamule senedi",
         ),
         awb_signals=("awb", "a.w.b.", "air waybill", "airwaybill", "iata"),
-        bill_of_lading_signals=("bill of lading", "ocean bill of lading", "b/l", "bl"),
+        bill_of_lading_signals=("bill of lading", "ocean bill of lading", "b/l", "bl", "bill of landing"),
         packing_list_signals=("packing list", "packing slip"),
         proof_of_origin_signals=(
             "proof of origin",

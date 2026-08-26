@@ -5626,7 +5626,7 @@ class PackageDeclarationFacts(BaseModel):
 
 
 class TransportDeclarationFacts(BaseModel):
-    """Transport route, mode, carrier, and equipment facts."""
+    """Transport route, mode, carrier, equipment, and bill-of-lading facts."""
 
     mode: DeclarationFact | None = None
     route_from: DeclarationFact | None = None
@@ -5636,6 +5636,12 @@ class TransportDeclarationFacts(BaseModel):
     container_number: DeclarationFact | None = None
     container_numbers: list[DeclarationFact] = Field(default_factory=list)
     direct_transport: DeclarationFact | None = None
+    bl_number: DeclarationFact | None = None
+    voyage: DeclarationFact | None = None
+    port_of_loading: DeclarationFact | None = None
+    port_of_discharge: DeclarationFact | None = None
+    place_of_receipt: DeclarationFact | None = None
+    place_of_delivery: DeclarationFact | None = None
     route_legs: list[ShipmentRouteLeg] = Field(default_factory=list)
 
     def facts(self) -> list[DeclarationFact]:
@@ -5653,6 +5659,12 @@ class TransportDeclarationFacts(BaseModel):
             self.vessel_or_vehicle,
             self.container_number,
             self.direct_transport,
+            self.bl_number,
+            self.voyage,
+            self.port_of_loading,
+            self.port_of_discharge,
+            self.place_of_receipt,
+            self.place_of_delivery,
         )
         scalar_container_keys = (
             {

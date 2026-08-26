@@ -28,7 +28,12 @@ FLOW_CSS = """
 .flow-step.is-active .flow-step-num { background: #2563EB; color: #fff; border-color: #2563EB; }
 .flow-step.is-done { color: #166534; }
 .flow-step.is-done .flow-step-num { background: #DCFCE7; border-color: #86EFAC; color: #166534; }
+.flow-step.is-skip { color: #64748B; }
+.flow-step.is-skip .flow-step-num { background: #F8FAFC; border-color: #E2E8F0; color: #64748B; }
 .flow-step-line { flex: 1; max-width: 48px; height: 1px; background: #E2E8F0; }
+.flow-meta-bar { background: #FFFFFF; border-bottom: 1px solid #E2E8F0; padding: 8px 24px; display: flex; align-items: center; gap: 16px; font-size: 12px; color: #64748B; }
+.flow-nav-meta { color: #64748B; }
+.flow-nav-pill { margin-left: auto; background: #F1F5F9; border-radius: 999px; padding: 4px 10px; font-size: 12px; color: #334155; font-weight: 500; }
 .flow-card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; box-shadow: 0 1px 2px 0 rgba(0,0,0,.05); }
 .flow-pad { padding: 16px; }
 .flow-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -76,7 +81,6 @@ table.flow-data th { text-align: left; font-size: 12px; font-weight: 600; color:
 table.flow-data td { padding: 12px; border-bottom: 1px solid #E2E8F0; vertical-align: top; }
 table.flow-data td.flow-click { color: #2563EB; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 table.flow-data td.flow-click:hover { background: #EFF6FF; }
-.flow-kv { display: grid; grid-template-columns: 150px 1fr; gap: 8px 16px; }
 .flow-kv .k { color: #64748B; }
 .flow-source-card { background: #F8FAFC; border-left: 3px solid #2563EB; border-radius: 0 6px 6px 0; padding: 12px; margin-bottom: 8px; }
 .flow-source-meta { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #64748B; font-weight: 600; margin-bottom: 4px; }
@@ -104,11 +108,49 @@ table.flow-data td.flow-click:hover { background: #EFF6FF; }
 .flow-sheet-f { padding: 16px 24px; border-top: 1px solid #E2E8F0; display: flex; gap: 8px; }
 .flow-sheet-f .flow-btn { flex: 1; white-space: nowrap; }
 input.flow-text, select.flow-text { width: 100%; border: 1px solid #E2E8F0; border-radius: 6px; padding: 8px 10px; font: inherit; }
-input.flow-text:focus { outline: 2px solid #2563EB; outline-offset: 1px; }
+input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outline-offset: 1px; }
+.flow-kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 16px; align-items: center; }
+.flow-cell-edit { display: flex; flex-direction: column; gap: 8px; min-width: 160px; }
+.flow-line-no { width: 56px; }
+.flow-scan-wrap { max-width: 800px; margin: 0 auto; }
+.flow-card-h { padding: 16px; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.flow-card-h h3 { margin: 0; font-size: 14px; font-weight: 600; color: #0F172A; letter-spacing: -0.01em; }
+.flow-doc-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #E2E8F0; min-height: 52px; }
+.flow-doc-row:last-child { border-bottom: 0; }
+.flow-doc-row:hover { background: #F8FAFC; }
+.flow-doc-file { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; cursor: pointer; border-radius: 6px; padding: 4px 0; background: transparent; border: 0; text-align: left; font: inherit; }
+.flow-doc-file:focus-visible { outline: 2px solid #2563EB; outline-offset: 2px; }
+.flow-doc-hint { font-size: 11px; color: #64748B; font-weight: 400; margin-top: 2px; }
+.flow-doc-icon { width: 28px; height: 28px; border-radius: 6px; background: #FEF2F2; color: #B91C1C; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 9px; font-weight: 700; letter-spacing: 0.04em; }
+.flow-doc-name { font-weight: 500; color: #0F172A; line-height: 1.35; overflow-wrap: anywhere; }
+.flow-doc-aside { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; min-width: 196px; }
+.flow-doc-state { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748B; white-space: nowrap; }
+.flow-doc-state.is-processing { color: #2563EB; font-weight: 500; }
+.flow-spinner { width: 14px; height: 14px; border: 2px solid #BFDBFE; border-top-color: #2563EB; border-radius: 50%; animation: flow-spin .7s linear infinite; }
+.flow-check { width: 16px; height: 16px; border-radius: 50%; background: #DCFCE7; color: #166534; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+.flow-scan-summary { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid #E2E8F0; }
+.flow-scan-summary.is-warn { background: #FEF9C3; color: #854D0E; }
+.flow-scan-summary .msg { flex: 1; }
+.flow-type-select { min-width: 196px; border-radius: 8px; padding: 4px 28px 4px 10px; font-size: 12px; font-weight: 600; border: 1px solid #CBD5E1; background: #F1F5F9; color: #64748B; appearance: auto; }
+.flow-type-select.is-info { background: #EFF6FF; color: #2563EB; }
+.flow-type-select.is-warn { background: #FEF9C3; color: #854D0E; }
+.flow-viewer { width: min(920px, 100%); height: min(820px, calc(100vh - 48px)); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; display: flex; flex-direction: column; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
+.flow-viewer-h { padding: 16px 24px; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; gap: 12px; }
+.flow-viewer-h h2 { margin: 0; font-size: 16px; }
+.flow-viewer-tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.flow-viewer-zoom { font-variant-numeric: tabular-nums; color: #64748B; font-size: 12px; font-weight: 600; min-width: 40px; text-align: center; }
+.flow-viewer-b { flex: 1; overflow: auto; background: #F1F5F9; display: flex; justify-content: center; align-items: flex-start; padding: 24px; }
+.flow-preview-frame { background: #fff; width: 100%; min-height: 640px; border: 1px solid #E2E8F0; transform-origin: top center; }
+@keyframes flow-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .flow-spinner { animation: none; }
+}
 .flow-modal-back { position: fixed; inset: 0; background: rgba(15,23,42,.4); display: flex; align-items: center; justify-content: center; z-index: 1060; padding: 24px; }
 .flow-modal { width: min(560px, 100%); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 24px; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
 .flow-matched { padding: 8px 0; border-bottom: 1px solid #E2E8F0; display: flex; justify-content: space-between; gap: 12px; align-items: center; }
 .flow-matched:last-child { border-bottom: 0; }
+.flow-matched-meta { display:flex; flex-direction:column; align-items:flex-end; gap:2px; min-width:0; }
+.flow-matched-source { font-size:12px; color:#64748B; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .flow-field-row { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr auto; gap: 12px; padding: 10px 12px; border-bottom: 1px solid #E2E8F0; align-items: center; }
 .flow-field-row:last-child { border-bottom: 0; }
 @media (max-width: 900px) {
@@ -163,7 +205,7 @@ def flow_stepper(active: str, *, skip_diffs: bool = False) -> object:
         if index == active_index:
             cls += " is-active"
         if key == "diffs" and skip_diffs and active == "draft":
-            cls = "flow-step is-done"
+            cls = "flow-step is-skip"
             suffix = f" · {t('flow.step_diffs_none')}"
         children.append(
             Div(
@@ -175,6 +217,41 @@ def flow_stepper(active: str, *, skip_diffs: bool = False) -> object:
         if index < len(FLOW_STEP_ORDER) - 1:
             children.append(Div(cls="flow-step-line"))
     return Div(*children, cls="flow-stepper")
+
+
+def flow_meta_bar(*, packet_label: str = "") -> object:
+    """Render packet identity and the human-in-the-loop reminder pill.
+
+    Args:
+        packet_label: Optional packet id and procedure text.
+
+    Returns:
+        FastHTML bar shown above the stepper on every flow screen.
+    """
+
+    meta = packet_label.strip() or t("flow.nav_packet_pending")
+    return Div(
+        Span(meta, cls="flow-nav-meta"),
+        Span(t("flow.nav_pill"), cls="flow-nav-pill"),
+        cls="flow-meta-bar",
+    )
+
+
+def flow_packet_label(*, job_id: str = "", procedure: str = "") -> str:
+    """Return the nav meta line for a flow job.
+
+    Args:
+        job_id: Batch job identifier when known.
+        procedure: Localized procedure label.
+
+    Returns:
+        Short packet + procedure string.
+    """
+
+    procedure_text = procedure.strip() or t("flow.nav_procedure")
+    if job_id:
+        return f"{job_id} · {procedure_text}"
+    return procedure_text
 
 
 def flow_footer(*children: object) -> object:

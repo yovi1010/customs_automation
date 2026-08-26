@@ -12,7 +12,6 @@ from fasthtml.common import (
     Input,
     P,
     Span,
-    Strong,
     Table,
     Tbody,
     Td,
@@ -21,11 +20,13 @@ from fasthtml.common import (
     Tr,
 )
 
-from app.i18n import get_lang, t
+from app.i18n import t
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_banner,
     flow_footer,
+    flow_meta_bar,
+    flow_packet_label,
     flow_stepper,
     flow_styles,
     source_card,
@@ -49,6 +50,18 @@ def _matrix_value(matrix: object, field_key: str) -> str:
     return ""
 
 
+def _reviewed_value(reviewed_values: dict[str, str], field_key: str) -> str:
+    return str(reviewed_values.get(field_key) or "")
+
+
+def _display_value(
+    matrix: object,
+    reviewed_values: dict[str, str],
+    field_key: str,
+) -> str:
+    return _reviewed_value(reviewed_values, field_key) or _matrix_value(matrix, field_key)
+
+
 def _money(value: object) -> str:
     try:
         return f"{float(value):,.2f}".replace(",", " ")
@@ -56,16 +69,75 @@ def _money(value: object) -> str:
         return "—"
 
 
-def _kv(label: str, *value: object) -> tuple[object, object]:
-    return Div(label, cls="k"), Div(*value)
+def _draft_input(
+    job_id: str,
+    field_key: str,
+    value: str,
+    *,
+    extra_cls: str = "",
+    placeholder: str = "",
+) -> object:
+    """Plain text input that persists on blur without swapping the draft body."""
+
+    return Input(
+        cls=f"flow-text {extra_cls}".strip(),
+        name="value",
+        value=value or "",
+        placeholder=placeholder,
+        hx_post=f"/batch/flow/{job_id}/draft/field",
+        hx_trigger="change, blur",
+        hx_vals=f'{{"field_key": "{field_key}"}}',
+        hx_target="#flow-draft-save-status",
+        hx_swap="innerHTML",
+        hx_include="this",
+    )
 
 
-def render_flow_draft_pending(job_id: str) -> object:
+def _goods_input(
+    job_id: str,
+    line_number: int,
+    field: str,
+    value: str,
+    *,
+    extra_cls: str = "",
+) -> object:
+    return Input(
+        cls=f"flow-text {extra_cls}".strip(),
+        name="value",
+        value=value or "",
+        hx_post=f"/batch/flow/{job_id}/line/{line_number}/goods",
+        hx_trigger="change, blur",
+        hx_vals=f'{{"field": "{field}"}}',
+        hx_target="#flow-draft-save-status",
+        hx_swap="innerHTML",
+        hx_include="this",
+    )
+
+
+def _kv_input(
+    job_id: str,
+    label: str,
+    field_key: str,
+    value: str,
+    extra: object = None,
+) -> tuple[object, object]:
+    return (
+        Div(label, cls="k"),
+        Div(_draft_input(job_id, field_key, value), extra, style="display:flex;align-items:center;gap:6px"),
+    )
+
+
+def render_flow_draft_pending(job_id: str, error_message: str = "") -> object:
     """Render the polling placeholder while decisions are computed."""
 
+    banner = (
+        flow_banner(error_message, "err")
+        if error_message
+        else flow_banner(t("flow.draft_pending"), "info")
+    )
     return Div(
         Div(
-            flow_banner(t("flow.draft_pending"), "info"),
+            banner,
             cls="flow-stage",
             style="padding-top:0",
         ),
@@ -77,24 +149,92 @@ def render_flow_draft_pending(job_id: str) -> object:
     )
 
 
-def _line_row(job_id: str, item: object) -> object:
+def _duty_cell(item: object) -> object:
+    duty_rate = getattr(item, "duty_rate", None)
+    proof = str(getattr(item, "proof_of_origin", "") or "")
+    if duty_rate is None:
+        return Span(
+            t("flow.draft_duty_unknown"),
+            " ",
+            flow_badge(t("flow.draft_duty_unknown"), "muted"),
+        )
+    if float(duty_rate) == 0 and "atr" in proof.lower():
+        return Div(
+            "0% с A.TR ",
+            flow_badge(t("flow.draft_duty_unknown"), "muted"),
+        )
+    return f"{duty_rate:g}%"
+
+
+def _line_row(
+    job_id: str,
+    item: object,
+    *,
+    matrix: object,
+    reviewed_values: dict[str, str],
+    flagged: bool,
+    diffs_seen: bool,
+) -> object:
     line_number = int(getattr(item, "line_number", 0) or 0)
     quantity = getattr(item, "quantity", None)
     unit = getattr(item, "unit", "") or ""
-    quantity_text = f"{quantity:g} {unit}".strip() if quantity is not None else "—"
+    quantity_text = f"{quantity:g} {unit}".strip() if quantity is not None else ""
     origin = str(getattr(item, "origin_country", "") or "—")
     customs_value = getattr(item, "customs_value", None)
     currency = str(getattr(item, "currency", "") or "EUR")
-    duty_rate = getattr(item, "duty_rate", None)
-    duty_text = f"{duty_rate:g}%" if duty_rate is not None else t("flow.draft_duty_unknown")
+    packages = _display_value(matrix, reviewed_values, "package.package_count")
+    net = _display_value(matrix, reviewed_values, "package.net_weight")
+    gross = _display_value(matrix, reviewed_values, "package.gross_weight")
     sheet_attrs = {
         "hx_target": "#flow-sheet",
         "hx_swap": "outerHTML",
     }
+    pkg_chip = None
+    gross_chip = None
+    if diffs_seen:
+        pkg_chip = flow_badge(
+            t("flow.draft_chip_unconfirmed_packages") if flagged else t("flow.draft_chip_from_invoice"),
+            "warn" if flagged else "ok",
+        )
+        gross_chip = flow_badge(
+            t("flow.draft_chip_unconfirmed_gross") if flagged else t("flow.draft_chip_from_packing"),
+            "warn" if flagged else "ok",
+        )
     return Tr(
-        Td(str(line_number)),
-        Td(str(getattr(item, "description", "") or "")),
-        Td(quantity_text),
+        Td(_goods_input(job_id, line_number, "line_number", str(line_number), extra_cls="flow-line-no")),
+        Td(
+            _goods_input(
+                job_id,
+                line_number,
+                "description",
+                str(getattr(item, "description", "") or ""),
+            )
+        ),
+        Td(
+            Div(
+                _draft_input(
+                    job_id,
+                    "package.package_count",
+                    packages,
+                    placeholder=t("flow.draft_packages"),
+                ),
+                _draft_input(
+                    job_id,
+                    "package.net_weight",
+                    net or quantity_text,
+                    placeholder=t("flow.draft_net"),
+                ),
+                _draft_input(
+                    job_id,
+                    "package.gross_weight",
+                    gross,
+                    placeholder=t("flow.draft_gross"),
+                ),
+                pkg_chip,
+                gross_chip,
+                cls="flow-cell-edit",
+            )
+        ),
         Td(
             taric_code_html(getattr(item, "taric_code", None)),
             cls="flow-click",
@@ -113,7 +253,7 @@ def _line_row(job_id: str, item: object) -> object:
             hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
             **sheet_attrs,
         ),
-        Td(duty_text),
+        Td(_duty_cell(item)),
     )
 
 
@@ -125,6 +265,8 @@ def render_flow_draft_body(
     worksheet: object | None,
     flagged: bool,
     lodging_office: str,
+    reviewed_values: dict[str, str] | None = None,
+    diffs_seen: bool = False,
 ) -> object:
     """Render the draft body: summary cards, line table, footer.
 
@@ -135,34 +277,67 @@ def render_flow_draft_body(
         worksheet: ``DeclarationValuationWorksheet`` or None.
         flagged: Whether the reviewer proceeded with flagged differences.
         lodging_office: Currently configured lodging customs office.
+        reviewed_values: Overlay of ``CORRECT_FACT`` values.
+        diffs_seen: Whether the diffs screen ran for this job.
 
     Returns:
         FastHTML div with id ``flow-draft-body``.
     """
 
-    intro = (
-        flow_banner(t("flow.draft_banner_flagged"), "warn")
-        if flagged
-        else flow_banner(t("flow.draft_banner_info"), "info")
-    )
+    values = reviewed_values or {}
+    banners: list[object] = []
+    if flagged:
+        banners.append(flow_banner(t("flow.draft_banner_flagged"), "warn"))
+    elif diffs_seen:
+        banners.append(flow_banner(t("flow.draft_banner_resolved"), "ok"))
+    else:
+        banners.append(flow_banner(t("flow.draft_banner_info"), "info"))
+    if not (lodging_office or "").strip():
+        banners.append(flow_banner(t("flow.draft_banner_lodging"), "warn"))
+
     shipment = getattr(worksheet, "shipment", None)
     freight = getattr(shipment, "freight_to_eu_border", None) if shipment else None
     insurance = getattr(shipment, "insurance_cost", None) if shipment else None
-    invoice_total = _matrix_value(matrix, "invoice.total_amount")
-    currency = _matrix_value(matrix, "currency.transaction_currency") or "EUR"
+    invoice_total = _display_value(matrix, values, "invoice.total_amount")
+    currency = _display_value(matrix, values, "currency.transaction_currency") or "EUR"
+    freight_text = _display_value(matrix, values, "valuation.freight_amount")
+    if not freight_text and freight is not None:
+        freight_text = f"{currency} {_money(freight)}"
+    insurance_text = _display_value(matrix, values, "valuation.insurance_amount")
+    insurance_missing = not insurance_text and insurance is None
+    if not insurance_text and insurance is not None:
+        insurance_text = f"{currency} {_money(insurance)}"
+
+    seller_chip = None
+    if diffs_seen:
+        seller_chip = flow_badge(
+            t("flow.draft_chip_unconfirmed_name") if flagged else t("flow.draft_chip_from_atr"),
+            "warn" if flagged else "ok",
+        )
+
+    procedure = _reviewed_value(values, "flow.procedure") or t("flow.nav_procedure")
+    invoice_ref = _reviewed_value(values, "flow.invoice_ref")
+    declarant = _reviewed_value(values, "flow.declarant")
 
     cards = Div(
         Div(
             Div(t("flow.draft_card_shipment"), cls="flow-label"),
             Div(
-                *_kv(t("flow.draft_incoterm"), _matrix_value(matrix, "incoterm.code") or "—"),
-                *_kv(
-                    t("flow.draft_transport"),
-                    _matrix_value(matrix, "transport.vessel_or_vehicle")
-                    or _matrix_value(matrix, "transport.mode")
-                    or "—",
+                *_kv_input(job_id, t("flow.draft_procedure"), "flow.procedure", procedure),
+                *_kv_input(job_id, t("flow.draft_invoice_ref"), "flow.invoice_ref", invoice_ref),
+                *_kv_input(
+                    job_id,
+                    t("flow.draft_incoterm"),
+                    "incoterm.code",
+                    _display_value(matrix, values, "incoterm.code"),
                 ),
-                *_kv(t("flow.draft_goods"), _matrix_value(matrix, "goods.description") or "—"),
+                *_kv_input(
+                    job_id,
+                    t("flow.draft_transport"),
+                    "transport.vessel_or_vehicle",
+                    _display_value(matrix, values, "transport.vessel_or_vehicle")
+                    or _display_value(matrix, values, "transport.mode"),
+                ),
                 cls="flow-kv",
                 style="margin-top:8px",
             ),
@@ -171,8 +346,20 @@ def render_flow_draft_body(
         Div(
             Div(t("flow.draft_card_parties"), cls="flow-label"),
             Div(
-                *_kv(t("flow.draft_exporter"), _matrix_value(matrix, "party.seller") or "—"),
-                *_kv(t("flow.draft_importer"), _matrix_value(matrix, "party.buyer") or "—"),
+                *_kv_input(
+                    job_id,
+                    t("flow.draft_exporter"),
+                    "party.seller",
+                    _display_value(matrix, values, "party.seller"),
+                    seller_chip,
+                ),
+                *_kv_input(
+                    job_id,
+                    t("flow.draft_importer"),
+                    "party.buyer",
+                    _display_value(matrix, values, "party.buyer"),
+                ),
+                *_kv_input(job_id, t("flow.draft_declarant"), "flow.declarant", declarant),
                 cls="flow-kv",
                 style="margin-top:8px",
             ),
@@ -181,21 +368,33 @@ def render_flow_draft_body(
         Div(
             Div(t("flow.draft_card_values"), cls="flow-label"),
             Div(
-                *_kv(t("flow.draft_invoice_value"), invoice_total or "—"),
-                *_kv(
+                *_kv_input(
+                    job_id,
+                    t("flow.draft_invoice_value"),
+                    "invoice.total_amount",
+                    invoice_total,
+                ),
+                *_kv_input(
+                    job_id,
                     t("flow.draft_freight"),
-                    f"{currency} {_money(freight)}" if freight is not None else "—",
+                    "valuation.freight_amount",
+                    freight_text,
                 ),
-                *_kv(
+                *_kv_input(
+                    job_id,
                     t("flow.draft_insurance"),
-                    f"{currency} {_money(insurance)}"
-                    if insurance is not None
-                    else Span(
-                        "— ",
-                        flow_badge(t("flow.draft_insurance_missing"), "warn"),
-                    ),
+                    "valuation.insurance_amount",
+                    insurance_text,
+                    flow_badge(t("flow.draft_insurance_missing"), "warn")
+                    if insurance_missing
+                    else None,
                 ),
-                *_kv(t("flow.draft_office"), lodging_office or "—"),
+                *_kv_input(
+                    job_id,
+                    t("flow.draft_office"),
+                    "lodging_office",
+                    lodging_office,
+                ),
                 cls="flow-kv",
                 style="margin-top:8px",
             ),
@@ -218,25 +417,34 @@ def render_flow_draft_body(
                     Th(t("flow.draft_col_duty")),
                 )
             ),
-            Tbody(*(_line_row(job_id, item) for item in items)),
+            Tbody(
+                *(
+                    _line_row(
+                        job_id,
+                        item,
+                        matrix=matrix,
+                        reviewed_values=values,
+                        flagged=flagged,
+                        diffs_seen=diffs_seen,
+                    )
+                    for item in items
+                )
+            ),
             cls="flow-data",
         ),
         cls="flow-card",
         style="overflow:auto",
     )
 
+    back_href = f"/batch/flow/{job_id}/diffs" if diffs_seen else "/batch/flow/scan"
+    back_label = t("flow.draft_back_diffs") if diffs_seen else t("flow.draft_back_scan")
     footer = flow_footer(
         Span(t("flow.draft_footer_hint"), cls="flow-hint"),
+        Span(id="flow-draft-save-status", cls="flow-hint"),
         Div(cls="flow-spacer"),
         A(
-            t("flow.draft_full_declaration"),
-            href=f"/batch/flow/{job_id}/declaration",
-            cls="flow-btn flow-btn-secondary",
-            style="text-decoration:none",
-        ),
-        A(
-            t("flow.draft_excel"),
-            href=f"/batch/export/{job_id}/excel",
+            back_label,
+            href=back_href,
             cls="flow-btn flow-btn-secondary",
             style="text-decoration:none",
         ),
@@ -253,7 +461,7 @@ def render_flow_draft_body(
         Div(
             H1(t("flow.draft_title")),
             P(t("flow.draft_lead"), cls="flow-lead"),
-            intro,
+            *banners,
             cards,
             table,
             P(t("flow.draft_atr_note"), cls="flow-muted", style="margin-top:12px"),
@@ -265,17 +473,29 @@ def render_flow_draft_body(
     )
 
 
-def render_flow_draft_page(job_id: str, body: object) -> object:
+def render_flow_draft_page(
+    job_id: str,
+    body: object,
+    *,
+    skip_diffs: bool = False,
+) -> object:
     """Render the full draft screen shell (screen 4)."""
 
     return Div(
         flow_styles(),
-        flow_stepper("draft"),
+        flow_meta_bar(packet_label=flow_packet_label(job_id=job_id)),
+        flow_stepper("draft", skip_diffs=skip_diffs),
         body,
         Div(id="flow-sheet", cls="flow-sheet"),
         Div(id="flow-modal"),
         id="flow-root",
     )
+
+
+def render_draft_save_status() -> object:
+    """Tiny HTMX fragment confirming an inline save without re-rendering."""
+
+    return Span(t("flow.draft_save_ok"), cls="flow-hint")
 
 
 def _sheet_shell(
@@ -381,7 +601,7 @@ def render_taric_sheet(
                 Input(type="hidden", name="kind", value="taric"),
                 P(t("flow.sheet_taric_manual_note"), cls="flow-muted", style="margin-top:8px"),
                 Button(
-                    t("flow.sheet_apply"),
+                    t("flow.sheet_apply_taric"),
                     type="submit",
                     cls="flow-btn flow-btn-primary",
                     style="margin-top:8px",
@@ -427,7 +647,7 @@ def render_origin_sheet(job_id: str, item: object) -> object:
                 Input(cls="flow-text", name="value", value=origin if origin != "—" else ""),
                 Input(type="hidden", name="kind", value="origin"),
                 Button(
-                    t("flow.sheet_apply"),
+                    t("flow.sheet_apply_origin"),
                     type="submit",
                     cls="flow-btn flow-btn-primary",
                     style="margin-top:8px",

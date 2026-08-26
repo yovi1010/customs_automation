@@ -545,7 +545,9 @@ class ValuationExtractorMixin:
         window = line[start:end]
         if self._MEASUREMENT_CONTEXT_RE.search(window):
             return True
-        return currency in {"KG", "KGM"}
+        if self._EXPLICIT_CURRENCY_LABEL_RE.search(window):
+            return False
+        return currency in {"KG", "KGS", "KGM"}
 
     @classmethod
     def _amount_span_is_slash_ratio(cls, text: str, start: int, end: int) -> bool:

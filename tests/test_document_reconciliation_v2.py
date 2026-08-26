@@ -553,6 +553,41 @@ def test_reconciler_ignores_cmr_footer_when_rechnung_has_freight_signals():
     assert bundle.documents[0].role == DocumentRole.SUPPORTING_TRANSPORT
 
 
+def test_reconciler_classifies_bill_of_landing_filename_as_bill_of_lading():
+    """The common Bill_of_Landing filename must not fall through to freight invoice."""
+
+    text = """
+    OCEAN VESSEL: MSC OSCAR
+    VOYAGE NUMBER: 024W
+    PORT OF LOADING: SHANGHAI
+    PORT OF DISCHARGE: VARNA
+    FREIGHT PREPAID USD 1,250.00
+    SHIPPER: ACME LTD
+    CONSIGNEE: BALKAN POLYMERS AD
+    CONTAINER NO: ABCD1234567
+    """
+    freight_named = DocumentReconciler().reconcile_text(
+        text,
+        filename="ocean_freight.pdf",
+        source_type="synthetic_ocr",
+    )
+    landing_named = DocumentReconciler().reconcile_text(
+        text,
+        filename="Bill_of_Landing.pdf",
+        source_type="synthetic_ocr",
+    )
+
+    assert freight_named.documents[0].document_type == DocumentType.FREIGHT_INVOICE
+    assert landing_named.documents[0].document_type == DocumentType.BILL_OF_LADING
+    assert landing_named.documents[0].role == DocumentRole.SUPPORTING_TRANSPORT
+    assert landing_named.declaration_facts.transport.port_of_loading is not None
+    assert landing_named.declaration_facts.transport.port_of_loading.value == "SHANGHAI"
+    assert landing_named.declaration_facts.transport.port_of_discharge is not None
+    assert landing_named.declaration_facts.transport.port_of_discharge.value == "VARNA"
+    assert landing_named.declaration_facts.transport.voyage is not None
+    assert landing_named.declaration_facts.transport.voyage.value == "024W"
+
+
 def test_reconciler_extracts_invoice_header_table_number_and_date():
     """Mistral OCR can emit German invoice header labels and values as two rows."""
 

@@ -12,6 +12,7 @@ and net weight, packages, and origin.
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentRole,
     DocumentShipmentLinkage,
+    DocumentType,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReport,
@@ -249,9 +251,71 @@ def _normalize_currency(value: object) -> str:
         return ""
     return normalized
 
+_AMOUNT_ONLY_DESCRIPTION_RE = re.compile(
+    r"^\s*[\d\s.,]+\s*(?:EUR|EURO|USD|GBP|BGN|TRY|CHF|CAD|JPY|CNY|RON|"
+    r"PLN|SEK|NOK|DKK|ЛВ\.?)\s*$",
+    re.IGNORECASE,
+)
+_PARTY_SEAL_VALUE_RE = re.compile(r"^\s*seal\s*:?\s*\d+\s*$", re.IGNORECASE)
+_PARTY_CAPTION_PREFIX_RE = re.compile(
+    r"^(?:(?:\d+\s*)?(?:g[öo]nderen|alacak|al[ıi]c[ıi]|absender|"
+    r"empfänger|empfaenger|consignee|consignor|sender|shipper|carrier|"
+    r"exporter|importer)\s+)?"
+    r"\(?\s*(?:name|isim|ad)\s*,?\s*(?:add?ress?e?|anschrift|adres(?:i)?)\s*,?\s*"
+    r"(?:country|land|memleket(?:i)?|[üu]lke)\s*\)?\s*",
+    re.IGNORECASE,
+)
+_PARTY_BOILERPLATE_RE = re.compile(
+    r"(?:shipper'?s\s+)?load\s*,?\s*stow|"
+    r"['\"]?s\s+load\s*,?\s*stow|"
+    r"said\s+to\s+(?:weigh|contain)",
+    re.IGNORECASE,
+)
+_PARTY_VAT_ONLY_RE = re.compile(
+    r"^\s*(?:ддс|dds|vat|vkn|eik)\s*\.?\s*(?:no|nr|number|#)?\s*:?\s*[a-z]{0,3}\d{5,}\s*$",
+    re.IGNORECASE,
+)
+_NON_COMPARABLE_PARTY_OPTION_TYPES = {
+    DocumentType.FREIGHT_INVOICE,
+    DocumentType.SERVICE_INVOICE,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.AIR_WAYBILL,
+    DocumentType.TRANSPORT_DOCUMENT,
+}
+_NON_COMPARABLE_CURRENCY_OPTION_TYPES = {
+    DocumentType.FREIGHT_INVOICE,
+    DocumentType.SERVICE_INVOICE,
+    DocumentType.PACKING_LIST,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.AIR_WAYBILL,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.CMR,
+}
+
+
+def _clean_party_display(value: object) -> str:
+    display = _normalized_text_value(value)
+    cleaned = _PARTY_CAPTION_PREFIX_RE.sub("", display, count=1).strip(" ,.;:-()")
+    if not cleaned or _PARTY_SEAL_VALUE_RE.fullmatch(cleaned):
+        return ""
+    if _PARTY_BOILERPLATE_RE.search(cleaned) or _PARTY_VAT_ONLY_RE.fullmatch(cleaned):
+        return ""
+    return cleaned
+
+
+def _normalize_goods_description(value: object) -> str:
+    text = _normalize_text(value)
+    display = _normalized_text_value(value)
+    if not text or _AMOUNT_ONLY_DESCRIPTION_RE.fullmatch(display):
+        return ""
+    return text
+
 
 def _party_spec_normalizer(value: object) -> str:
-    return _normalize_text(value)
+    cleaned = _clean_party_display(value)
+    if not cleaned:
+        return ""
+    return _normalize_text(cleaned)
 
 
 _FIELD_SPECS: tuple[_FieldSpec, ...] = (
@@ -276,7 +340,7 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
         label_en="Goods description",
         label_bg="Описание на стоките",
         source_keys=("goods.description",),
-        normalizer=_normalize_text,
+        normalizer=_normalize_goods_description,
         issue_prefixes=("semantic_goods_conflict", "line_item_mismatch"),
         conservative=True,
     ),
@@ -310,7 +374,7 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
         field_key="invoice.total_amount",
         label_en="Invoice value",
         label_bg="Стойност на фактурата",
-        source_keys=("invoice.total_amount",),
+        source_keys=("invoice.total_amount", "invoice.goods_value"),
         normalizer=_normalize_amount,
         issue_prefixes=("value_mismatch", "total_scope_mismatch"),
         numeric_tolerance=_VALUE_TOLERANCE,
@@ -327,9 +391,14 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
         field_key="package.gross_weight",
         label_en="Gross weight",
         label_bg="Бруто тегло",
-        source_keys=("package.gross_weight",),
+        source_keys=("package.gross_weight", "goods.gross_weight"),
         normalizer=_normalize_weight,
-        issue_prefixes=("weight_mismatch:gross_weight",),
+        issue_prefixes=(
+            "weight_mismatch:gross_weight",
+            "weight_mismatch:net_exceeds_gross",
+            "weight_scope_mismatch:gross_weight",
+            "weight_source_gap:gross_weight",
+        ),
         numeric_tolerance=_WEIGHT_TOLERANCE,
         numeric_value=_weight_kg_from_value,
     ),
@@ -337,9 +406,14 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
         field_key="package.net_weight",
         label_en="Net weight",
         label_bg="Нето тегло",
-        source_keys=("package.net_weight",),
+        source_keys=("package.net_weight", "goods.net_weight"),
         normalizer=_normalize_weight,
-        issue_prefixes=("weight_mismatch:net_weight",),
+        issue_prefixes=(
+            "weight_mismatch:net_weight",
+            "weight_mismatch:net_exceeds_gross",
+            "weight_scope_mismatch:net_weight",
+            "weight_source_gap:net_weight",
+        ),
         numeric_tolerance=_WEIGHT_TOLERANCE,
         numeric_value=_weight_kg_from_value,
     ),
@@ -398,7 +472,10 @@ def build_packet_comparison_matrix(
         Ordered, deterministic comparison matrix for the diffs screen.
     """
 
-    observations = _collect_observations(bundle, include_alternatives=False)
+    # Include alternatives so disagreeing packing-list / CMR / B/L masses remain
+    # selectable on the diffs screen. Current-shipment gating still happens in
+    # filter_checklist_observations when entity linkages are present.
+    observations = _collect_observations(bundle, include_alternatives=True)
     issue_ids = [issue.issue_id for issue in (consistency_report.issues if consistency_report else [])]
     primary_documents = {
         record.filename
@@ -453,6 +530,7 @@ def _build_field(
             for observation in observations
             if _canonical_field_key(observation.field_key) in spec.source_keys
             and spec.normalizer(observation.value)
+            and _observation_usable_for_spec(spec, observation)
         ],
         primary_documents=primary_documents,
         source_linkages=source_linkages,
@@ -475,13 +553,28 @@ def _build_field(
 
     groups = _group_observations(spec, field_observations)
     is_mismatch = len(groups) > 1 and (not spec.conservative or bool(related_issue_ids))
+    if (
+        not is_mismatch
+        and related_issue_ids
+        and spec.field_key in {"package.gross_weight", "package.net_weight"}
+    ):
+        # Singleton wrong masses (CMR caption, B/L-only while packing list
+        # exists, or net > gross) must still open a reviewer choice.
+        is_mismatch = True
+        if len(groups) == 1 and any(
+            issue_id.startswith("weight_source_gap:")
+            or issue_id.startswith("weight_mismatch:net_exceeds_gross")
+            for issue_id in related_issue_ids
+        ):
+            # Keep the extracted value as one option and mark it for review.
+            pass
     suggested_key = _suggested_group_key(
         groups,
         primary_documents,
         field_key=spec.field_key,
     )
 
-    sources = _sources_from_groups(groups, suggested_key if is_mismatch else "")
+    sources = _sources_from_groups(spec, groups, suggested_key if is_mismatch else "")
     field = PacketComparisonField(
         field_key=spec.field_key,
         label_en=spec.label_en,
@@ -500,8 +593,21 @@ def _build_field(
         field.options = _options_from_groups(spec, groups, suggested_key, primary_documents)
         field.suggested_option_id = f"{spec.field_key}:{suggested_key}"
     else:
-        field.agreed_value = _display_value(groups[suggested_key][0])
+        field.agreed_value = _display_value_for_spec(spec, groups[suggested_key][0])
     return field
+
+
+def _observation_usable_for_spec(
+    spec: _FieldSpec,
+    observation: _FactObservation,
+) -> bool:
+    """Return whether an observation may appear as a diffs-screen option."""
+
+    if spec.field_key in {"party.seller", "party.buyer"}:
+        return observation.source_document_type not in _NON_COMPARABLE_PARTY_OPTION_TYPES
+    if spec.field_key == "currency.transaction_currency":
+        return observation.source_document_type not in _NON_COMPARABLE_CURRENCY_OPTION_TYPES
+    return True
 
 
 def _group_observations(
@@ -571,8 +677,10 @@ def _group_party_observations(
 
     groups: list[tuple[object, list[_FactObservation]]] = []
     for observation in _sorted_observations(observations):
+        candidate = _clean_party_display(observation.value) or observation.value
         for representative, members in groups:
-            if party_identities_match(representative, observation.value):
+            compared = _clean_party_display(representative) or representative
+            if party_identities_match(compared, candidate):
                 members.append(observation)
                 break
         else:
@@ -610,9 +718,22 @@ def _suggested_group_key(
     stable key order.
     """
 
+    order_level_types = {
+        DocumentType.PACKING_LIST,
+        DocumentType.CMR,
+        DocumentType.COMMERCIAL_INVOICE,
+    }
+    packing_types = {DocumentType.PACKING_LIST}
+
     def rank(key: str) -> tuple[int, int, int, float, str]:
         members = groups[key]
         documents = {member.source_document for member in members}
+        packing_support = 1 if any(
+            member.source_document_type in packing_types for member in members
+        ) else 0
+        order_support = 1 if any(
+            member.source_document_type in order_level_types for member in members
+        ) else 0
         primary_support = 1 if documents & primary_documents else 0
         confidence = max((member.confidence for member in members), default=0.0)
         source_rank = max(
@@ -632,6 +753,7 @@ def _suggested_group_key(
 
 
 def _sources_from_groups(
+    spec: _FieldSpec,
     groups: dict[str, list[_FactObservation]],
     suggested_key: str,
 ) -> list[ComparisonSourceValue]:
@@ -660,7 +782,7 @@ def _sources_from_groups(
             ComparisonSourceValue(
                 source_document=document,
                 page_range=list(observation.page_range),
-                value_text=_display_value(observation),
+                value_text=_display_value_for_spec(spec, observation),
                 excerpt=_short_excerpt(observation.excerpt),
                 suggested=suggested,
             )
@@ -688,10 +810,29 @@ def _options_from_groups(
                 note = f"Supported by {len(documents)} documents."
             elif set(documents) & primary_documents:
                 note = "Supported by the primary invoice."
+        elif any(
+            member.source_document_type
+            in {
+                DocumentType.BILL_OF_LADING,
+                DocumentType.AIR_WAYBILL,
+                DocumentType.TRANSPORT_DOCUMENT,
+            }
+            for member in members
+        ) and any(
+            member.source_document_type
+            in {
+                DocumentType.PACKING_LIST,
+                DocumentType.CMR,
+                DocumentType.COMMERCIAL_INVOICE,
+            }
+            for other_members in groups.values()
+            for member in other_members
+        ):
+            note = "May be a larger consignment total than this order."
         options.append(
             ComparisonValueOption(
                 option_id=f"{spec.field_key}:{key}",
-                value_text=_display_value(members[0]),
+                value_text=_display_value_for_spec(spec, members[0]),
                 source_documents=documents,
                 suggested=suggested,
                 note=note,
@@ -702,3 +843,11 @@ def _options_from_groups(
 
 def _display_value(observation: _FactObservation) -> str:
     return _short_excerpt(_normalized_text_value(observation.value))
+
+
+def _display_value_for_spec(spec: _FieldSpec, observation: _FactObservation) -> str:
+    if spec.field_key.startswith("party."):
+        cleaned = _clean_party_display(observation.value)
+        if cleaned:
+            return _short_excerpt(cleaned)
+    return _display_value(observation)

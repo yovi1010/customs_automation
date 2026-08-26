@@ -11,6 +11,8 @@ from app.pages.batch_flow.scan import source_filename
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_footer,
+    flow_meta_bar,
+    flow_packet_label,
     flow_stepper,
     flow_styles,
 )
@@ -110,6 +112,45 @@ def _conflict_card(job_id: str, field_item: object) -> object:
     )
 
 
+def _matched_source_label(field_item: object) -> str:
+    sources = list(getattr(field_item, "sources", ()) or ())
+    if not sources:
+        return ""
+    documents = []
+    seen: set[str] = set()
+    for source in sources[:3]:
+        document = str(getattr(source, "source_document", "") or "").strip()
+        if not document or document in seen:
+            continue
+        seen.add(document)
+        documents.append(document)
+    if not documents:
+        return ""
+    return t("flow.diffs_match_source").format(source=", ".join(documents))
+
+
+def _matched_row(field_item: object) -> object:
+    value = str(
+        getattr(field_item, "agreed_value", "")
+        or (
+            getattr(field_item, "sources")[0].value_text
+            if getattr(field_item, "sources", None)
+            else ""
+        )
+    )
+    source_label = _matched_source_label(field_item)
+    return Div(
+        Span(_field_label(field_item)),
+        Div(
+            Span(value, cls="flow-mono"),
+            Span(source_label, cls="flow-matched-source") if source_label else None,
+            cls="flow-matched-meta",
+        ),
+        flow_badge(t("flow.diffs_match_badge"), "ok"),
+        cls="flow-matched",
+    )
+
+
 def _missing_card(field_item: object) -> object:
     label = _field_label(field_item)
     return Div(
@@ -119,13 +160,23 @@ def _missing_card(field_item: object) -> object:
             cls="flow-conflict-h",
         ),
         P(
-            t("flow.diffs_missing_note"),
+            t(_missing_note_key(field_item)),
             cls="flow-pad",
             style="padding-top:0;margin:0",
         ),
         cls="flow-card",
         style="overflow:hidden",
     )
+
+
+def _missing_note_key(field_item: object) -> str:
+    field_key = str(getattr(field_item, "field_key", "") or "")
+    return {
+        "invoice.total_amount": "flow.diffs_missing_note_invoice",
+        "package.gross_weight": "flow.diffs_missing_note_gross_weight",
+        "package.net_weight": "flow.diffs_missing_note_net_weight",
+        "package.package_count": "flow.diffs_missing_note_packages",
+    }.get(field_key, "flow.diffs_missing_note")
 
 
 def _unknown_document_card(job_id: str, card: UnknownDocumentCard) -> object:
@@ -179,6 +230,7 @@ def render_flow_diffs_body(
     job_id: str,
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+    error_message: str = "",
 ) -> object:
     """Render the diffs body partial (conflict cards, matched list, footer).
 
@@ -186,6 +238,7 @@ def render_flow_diffs_body(
         job_id: Batch job identifier.
         matrix: ``PacketComparisonMatrix`` with current selections.
         unknown_documents: Unrecognized documents awaiting a role choice.
+        error_message: Optional reviewer-facing error kept inside the body.
 
     Returns:
         FastHTML div with id ``flow-diffs-body`` for HTMX swaps.
@@ -227,25 +280,7 @@ def render_flow_diffs_body(
 
     matched_section = Div(
         Div(t("flow.diffs_matched_title"), cls="flow-label"),
-        *(
-            Div(
-                Span(_field_label(field_item)),
-                Span(
-                    str(
-                        getattr(field_item, "agreed_value", "")
-                        or (
-                            getattr(field_item, "sources")[0].value_text
-                            if getattr(field_item, "sources", None)
-                            else ""
-                        )
-                    ),
-                    cls="flow-mono",
-                ),
-                flow_badge(t("flow.diffs_match_badge"), "ok"),
-                cls="flow-matched",
-            )
-            for field_item in matched
-        ),
+        *(_matched_row(field_item) for field_item in matched),
         cls="flow-card flow-pad",
     )
 
@@ -263,8 +298,8 @@ def render_flow_diffs_body(
             cls="flow-btn flow-btn-ghost",
             hx_post=f"/batch/flow/{job_id}/proceed",
             hx_vals='{"mode": "flag"}',
-            hx_target="#flow-diffs-error",
-            hx_swap="innerHTML",
+            hx_target="#flow-diffs-body",
+            hx_swap="outerHTML",
         ),
         Button(
             t("flow.diffs_to_draft"),
@@ -273,8 +308,8 @@ def render_flow_diffs_body(
             title=t("flow.diffs_to_draft_blocked") if unresolved else "",
             hx_post=f"/batch/flow/{job_id}/proceed",
             hx_vals='{"mode": "resolve"}',
-            hx_target="#flow-diffs-error",
-            hx_swap="innerHTML",
+            hx_target="#flow-diffs-body",
+            hx_swap="outerHTML",
         ),
     )
 
@@ -297,7 +332,12 @@ def render_flow_diffs_body(
                 matched_section,
                 cls="flow-stack",
             ),
-            Div(id="flow-diffs-error"),
+            Div(
+                Div(P(error_message), cls="flow-banner flow-banner-err")
+                if error_message
+                else None,
+                id="flow-diffs-error",
+            ),
             cls="flow-stage",
         ),
         footer,
@@ -323,6 +363,7 @@ def render_flow_diffs_page(
 
     return Div(
         flow_styles(),
+        flow_meta_bar(packet_label=flow_packet_label(job_id=job_id)),
         flow_stepper("diffs"),
         render_flow_diffs_body(job_id, matrix, unknown_documents),
         id="flow-root",

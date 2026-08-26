@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Митнически асистент — пакет v3</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --nav: #1E293B;
+      --canvas: #F8FAFC;
+      --surface: #FFFFFF;
+      --border: #E2E8F0;
+      --ink: #0F172A;
+      --body: #334155;
+      --muted: #64748B;
+      --action: #2563EB;
+      --action-hover: #1D4ED8;
+      --ok-bg: #DCFCE7;
+      --ok-ink: #166534;
+      --warn-bg: #FEF9C3;
+      --warn-ink: #854D0E;
+      --err-bg: #FEE2E2;
+      --err-ink: #991B1B;
+      --info-bg: #EFF6FF;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      font: 14px/1.5 Inter, "Segoe UI", Roboto, sans-serif;
+      color: var(--body);
+      background: var(--canvas);
+    }
+    button, input, select { font: inherit; }
+    .mono { font-family: "JetBrains Mono", "SF Mono", monospace; }
+
+    .proto {
+      background: var(--nav);
+      color: #CBD5E1;
+      padding: 8px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .proto b { color: #fff; font-weight: 600; }
+    .proto-paths { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+    .chip {
+      border: 1px solid #334155;
+      background: transparent;
+      color: #E2E8F0;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .chip.is-on { background: #1E3A8A; border-color: var(--action); color: #fff; }
+
+    .nav {
+      background: var(--nav);
+      color: #F8FAFC;
+      min-height: 56px;
+      display: flex;
+      align-items: center;
+      padding: 0 24px;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; }
+    .nav-meta { color: #94A3B8; font-size: 12px; }
+    .nav-pill {
+      margin-left: auto;
+      background: #334155;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      color: #E2E8F0;
+    }
+
+    .stepper {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .step { display: flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 500; font-size: 13px; }
+    .step-num {
+      width: 22px; height: 22px; border-radius: 999px;
+      display: flex; align-items: center; justify-content: center;
+      line-height: 1;
+      font-size: 11px; font-weight: 700;
+      border: 1px solid var(--border);
+    }
+    .step.is-active { color: var(--ink); }
+    .step.is-active .step-num { background: var(--action); color: #fff; border-color: var(--action); }
+    .step.is-done { color: var(--ok-ink); }
+    .step.is-done .step-num { background: var(--ok-bg); border-color: #86EFAC; color: var(--ok-ink); }
+    .step.is-skip { color: var(--muted); }
+    .step-line { flex: 1; max-width: 48px; height: 1px; background: var(--border); }
+
+    .stage { max-width: 1120px; margin: 0 auto; padding: 24px; }
+    h1 { font-size: 24px; line-height: 1.2; font-weight: 700; color: var(--ink); margin: 0 0 8px; letter-spacing: -0.02em; }
+    h2 { font-size: 16px; font-weight: 600; color: var(--ink); margin: 0 0 8px; letter-spacing: -0.01em; }
+    .lead { margin: 0 0 24px; }
+    .label { font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .muted { color: var(--muted); }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 1px 2px 0 rgba(0,0,0,.05);
+    }
+    .pad { padding: 16px; }
+    .pad-lg { padding: 24px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+
+    .btn {
+      border: 0; border-radius: 6px; padding: 8px 14px;
+      font-weight: 600; cursor: pointer;
+    }
+    .btn-primary { background: var(--action); color: #fff; }
+    .btn-primary:hover { background: var(--action-hover); }
+    .btn-secondary { background: var(--surface); color: var(--ink); border: 1px solid var(--border); padding: 6px 14px; }
+    .btn-ghost { background: transparent; color: var(--action); padding: 6px 14px; }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+
+    .badge {
+      display: inline-flex; align-items: center;
+      border-radius: 999px; padding: 2px 8px;
+      font-size: 12px; font-weight: 600;
+    }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .badge-err { background: var(--err-bg); color: var(--err-ink); }
+    .badge-info { background: var(--info-bg); color: var(--action); }
+    .badge-muted { background: #F1F5F9; color: var(--muted); }
+
+    .banner {
+      border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; line-height: 1.5;
+    }
+    .banner-ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .banner-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .banner-err { background: var(--err-bg); color: var(--err-ink); }
+    .banner-info { background: var(--info-bg); color: #1E40AF; }
+
+    .drop { text-align: center; padding: 48px 24px; border: 1px dashed #CBD5E1; border-radius: 8px; background: var(--surface); }
+    .file-row {
+      display: flex; align-items: center; gap: 12px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+    }
+    .file-row:last-child { border-bottom: 0; }
+    .file-row.is-primary { background: #F8FAFC; }
+    .radio { accent-color: var(--action); width: 16px; height: 16px; }
+
+    .log-line {
+      display: grid; grid-template-columns: 64px 1fr auto;
+      gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border);
+    }
+    .log-line:last-child { border-bottom: 0; }
+    .log-line.is-pending { opacity: .4; }
+
+    .scan-wrap { max-width: 800px; margin: 0 auto; }
+    .card-h {
+      padding: 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card-h h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+    }
+    .doc-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      min-height: 52px;
+    }
+    .doc-row:last-child { border-bottom: 0; }
+    .doc-row:hover { background: #F8FAFC; }
+    .doc-file {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 0;
+      cursor: pointer;
+      border-radius: 6px;
+      padding: 4px 0;
+    }
+    .doc-file:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+    .doc-hint {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 400;
+      margin-top: 2px;
+    }
+    .doc-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      background: #FEF2F2;
+      color: #B91C1C;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .doc-name {
+      font-weight: 500;
+      color: var(--ink);
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .doc-aside {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-shrink: 0;
+      min-width: 168px;
+    }
+    .doc-state {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .doc-state.is-processing { color: var(--action); font-weight: 500; }
+    .doc-result { animation: pop-in .18s ease-out; }
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid #BFDBFE;
+      border-top-color: var(--action);
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+    }
+    .check {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--ok-bg);
+      color: var(--ok-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      animation: pop-in .18s ease-out;
+    }
+    .scan-summary {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+    }
+    .scan-summary.is-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .scan-summary.is-ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .scan-summary .msg { flex: 1; }
+    .scan-summary .btn { white-space: nowrap; }
+    .type-dd { position: relative; display: inline-block; }
+    .type-dd summary {
+      list-style: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 999px;
+      padding: 2px 8px 2px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      user-select: none;
+    }
+    .type-dd summary::-webkit-details-marker { display: none; }
+    .type-dd summary:focus-visible { outline: 2px solid var(--action); outline-offset: 1px; }
+    .type-dd[open] summary { border-color: #93C5FD; background: var(--info-bg); color: var(--action); }
+    .type-dd .chev {
+      width: 0; height: 0;
+      border-left: 4px solid transparent;
+      border-right: 4px solid transparent;
+      border-top: 5px solid currentColor;
+      opacity: .7;
+    }
+    .type-menu {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      z-index: 8;
+      min-width: 260px;
+      max-height: 280px;
+      overflow: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px;
+      box-shadow: 0 10px 15px -3px rgba(0,0,0,.1);
+    }
+    .type-option {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      color: var(--ink);
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .type-option:hover { background: #F8FAFC; }
+    .type-option.is-on { background: var(--info-bg); color: var(--action); }
+
+    .viewer {
+      width: min(920px, 100%);
+      height: min(820px, calc(100vh - 48px));
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 10px 15px -3px rgba(0,0,0,.1);
+    }
+    .viewer-h {
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .viewer-h h2 { margin: 0; font-size: 16px; }
+    .viewer-tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+    .viewer-zoom { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; font-weight: 600; min-width: 40px; text-align: center; }
+    .viewer-b {
+      flex: 1;
+      overflow: auto;
+      background: #F1F5F9;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 24px;
+    }
+    .paper {
+      background: #fff;
+      width: 560px;
+      min-height: 760px;
+      padding: 32px;
+      border: 1px solid var(--border);
+      box-shadow: 0 1px 2px 0 rgba(0,0,0,.05);
+      transform-origin: top center;
+      color: var(--ink);
+    }
+    .paper .kicker { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+    .paper h3 { font-size: 18px; margin: 8px 0 24px; }
+    .paper .meta { display: grid; grid-template-columns: 140px 1fr; gap: 8px 16px; font-size: 13px; }
+    .paper .meta span:first-child { color: var(--muted); }
+    .paper table { width: 100%; border-collapse: collapse; margin-top: 24px; font-size: 12px; }
+    .paper th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px 0; border-bottom: 1px solid var(--border); }
+    .paper td { padding: 8px 0; border-bottom: 1px solid var(--border); }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pop-in {
+      from { transform: scale(.72); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner, .check, .doc-result { animation: none; }
+    }
+
+    .conflict { overflow: hidden; }
+    .conflict-h { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
+    .compare {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      padding: 0 16px 12px;
+    }
+    .src-card {
+      border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; background: #F8FAFC;
+    }
+    .src-card.is-suggested { border-color: #93C5FD; background: var(--info-bg); }
+    .src-card .doc { font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .src-card .val { font-family: "JetBrains Mono", monospace; font-weight: 600; font-size: 15px; color: var(--ink); margin: 6px 0; }
+    .src-card .quote { font-size: 12px; font-style: italic; }
+    .choice {
+      display: flex; gap: 10px; align-items: flex-start;
+      padding: 12px 16px; border-top: 1px solid var(--border); cursor: pointer;
+    }
+    .choice:hover { background: #F8FAFC; }
+    .choice.is-picked { background: var(--info-bg); }
+    .choice .muted { font-size: 12px; }
+
+    table.data { width: 100%; border-collapse: collapse; }
+    table.data th {
+      text-align: left; font-size: 12px; font-weight: 600; color: var(--muted);
+      background: #F8FAFC; padding: 10px 12px; border-bottom: 1px solid var(--border);
+    }
+    table.data td { padding: 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    .click { color: var(--action); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+    table.data td.click .taric-code { color: var(--action); font-weight: 600; }
+    table.data td.click:hover {
+      background: var(--info-bg);
+      border-radius: 4px;
+    }
+
+    .kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 16px; align-items: center; }
+    .kv .k { color: var(--muted); }
+    .kv input.text { width: 100%; }
+    .cell-edit { display: flex; flex-direction: column; gap: 8px; min-width: 160px; }
+    .cell-edit input.text { width: 100%; }
+    .line-no { width: 56px; }
+
+    .source-card {
+      background: var(--canvas);
+      border-left: 3px solid var(--action);
+      border-radius: 0 6px 6px 0;
+      padding: 12px;
+      margin-bottom: 8px;
+    }
+    .source-meta {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .source-meta svg { flex-shrink: 0; }
+    .source-quote {
+      font-size: 14px;
+      color: var(--ink);
+      font-weight: 500;
+      line-height: 1.5;
+    }
+    .source-note {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+      line-height: 1.5;
+    }
+
+    .taric-code {
+      display: inline-flex;
+      gap: 0.35em;
+      font-family: "JetBrains Mono", "SF Mono", monospace;
+      font-weight: 700;
+      letter-spacing: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .taric-code.is-lg { font-size: 20px; color: var(--ink); }
+    .taric-code.is-muted { font-weight: 600; color: var(--muted); font-size: 13px; }
+
+    .candidate {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .candidate:last-of-type { border-bottom: 0; }
+    .candidate-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .candidate-reason {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+      line-height: 1.5;
+    }
+
+    .ledger {
+      margin: 12px 0 16px;
+      font-variant-numeric: tabular-nums;
+    }
+    .ledger-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 16px;
+      align-items: baseline;
+      padding: 6px 0;
+    }
+    .ledger-row span:last-child {
+      font-family: "JetBrains Mono", "SF Mono", monospace;
+      text-align: right;
+      color: var(--ink);
+    }
+    .ledger-row .op { color: var(--muted); margin-right: 8px; font-weight: 500; }
+    .ledger-row.is-total {
+      border-top: 1px solid var(--border);
+      margin-top: 4px;
+      padding-top: 10px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .ledger-row.is-total span:last-child { font-weight: 700; font-size: 15px; }
+
+    .sheet-f { padding: 16px 24px; border-top: 1px solid var(--border); display: flex; gap: 8px; }
+    .sheet-f .btn { flex: 1; white-space: nowrap; }
+    input.text, select.text {
+      width: 100%; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+    }
+    input.text:focus { outline: 2px solid var(--action); outline-offset: 1px; }
+
+    .footer-bar {
+      position: sticky; bottom: 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex; align-items: center; gap: 12px;
+    }
+    .hint { font-size: 12px; color: var(--muted); }
+
+    .sheet {
+      position: fixed; top: 0; right: 0; bottom: 0; width: 420px;
+      background: var(--surface); border-left: 1px solid var(--border);
+      display: none; flex-direction: column; z-index: 20;
+      box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08);
+    }
+    .sheet.is-open { display: flex; }
+    .sheet-h { padding: 24px 24px 16px; border-bottom: 1px solid var(--border); }
+    .sheet-b { padding: 16px 24px; overflow: auto; flex: 1; }
+
+    .modal-back {
+      position: fixed; inset: 0; background: rgba(15,23,42,.4);
+      display: none; align-items: center; justify-content: center; z-index: 30; padding: 24px;
+    }
+    .modal-back.is-open { display: flex; }
+    .modal {
+      width: min(560px, 100%);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 24px;
+      box-shadow: 0 10px 15px -3px rgba(0,0,0,.1);
+    }
+
+    .matched { padding: 8px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 12px; }
+    .matched:last-child { border-bottom: 0; }
+
+    @media (max-width: 900px) {
+      .grid-2, .grid-3, .compare { grid-template-columns: 1fr; }
+      .sheet { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="proto">
+    <b>Прототип v3</b>
+    <span>Анализът е само класификация и преглед. Извлечени данни няма на този екран.</span>
+    <div class="proto-paths">
+      <button class="chip is-on" data-path="happy">Без различия</button>
+      <button class="chip" data-path="diffs">С различия</button>
+      <button class="chip" data-path="unknown">Неразпознат документ</button>
+      <button class="chip" data-path="ocr">OCR неуспешен</button>
+      <button class="chip" data-path="xml">XML: липсват полета</button>
+    </div>
+  </div>
+
+  <header class="nav">
+    <div class="brand">Митнически асистент</div>
+    <div class="nav-meta" id="navMeta">Пакет INV-2026-0417 · Внос в България</div>
+    <div class="nav-pill">Асистент — вие подавате декларацията</div>
+  </header>
+  <nav class="stepper" id="stepper"></nav>
+  <main class="stage" id="stage"></main>
+  <footer class="footer-bar" id="footer"></footer>
+  <aside class="sheet" id="sheet"></aside>
+  <div class="modal-back" id="modal" onclick="if(event.target===this) closeModal()"></div>
+
+  <script>
+    const filesHappy = [
+      { id: "inv", name: "01_Commercial_Invoice_INV-2026-0417.pdf", pages: 4, type: "Търговска фактура" },
+      { id: "pl", name: "02_Packing_List_PL-0417.pdf", pages: 2, type: "Опаковъчен лист" },
+      { id: "cmr", name: "03_CMR_88421.pdf", pages: 2, type: "CMR" },
+      { id: "atr", name: "04_ATR_E-2024-0911.pdf", pages: 1, type: "A.TR — свободно обращение" },
+      { id: "frt", name: "05_Freight_Invoice_FRT-811.pdf", pages: 2, type: "Транспортна фактура" },
+      { id: "coa", name: "06_COA_K67.pdf", pages: 1, type: "Сертификат за анализ" },
+    ];
+    const filesUnknown = [
+      ...filesHappy.slice(0, 5),
+      { id: "unk", name: "06_Arrival_or_CMR_scan.pdf", pages: 1, type: "Неопределен", unknown: true },
+    ];
+
+    const state = {
+      path: "happy",
+      screen: "upload",
+      primary: "inv",
+      scanStep: 0,
+      flagged: false,
+      unknownRole: "ignore",
+      picked: { weight: "25680", packages: "20", seller: "legal" },
+      taric: "3904100025",
+      origin: "TR",
+      value: "22975.00",
+      lodging: "BG003240",
+      panel: null,
+      typeById: {},
+      previewId: null,
+      previewZoom: 1,
+      draft: {
+        procedure: "Внос · 40 00",
+        invoiceRef: "INV-2026-0417 · 14.08.2026",
+        incoterm: "FCA Istanbul",
+        transport: "Шосе · 34 ABC 198",
+        exporter: "Anatolia Chemicals A.Ş.",
+        importer: "Balkan Polymers AD",
+        declarant: "Като вносителя",
+        invoiceValue: "EUR 21 985,00",
+        freight: "EUR 990,00",
+        insurance: "EUR 0,00",
+        lineNo: "1",
+        description: "S-PVC resin grade K-67, несмесен, гранули",
+        packages: "20 палета",
+        net: "25 000 kg нето",
+        gross: "25 680 kg бруто",
+      },
+    };
+
+    function files() {
+      return state.path === "unknown" ? filesUnknown : filesHappy;
+    }
+    function hasDiffs() {
+      return state.path === "diffs" || state.path === "unknown" || state.path === "xml";
+    }
+    function xmlMissing() {
+      return state.path === "xml" && !state.lodging.trim();
+    }
+
+    const scanHappy = [
+      { t: "0:04", text: "Търговска фактура. Зададена като основен документ за стоките.", tag: "Фактура" },
+      { t: "0:08", text: "Опаковъчен лист — поддържащ.", tag: "Опаковки" },
+      { t: "0:12", text: "CMR — поддържащ транспорт. Камион 34 ABC 198.", tag: "Транспорт" },
+      { t: "0:16", text: "A.TR — свободно обращение, не доказателство за произход.", tag: "A.TR" },
+      { t: "0:20", text: "Транспортна фактура. EUR 990 до границата на ЕС.", tag: "Товар" },
+      { t: "0:24", text: "Сертификат за анализ. S-PVC, K-value 67, гранули.", tag: "Състав" },
+      { t: "0:28", text: "Извлечен 1 ред: S-PVC resin K-67 · 25 t · EUR 21 985 FCA.", tag: "Стока" },
+      { t: "0:32", text: "Сравнени 14 полета в 6 документа. Съвпадат.", tag: "Съпоставка" },
+    ];
+    const scanDiffs = [
+      { t: "0:04", text: "Търговска фактура. Зададена като основен документ за стоките.", tag: "Фактура" },
+      { t: "0:08", text: "Опаковъчен лист — поддържащ.", tag: "Опаковки" },
+      { t: "0:12", text: "CMR — поддържащ транспорт.", tag: "Транспорт" },
+      { t: "0:16", text: "A.TR — свободно обращение, не доказателство за произход.", tag: "A.TR" },
+      { t: "0:20", text: "Транспортна фактура. EUR 990 до границата на ЕС.", tag: "Товар" },
+      { t: "0:24", text: "Извлечен 1 ред: S-PVC resin K-67 · 25 t · EUR 21 985 FCA.", tag: "Стока" },
+      { t: "0:28", text: "Сравнени 14 полета. 11 съвпадат. 3 се различават. 1 липсва.", tag: "Съпоставка" },
+      { t: "0:30", text: "Бруто: опаковъчен лист 25 680 kg · CMR 25 640 kg.", tag: "Различие" },
+      { t: "0:32", text: "Колета: фактура 20 палета · CMR 22.", tag: "Различие" },
+      { t: "0:34", text: "Продавач: кратко име на фактурата · правно име на A.TR.", tag: "Различие" },
+      { t: "0:36", text: "Застраховка не е намерена в пакета.", tag: "Липсва" },
+    ];
+    const scanUnknown = [
+      ...scanDiffs.slice(0, 6),
+      { t: "0:26", text: "06_Arrival_or_CMR_scan.pdf не може да се класифицира надеждно. Няма да движи стойности, освен ако не го включите.", tag: "Неопределен" },
+      ...scanDiffs.slice(6),
+    ];
+
+    function scanLog() {
+      if (state.path === "unknown") return scanUnknown;
+      if (hasDiffs()) return scanDiffs;
+      return scanHappy;
+    }
+
+    function stepperHtml() {
+      const order = ["upload", "scan", "diffs", "draft"];
+      const labels = ["Документи", "Анализ", "Различия", "Чернова"];
+      let idx = order.indexOf(state.screen);
+      if (state.screen === "export") idx = 3;
+      if (state.screen === "ocr") idx = 1;
+      if (idx < 0) idx = 0;
+      return labels.map((label, i) => {
+        let cls = "";
+        if (i < idx) cls = "is-done";
+        if (i === idx) cls = "is-active";
+        if (i === 2 && state.screen === "draft" && !hasDiffs()) cls = "is-skip is-done";
+        const extra = (i === 2 && !hasDiffs() && state.screen === "draft") ? " · няма" : "";
+        const line = i < 3 ? '<div class="step-line"></div>' : "";
+        return `<div class="step ${cls}"><span class="step-num">${i + 1}</span>${label}${extra}</div>${line}`;
+      }).join("");
+    }
+
+    function screenUpload() {
+      return `
+        <h1>Качете документите за пратката</h1>
+        <p class="lead">Целият пакет наведнъж. Маркирайте търговската фактура. Останалото е доказателство — агентът ще определи вида.</p>
+        <div class="grid-2">
+          <div class="drop">
+            <h2>Пуснете PDF, изображения или Excel</h2>
+            <p class="muted">до 50 файла</p>
+            <button class="btn btn-secondary" style="margin-top:16px">Избери файлове</button>
+          </div>
+          <div class="card">
+            <div class="pad" style="border-bottom:1px solid var(--border)"><span class="label">${files().length} файла</span></div>
+            ${files().map(f => `
+              <label class="file-row ${state.primary === f.id ? "is-primary" : ""}">
+                <input class="radio" type="radio" name="primary" ${state.primary === f.id ? "checked" : ""} onchange="setPrimary('${f.id}')" />
+                <div style="flex:1">
+                  <div style="font-weight:600;color:var(--ink)">${f.name}</div>
+                  <div class="muted">${f.pages} стр. · ${f.type}</div>
+                </div>
+                ${state.primary === f.id ? '<span class="badge badge-info">Основна фактура</span>' : f.unknown ? '<span class="badge badge-warn">Неопределен</span>' : '<span class="badge badge-muted">Поддържащ</span>'}
+              </label>`).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    const DOC_TYPES = [
+      "Търговска фактура",
+      "Проформа фактура",
+      "Транспортна фактура",
+      "Фактура за услуги",
+      "Опаковъчен лист",
+      "CMR",
+      "Коносамент",
+      "A.TR — свободно обращение",
+      "Сертификат за произход",
+      "Сертификат за анализ",
+      "Неопределен",
+    ];
+
+    function fileType(file) {
+      return state.typeById[file.id] || file.type;
+    }
+
+    function setType(id, type) {
+      state.typeById[id] = type;
+      const file = files().find(f => f.id === id);
+      if (file) file.unknown = type === "Неопределен";
+      render();
+    }
+
+    function checkMark() {
+      return `<span class="check" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2 5.2 4.1 7.4 8 2.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+    }
+
+    function typeDropdown(file) {
+      const current = fileType(file);
+      const isPrimary = file.id === state.primary;
+      const tone = current === "Неопределен" || file.unknown ? "badge-warn" : isPrimary ? "badge-info" : "badge-muted";
+      const options = DOC_TYPES.map(type =>
+        `<button class="type-option ${type === current ? "is-on" : ""}" type="button" onclick="event.preventDefault(); setType('${file.id}', '${type}')">${type}</button>`
+      ).join("");
+      return `<details class="type-dd" onclick="event.stopPropagation()">
+        <summary class="badge ${tone}"><span>${current}</span><span class="chev" aria-hidden="true"></span></summary>
+        <div class="type-menu">${options}</div>
+      </details>`;
+    }
+
+    function docRowHtml(file, status) {
+      let aside = "";
+      if (status === "pending") {
+        aside = `<div class="doc-aside"><div class="doc-state">Изчаква...</div></div>`;
+      } else if (status === "processing") {
+        aside = `<div class="doc-aside"><div class="doc-state is-processing"><span class="spinner"></span> OCR и анализ...</div></div>`;
+      } else {
+        aside = `<div class="doc-aside">${checkMark()}<div class="doc-result">${typeDropdown(file)}</div></div>`;
+      }
+      return `<div class="doc-row">
+        <div class="doc-file" tabindex="0" title="Двоен клик за преглед" ondblclick="openPreview('${file.id}')" onkeydown="if(event.key==='Enter') openPreview('${file.id}')">
+          <span class="doc-icon" aria-hidden="true">PDF</span>
+          <div>
+            <div class="doc-name">${file.name}</div>
+            ${status === "done" ? `<div class="doc-hint">Двоен клик — преглед</div>` : ""}
+          </div>
+        </div>
+        ${aside}
+      </div>`;
+    }
+
+    function screenScan() {
+      const list = files();
+      const doneCount = Math.min(state.scanStep || 0, list.length);
+      const allDone = doneCount >= list.length && list.length > 0;
+      const rows = list.map((file, index) => {
+        let status = "pending";
+        if (index < doneCount) status = "done";
+        else if (index === doneCount && !allDone) status = "processing";
+        return docRowHtml(file, status);
+      }).join("");
+
+      let summary = "";
+      if (allDone && hasDiffs()) {
+        const msg = state.path === "unknown"
+          ? "Сравнени 14 полета. 11 съвпадат. 3 се различават. 1 липсва. 1 документ е неопределен."
+          : "Сравнени 14 полета. 11 съвпадат. 3 се различават. 1 липсва.";
+        summary = `<div class="scan-summary is-warn"><div class="msg">${msg}</div><button class="btn btn-primary" onclick="afterScan()">Към анализа на извлечени данни</button></div>`;
+      }
+
+      const headerMeta = allDone
+        ? `<span class="badge badge-ok">Готово</span>`
+        : `<span class="muted" style="font-size:12px;font-weight:500">${doneCount} / ${list.length}</span>`;
+
+      return `
+        <h1>Агентът чете пакета</h1>
+        <p class="lead">Класифицира всеки файл. Сменете вида при нужда. Двоен клик отваря документа. Митническите предложения остават в черновата.</p>
+        <div class="scan-wrap">
+          <div class="card">
+            <div class="card-h">
+              <h3>Обработка на документи</h3>
+              ${headerMeta}
+            </div>
+            <div>${rows}</div>
+            ${summary}
+          </div>
+        </div>
+      `;
+    }
+
+    function srcCard(doc, page, val, quote, suggested) {
+      return `<div class="src-card ${suggested ? "is-suggested" : ""}"><div class="doc">${doc} · стр. ${page}</div><div class="val">${val}</div><div class="quote">„${quote}“</div></div>`;
+    }
+    function choice(field, value, title, src, note) {
+      const on = state.picked[field] === value;
+      return `<label class="choice ${on ? "is-picked" : ""}">
+        <input class="radio" type="radio" name="${field}" ${on ? "checked" : ""} onchange="pick('${field}','${value}')" />
+        <div><div style="font-weight:600;color:var(--ink)">${title}</div><div class="muted">${src}</div>${note ? `<div class="muted" style="margin-top:4px">${note}</div>` : ""}</div>
+      </label>`;
+    }
+
+    function screenDiffs() {
+      const unk = state.path === "unknown" ? `
+        <div class="card conflict">
+          <div class="conflict-h"><span class="badge badge-warn">Документ</span><strong>06_Arrival_or_CMR_scan.pdf не е разпознат надеждно</strong></div>
+          <div class="pad" style="padding-top:0">
+            <p>Текстът е частично четим. Има транспортни референции, но не е ясно дали е товарителница или бележка за пристигане. По подразбиране <strong>не движи</strong> стойностите в черновата.</p>
+            <label class="choice ${state.unknownRole==="ignore"?"is-picked":""}"><input class="radio" type="radio" name="unk" ${state.unknownRole==="ignore"?"checked":""} onchange="state.unknownRole='ignore'; render()" /><div><div style="font-weight:600;color:var(--ink)">Остави като неопределен</div><div class="muted">Препоръчано. Няма да влияе на тегло, страни или стойност.</div></div></label>
+            <label class="choice ${state.unknownRole==="support"?"is-picked":""}"><input class="radio" type="radio" name="unk" ${state.unknownRole==="support"?"checked":""} onchange="state.unknownRole='support'; render()" /><div><div style="font-weight:600;color:var(--ink)">Ползвай като поддържащ транспорт</div><div class="muted">Участва в съпоставката, но не измества фактурата.</div></div></label>
+          </div>
+        </div>` : "";
+      return `
+        <h1>3 различия и 1 липсващо поле</h1>
+        <p class="lead">Изберете стойност за черновата или продължете с маркирани различия. Това не е одобрение на декларация.</p>
+        <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
+          <span class="badge badge-warn">3 различия</span>
+          <span class="badge badge-err">1 липсва</span>
+          <span class="badge badge-ok">11 съвпадат</span>
+          ${state.path === "unknown" ? '<span class="badge badge-warn">1 неопределен документ</span>' : ""}
+        </div>
+        <div class="stack">
+          ${unk}
+          <div class="card conflict">
+            <div class="conflict-h"><span class="badge badge-warn">Бруто тегло</span><strong>Опаковъчният лист е с 40 kg повече от CMR (0,16%)</strong></div>
+            <div class="compare">
+              ${srcCard("Опаковъчен лист", "1–2", "25 680 kg", "20 палета · нетно 25 000 · бруто 25 680", true)}
+              ${srcCard("CMR", "2", "25 640 kg", "Gross mass 25640 — без разбивка по палети", false)}
+              ${srcCard("Фактура", "1", "25 680 kg", "Gross weight 25.680 KGS", true)}
+            </div>
+            ${choice("weight", "25680", "Използвай 25 680 kg", "Фактура + опаковъчен лист · предложение", "Сумата от 20 палета съвпада. CMR няма редове.")}
+            ${choice("weight", "25640", "Използвай 25 640 kg", "Само CMR", "")}
+          </div>
+          <div class="card conflict">
+            <div class="conflict-h"><span class="badge badge-warn">Колета</span><strong>CMR показва 22 колета, стоковите документи — 20 палета</strong></div>
+            <div class="compare">
+              ${srcCard("Фактура", "1", "20 палета", "20 pallets × 1 250 kg", true)}
+              ${srcCard("Опаковъчен лист", "1", "20 палета", "20 BB on 20 pallets", true)}
+              ${srcCard("CMR", "1", "22 colli", "Nombre de colis: 22", false)}
+            </div>
+            ${choice("packages", "20", "Използвай 20 палета", "Фактура + опаковъчен лист · предложение", "")}
+            ${choice("packages", "22", "Използвай 22 колета", "CMR", "Възможни 20 палета + 2 празни.")}
+          </div>
+          <div class="card conflict">
+            <div class="conflict-h"><span class="badge badge-warn">Продавач</span><strong>Търговско име на фактурата срещу правно име на A.TR</strong></div>
+            <div class="compare">
+              ${srcCard("Фактура", "1", "Anatolia Chemicals", "Seller: Anatolia Chemicals", false)}
+              ${srcCard("A.TR", "1", "Anatolia Chemicals A.Ş.", "Exporter: Anatolia Chemicals A.Ş., Istanbul", true)}
+              ${srcCard("CMR", "1", "Anatolia Chem.", "Sender: Anatolia Chem.", false)}
+            </div>
+            ${choice("seller", "legal", "Използвай Anatolia Chemicals A.Ş.", "A.TR · предложение", "Същата страна. За черновата — правното име.")}
+            ${choice("seller", "short", "Използвай Anatolia Chemicals", "Фактура", "")}
+          </div>
+          <div class="card conflict">
+            <div class="conflict-h"><span class="badge badge-err">Липсва · застраховка</span><strong>Няма застрахователна сума в пакета</strong></div>
+            <p class="pad" style="padding-top:0;margin:0">Митническата стойност ще ползва фактура + товар. Можете да я допишете в панела „Митническа стойност“ на черновата.</p>
+          </div>
+          <div class="card pad">
+            <div class="label">Съвпадат — без действие</div>
+            <div class="matched"><span>Купувач</span><span>Balkan Polymers AD</span><span class="badge badge-ok">Съвпад</span></div>
+            <div class="matched"><span>Нето</span><span>25 000 kg</span><span class="badge badge-ok">Съвпад</span></div>
+            <div class="matched"><span>Стойност на фактурата</span><span>EUR 21 985</span><span class="badge badge-ok">Съвпад</span></div>
+            <div class="matched"><span>Инкотермс</span><span>FCA Istanbul</span><span class="badge badge-ok">Съвпад</span></div>
+            <div class="matched"><span>Стока</span><span>S-PVC K-67</span><span class="badge badge-ok">Съвпад</span></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function screenOcr() {
+      return `
+        <h1>Основната фактура не може да се прочете</h1>
+        <p class="lead">Това е една от малкото твърди спирки. Черновата се нуждае от четима търговска фактура.</p>
+        <div class="banner banner-err">OCR неуспешен за 01_Commercial_Invoice_INV-2026-0417.pdf. Опитайте отново или качете друг файл. Останалите документи са разпознати.</div>
+        <div class="card">
+          ${filesHappy.map(f => `<div class="file-row"><div style="flex:1"><div style="font-weight:600;color:var(--ink)">${f.name}</div><div class="muted">${f.type}</div></div>${f.id==="inv"?'<span class="badge badge-err">OCR неуспешен</span>':'<span class="badge badge-ok">Разпознат</span>'}</div>`).join("")}
+        </div>
+      `;
+    }
+
+    function sellerName() {
+      return state.picked.seller === "short" ? "Anatolia Chemicals" : "Anatolia Chemicals A.Ş.";
+    }
+    function pkgLabel() {
+      return state.picked.packages === "22" ? "22 колета" : "20 палета";
+    }
+    function grossLabel() {
+      return state.picked.weight === "25640" ? "25 640 kg" : "25 680 kg";
+    }
+    function chip(field, ok, warn) {
+      if (!hasDiffs()) return "";
+      return `<span class="badge ${state.flagged ? "badge-warn" : "badge-ok"}" style="margin-left:6px">${state.flagged ? warn : ok}</span>`;
+    }
+
+    function draftInput(key, extra = "") {
+      const value = String(state.draft[key] ?? "").replace(/"/g, "&quot;");
+      return `<input class="text ${extra}" value="${value}" oninput="state.draft.${key}=this.value" />`;
+    }
+
+    function screenDraft() {
+      const intro = state.flagged
+        ? `<div class="banner banner-warn">Продължихте с маркирани различия. Стойностите по-долу са избраните към момента. Това не е одобрение за подаване.</div>`
+        : hasDiffs()
+          ? `<div class="banner banner-ok">Различията са приложени към черновата. TARIC, произход и стойност са предложения — кликнете, за да ги прегледате или смените.</div>`
+          : `<div class="banner banner-info">Предложенията за TARIC, произход и стойност не са правно решение. Кликнете стойността за източници и ръчна промяна.</div>`;
+      const xmlNote = state.path === "xml"
+        ? `<div class="banner banner-warn">Липсва митническо учреждение. Черновата е готова. XML изтеглянето чака това поле — попълнете го тук или при експорт.</div>`
+        : "";
+      return `
+        <h1>Чернова на митническа декларация</h1>
+        <p class="lead">Прегледайте основните полета. TARIC, произход и митническа стойност отварят обосновка. Експортът е неподписана XML чернова.</p>
+        ${intro}${xmlNote}
+        <div class="grid-3" style="margin-bottom:16px">
+          <div class="card pad">
+            <div class="label">Пратка</div>
+            <div class="kv" style="margin-top:8px">
+              <div class="k">Процедура</div><div>${draftInput("procedure")}</div>
+              <div class="k">Фактура</div><div>${draftInput("invoiceRef")}</div>
+              <div class="k">Инкотермс</div><div>${draftInput("incoterm")}</div>
+              <div class="k">Транспорт</div><div>${draftInput("transport")}</div>
+            </div>
+          </div>
+          <div class="card pad">
+            <div class="label">Страни</div>
+            <div class="kv" style="margin-top:8px">
+              <div class="k">Износител</div><div>${draftInput("exporter")}${chip("seller", "От A.TR", "Непотвърдено име")}</div>
+              <div class="k">Вносител</div><div>${draftInput("importer")}</div>
+              <div class="k">Декларант</div><div>${draftInput("declarant")}</div>
+            </div>
+          </div>
+          <div class="card pad">
+            <div class="label">Стойности</div>
+            <div class="kv" style="margin-top:8px">
+              <div class="k">Фактура</div><div>${draftInput("invoiceValue")}</div>
+              <div class="k">Товар до граница</div><div>${draftInput("freight")}</div>
+              <div class="k">Застраховка</div><div>${draftInput("insurance")}${hasDiffs() ? ' <span class="badge badge-warn">Не е намерена</span>' : ""}</div>
+              <div class="k">Учреждение</div><div><input class="text" value="${state.lodging}" placeholder="напр. BG003240" oninput="state.lodging=this.value" /></div>
+            </div>
+          </div>
+        </div>
+        <div class="card" style="overflow:auto">
+          <table class="data">
+            <thead><tr><th>Ред</th><th>Описание</th><th>Количество</th><th>TARIC</th><th>Произход</th><th>Митническа стойност</th><th>Мита (ориентир)</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>${draftInput("lineNo", "line-no")}</td>
+                <td>${draftInput("description")}</td>
+                <td>
+                  <div class="cell-edit">
+                    ${draftInput("packages")}
+                    ${draftInput("net")}
+                    ${draftInput("gross")}
+                    ${chip("pkg", "От фактурата", "Непотвърдени колета")}
+                    ${chip("w", "От опаковъчен лист", "Непотвърдено бруто")}
+                  </div>
+                </td>
+                <td class="click" onclick="openPanel('taric')">${taricHtml(state.taric)}</td>
+                <td class="click" onclick="openPanel('origin')">${state.origin} · Türkiye</td>
+                <td class="click" onclick="openPanel('value')">EUR ${Number(state.value).toLocaleString("bg-BG", {minimumFractionDigits:2})}</td>
+                <td>0% с A.TR <span class="badge badge-muted">за проверка</span><br>или 6,5% МФН</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted" style="margin-top:12px">A.TR е отделно доказателство за свободно обращение. Не е държава на произход. Кликнете TARIC, произход или стойност.</p>
+      `;
+    }
+
+    function taricParts(code) {
+      const d = String(code).replace(/\D/g, "").padEnd(10, "0").slice(0, 10);
+      return [d.slice(0, 4), d.slice(4, 6), d.slice(6, 8), d.slice(8, 10)];
+    }
+    function formatTaric(code) {
+      return taricParts(code).join(" ");
+    }
+    function taricHtml(code, extra = "") {
+      return `<span class="taric-code ${extra}">${taricParts(code).map((p) => `<span>${p}</span>`).join("")}</span>`;
+    }
+    function money(n) {
+      return Number(n).toLocaleString("bg-BG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    const docIcon = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 1.5h5.2L12.5 5v9.5H4V1.5Z" stroke="#64748B" stroke-width="1.2"/><path d="M9 1.5V5h3.5" stroke="#64748B" stroke-width="1.2"/></svg>`;
+    function sourceCard(meta, quote, note) {
+      return `<div class="source-card">
+        <div class="source-meta">${docIcon}${meta}</div>
+        <div class="source-quote">„${quote}“</div>
+        ${note ? `<div class="source-note">${note}</div>` : ""}
+      </div>`;
+    }
+
+    function panelTaric() {
+      return {
+        title: "Предложение за TARIC",
+        badge: "Предложение · не е решение",
+        body: `
+          <div style="margin-bottom:8px">${taricHtml(state.taric, "is-lg")}</div>
+          <p>Суспензионен PVC, несмесен, гранули. Декларируем 10-цифрен код към датата на декларацията.</p>
+          <div class="label" style="margin:16px 0 8px">Защо този код</div>
+          ${sourceCard("Търговска фактура · стр. 1 · ред 1", "S-PVC resin grade K-67", "Съвпада с описанието на стоката.")}
+          ${sourceCard("Сертификат за анализ · стр. 1", "suspension PVC, K-value 67, white granules", "Няма пластификатор. Няма отпадък.")}
+          <div class="label" style="margin:16px 0 8px">Други разгледани</div>
+          <div class="candidate">
+            <div class="candidate-row">${taricHtml("3904100000", "is-muted")}<span class="badge badge-muted">Отхвърлен</span></div>
+            <div class="candidate-reason">Само позиция 3904 10, не е декларируем лист.</div>
+          </div>
+          <div class="candidate">
+            <div class="candidate-row">${taricHtml("3904100080", "is-muted")}<span class="badge badge-muted">Отхвърлен</span></div>
+            <div class="candidate-reason">По-широк остатък; по-слабо съответствие с K-67.</div>
+          </div>
+          <div class="label" style="margin:16px 0 8px">Вашият код</div>
+          <input class="text mono" id="taricInput" value="${state.taric}" />
+          <p class="muted" style="margin-top:8px">Ръчната стойност се записва като ваше решение. Няма праг на увереност.</p>
+        `,
+        actions: `<button class="btn btn-secondary" onclick="closePanel()">Запази</button><button class="btn btn-primary" onclick="applyTaric()">Използвай кода</button>`
+      };
+    }
+    function panelOrigin() {
+      return {
+        title: "Произход и A.TR",
+        badge: "Три отделни факта",
+        body: `
+          <div style="font-size:20px;font-weight:700;color:var(--ink);margin-bottom:8px">${state.origin} · Türkiye</div>
+          <div class="banner banner-warn" style="margin-top:12px">A.TR не доказва произход. Показва свободно обращение в митническия съюз. Ставка 0% е предложение и изисква ваша проверка.</div>
+          <div class="label" style="margin:16px 0 8px">Държава на произход</div>
+          ${sourceCard("Търговска фактура · стр. 1", "Country of origin: Türkiye", "Декларирана държава на произход на стоката.")}
+          ${sourceCard("Сертификат за произход · стр. 1", "Issued in Türkiye", "Подкрепя произход TR, отделно от A.TR.")}
+          <div class="label" style="margin:16px 0 8px">A.TR</div>
+          ${sourceCard("A.TR ATR-E-2024-0911 · стр. 1", "свободно обращение", "Не е доказателство за произход. Не сменя държавата TR.")}
+          <div class="label" style="margin:16px 0 8px">Държава на изпращане</div>
+          ${sourceCard("Търговска фактура · стр. 1", "FCA Istanbul", "Изпращане TR. Отделно от произход и от A.TR.")}
+          <div class="label" style="margin:16px 0 8px">Смяна на произход</div>
+          <input class="text" id="originInput" value="${state.origin}" />
+        `,
+        actions: `<button class="btn btn-secondary" onclick="closePanel()">Запази</button><button class="btn btn-primary" onclick="applyOrigin()">Използвай произхода</button>`
+      };
+    }
+    function panelValue() {
+      const insuranceNote = hasDiffs() ? "не е намерена" : "няма в пакета";
+      return {
+        title: "Митническа стойност",
+        badge: "Член 70 · сделка",
+        body: `
+          <div style="font-size:20px;font-weight:700;color:var(--ink);margin-bottom:4px">EUR ${money(state.value)}</div>
+          <p class="muted" style="margin:0 0 4px">Фактура + товар до границата на ЕС. Застраховката е 0, освен ако я въведете.</p>
+          <div class="ledger">
+            <div class="ledger-row"><span>Фактура · FCA</span><span>${money(21985)}</span></div>
+            <div class="ledger-row"><span>Товар до ЕС</span><span><span class="op">+</span>${money(990)}</span></div>
+            <div class="ledger-row"><span>Застраховка · ${insuranceNote}</span><span><span class="op">+</span>${money(0)}</span></div>
+            <div class="ledger-row is-total"><span>Митническа стойност</span><span>EUR ${money(state.value)}</span></div>
+          </div>
+          ${sourceCard("Търговска фактура · стр. 1", "EUR 21 985,00 FCA Istanbul", "Стойност на сделката преди добавки.")}
+          ${sourceCard("Транспортна фактура FRT-811 · стр. 1", "EUR 990,00 to EU border", "Добавка до границата на ЕС.")}
+          <p class="muted">Ако има застраховка, въведете я в полето по-долу. Продължаването без нея е позволено.</p>
+          <div class="label" style="margin:16px 0 8px">Ръчна статистическа стойност</div>
+          <input class="text mono" id="valueInput" value="${state.value}" />
+        `,
+        actions: `<button class="btn btn-secondary" onclick="closePanel()">Запази</button><button class="btn btn-primary" onclick="applyValue()">Използвай стойността</button>`
+      };
+    }
+
+    function openExport() {
+      const missing = xmlMissing();
+      const m = document.getElementById("modal");
+      m.classList.add("is-open");
+      m.innerHTML = missing ? `
+        <div class="modal">
+          <h2>XML чака 1 поле</h2>
+          <p>Черновата остава отворена. Липсва само митническо учреждение на подаване — задължително за структурата BG415A, не оценка за съвместимост.</p>
+          <label class="label">Митническо учреждение</label>
+          <input class="text" id="lodgingModal" placeholder="BG003240" value="${state.lodging}" style="margin:8px 0 16px" />
+          <p class="muted">Неподписана локална чернова. Не е подаване.</p>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+            <button class="btn btn-secondary" onclick="closeModal()">Назад към черновата</button>
+            <button class="btn btn-primary" onclick="fillLodging()">Попълни и изтегли XML</button>
+          </div>
+        </div>` : `
+        <div class="modal">
+          <h2>Неподписана XML чернова</h2>
+          <p>Файлът е за MISV / BG415A като работна чернова. Не е подписан, подаден или приет.</p>
+          ${state.flagged || hasDiffs() ? `<div class="banner banner-warn">Предупрежденията от пакета остават в copието за преглед. Не спират изтеглянето.</div>` : ""}
+          <div class="kv">
+            <div class="k">Файл</div><div class="mono">BG415A_INV-2026-0417_draft.xml</div>
+            <div class="k">TARIC</div><div>${taricHtml(state.taric)}</div>
+            <div class="k">Произход</div><div>${state.origin}</div>
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+            <button class="btn btn-secondary" onclick="closeModal()">Отказ</button>
+            <button class="btn btn-secondary" onclick="alert('Прототип: review_INV-2026-0417.xlsx')">Excel</button>
+            <button class="btn btn-primary" onclick="alert('Прототип: BG415A_INV-2026-0417_draft.xml')">Изтегли XML чернова</button>
+          </div>
+        </div>`;
+    }
+    function fillLodging() {
+      state.lodging = document.getElementById("lodgingModal").value.trim();
+      closeModal();
+      if (state.lodging) openExport();
+      else render();
+    }
+    function paperFor(file) {
+      const type = fileType(file);
+      const pages = {
+        inv: [
+          ["Продавач", "Anatolia Chemicals A.Ş., Istanbul"],
+          ["Купувач", "Balkan Polymers AD"],
+          ["Фактура", "INV-2026-0417 · 14.08.2026"],
+          ["Инкотермс", "FCA Istanbul"],
+          ["Стойност", "EUR 21 985,00"],
+        ],
+        pl: [
+          ["Документ", "Packing list PL-0417"],
+          ["Палета", "20"],
+          ["Нето", "25 000 kg"],
+          ["Бруто", "25 680 kg"],
+        ],
+        cmr: [
+          ["Изпращач", "Anatolia Chem."],
+          ["Получател", "Balkan Polymers AD"],
+          ["Камион", "34 ABC 198"],
+          ["Бруто", "25 640 kg"],
+          ["Колета", "22"],
+        ],
+        atr: [
+          ["Документ", "A.TR ATR-E-2024-0911"],
+          ["Износител", "Anatolia Chemicals A.Ş."],
+          ["Статут", "Свободно обращение"],
+        ],
+        frt: [
+          ["Документ", "Freight invoice FRT-811"],
+          ["Услуга", "Товар до границата на ЕС"],
+          ["Стойност", "EUR 990,00"],
+        ],
+        coa: [
+          ["Документ", "Certificate of analysis"],
+          ["Стока", "S-PVC resin grade K-67"],
+          ["Форма", "Гранули, несмесен"],
+        ],
+        unk: [
+          ["Документ", "Неопределен скан"],
+          ["Забележка", "Частично четим текст. Транспортни референции."],
+        ],
+      };
+      const rows = (pages[file.id] || [["Файл", file.name]]).map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");
+      const line = file.id === "inv"
+        ? `<table><thead><tr><th>Описание</th><th>Кол.</th><th>Стойност</th></tr></thead><tbody><tr><td>S-PVC resin grade K-67</td><td>25 t</td><td>EUR 21 985</td></tr></tbody></table>`
+        : "";
+      return `<div class="paper" style="transform:scale(${state.previewZoom})">
+        <div class="kicker">${type} · ${file.pages} стр.</div>
+        <h3>${file.name}</h3>
+        <div class="meta">${rows}</div>
+        ${line}
+        <p class="muted" style="margin-top:24px">Прототип: това е факсимиле на качения файл, не жив PDF.</p>
+      </div>`;
+    }
+    function openPreview(id) {
+      const file = files().find(f => f.id === id);
+      if (!file) return;
+      state.previewId = id;
+      renderPreview();
+    }
+    function setPreviewZoom(delta) {
+      state.previewZoom = Math.min(1.75, Math.max(0.75, Math.round((state.previewZoom + delta) * 100) / 100));
+      renderPreview();
+    }
+    function renderPreview() {
+      const file = files().find(f => f.id === state.previewId);
+      if (!file) return closeModal();
+      const m = document.getElementById("modal");
+      m.classList.add("is-open");
+      m.innerHTML = `<div class="viewer" onclick="event.stopPropagation()">
+        <div class="viewer-h">
+          <div>
+            <div class="label">Преглед</div>
+            <h2>${file.name}</h2>
+          </div>
+          <div class="viewer-tools">
+            <button class="btn btn-secondary" type="button" onclick="setPreviewZoom(-0.25)">−</button>
+            <span class="viewer-zoom">${Math.round(state.previewZoom * 100)}%</span>
+            <button class="btn btn-secondary" type="button" onclick="setPreviewZoom(0.25)">+</button>
+            <button class="btn btn-secondary" type="button" onclick="closeModal()">Затвори</button>
+          </div>
+        </div>
+        <div class="viewer-b">${paperFor(file)}</div>
+      </div>`;
+    }
+    function closeModal() {
+      state.previewId = null;
+      state.previewZoom = 1;
+      document.getElementById("modal").classList.remove("is-open");
+      document.getElementById("modal").innerHTML = "";
+    }
+
+    function footerFor(screen) {
+      if (screen === "upload") {
+        return `<span class="hint">Основна фактура: ${files().find(f => f.id === state.primary).name}</span><span style="flex:1"></span><button class="btn btn-primary" onclick="go('scan')">Анализирай пакета</button>`;
+      }
+      if (screen === "scan") {
+        const draftBtn = hasDiffs()
+          ? `<button class="btn btn-primary" disabled>Към черновата</button>`
+          : `<button class="btn btn-primary" onclick="afterScan()">Към черновата</button>`;
+        return `<span class="hint">Двоен клик отваря файла. Видът се сменя от етикета. TARIC не се приема тук.</span><span style="flex:1"></span><button class="btn btn-secondary" onclick="go('upload')">Назад</button>${draftBtn}`;
+      }
+      if (screen === "diffs") {
+        return `<span class="hint">Един списък. Избор или продължение с маркиране. Следващата стъпка е черновата.</span><span style="flex:1"></span>
+          <button class="btn btn-secondary" onclick="go('scan')">Назад</button>
+          <button class="btn btn-ghost" onclick="state.flagged=true; go('draft')">Продължи с маркирани различия</button>
+          <button class="btn btn-primary" onclick="state.flagged=false; go('draft')">Към черновата</button>`;
+      }
+      if (screen === "draft") {
+        return `<span class="hint">Можете да експортирате без да отваряте панелите.</span><span style="flex:1"></span>
+          ${hasDiffs() ? '<button class="btn btn-secondary" onclick="go(\'diffs\')">Назад към различията</button>' : '<button class="btn btn-secondary" onclick="go(\'scan\')">Назад</button>'}
+          <button class="btn btn-primary" onclick="openExport()">Изтегли XML чернова</button>`;
+      }
+      if (screen === "ocr") {
+        return `<span class="hint">Твърда спирка: няма чернова без четима фактура.</span><span style="flex:1"></span><button class="btn btn-secondary">Опитай OCR отново</button><button class="btn btn-primary" onclick="state.path='happy'; go('scan')">Качи друга фактура</button>`;
+      }
+      return "";
+    }
+
+    function afterScan() {
+      if (state.path === "ocr") return go("ocr");
+      if (hasDiffs()) return go("diffs");
+      go("draft");
+    }
+
+    function render() {
+      const map = { upload: screenUpload, scan: screenScan, diffs: screenDiffs, draft: screenDraft, ocr: screenOcr };
+      document.getElementById("stage").innerHTML = (map[state.screen] || screenUpload)();
+      document.getElementById("stepper").innerHTML = stepperHtml();
+      document.getElementById("footer").innerHTML = footerFor(state.screen);
+      if (state.panel) renderPanel();
+      else document.getElementById("sheet").classList.remove("is-open");
+    }
+
+    function go(screen) {
+      closeModal();
+      state.screen = screen;
+      if (screen === "scan") {
+        state.scanStep = 0;
+        const tick = () => {
+          if (state.screen !== "scan") return;
+          const total = files().length;
+          if (state.scanStep >= total) return;
+          state.scanStep += 1;
+          render();
+          if (state.scanStep < total) setTimeout(tick, 580);
+        };
+        setTimeout(tick, 580);
+      }
+      render();
+    }
+    function setPrimary(id) { state.primary = id; render(); }
+    function pick(field, value) {
+      state.picked[field] = value;
+      if (field === "seller") {
+        state.draft.exporter = value === "short" ? "Anatolia Chemicals" : "Anatolia Chemicals A.Ş.";
+      }
+      if (field === "packages") {
+        state.draft.packages = value === "22" ? "22 колета" : "20 палета";
+      }
+      if (field === "weight") {
+        state.draft.gross = value === "25640" ? "25 640 kg бруто" : "25 680 kg бруто";
+      }
+      render();
+    }
+    function openPanel(kind) { state.panel = kind; renderPanel(); }
+    function closePanel() { state.panel = null; document.getElementById("sheet").classList.remove("is-open"); }
+    function renderPanel() {
+      const spec = state.panel === "taric" ? panelTaric() : state.panel === "origin" ? panelOrigin() : panelValue();
+      const sheet = document.getElementById("sheet");
+      sheet.classList.add("is-open");
+      sheet.innerHTML = `<div class="sheet-h"><div class="label">${spec.badge}</div><h2 style="margin:4px 0 0">${spec.title}</h2></div><div class="sheet-b">${spec.body}</div><div class="sheet-f">${spec.actions}</div>`;
+    }
+    function applyTaric() {
+      const v = document.getElementById("taricInput").value.replace(/\D/g, "");
+      if (v) state.taric = v;
+      closePanel(); render();
+    }
+    function applyOrigin() {
+      const v = document.getElementById("originInput").value.trim().toUpperCase();
+      if (v) state.origin = v;
+      closePanel(); render();
+    }
+    function applyValue() {
+      const v = document.getElementById("valueInput").value.replace(",", ".");
+      if (v) state.value = v;
+      closePanel(); render();
+    }
+
+    document.querySelectorAll(".chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".chip").forEach(c => c.classList.remove("is-on"));
+        btn.classList.add("is-on");
+        state.path = btn.dataset.path;
+        state.flagged = false;
+        state.panel = null;
+        state.typeById = {};
+        state.previewId = null;
+        state.draft.exporter = "Anatolia Chemicals A.Ş.";
+        state.draft.packages = "20 палета";
+        state.draft.gross = "25 680 kg бруто";
+        state.lodging = state.path === "xml" ? "" : "BG003240";
+        closeModal();
+        if (state.path === "ocr") go("ocr");
+        else if (state.path === "diffs" || state.path === "unknown") go("diffs");
+        else if (state.path === "xml") { state.screen = "draft"; render(); }
+        else go("upload");
+      });
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeModal();
+    });
+
+    go("upload");
+  </script>
+</body>
+</html>

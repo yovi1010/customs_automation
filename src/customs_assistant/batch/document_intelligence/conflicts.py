@@ -557,6 +557,9 @@ _PARTY_ROLE_WORDS = {
     "seller",
     "shipper",
     "supplier",
+    "alacak",
+    "alici",
+    "gonderen",
     "доставчик",
     "износител",
     "купувач",
@@ -687,7 +690,13 @@ def party_identities_match(
     larger = right_tokens if smaller is left_tokens else left_tokens
     if not smaller.issubset(larger):
         return False
-    return len(smaller) >= 2
+    if len(smaller) >= 2:
+        return True
+    token = next(iter(smaller))
+    if len(token) < 5:
+        return False
+    larger_name = left_name if larger is left_tokens else right_name
+    return token == larger_name.split()[0]
 
 
 def _party_identifier(value: CustomsMetadataValue) -> str:

@@ -377,3 +377,177 @@ def test_matrix_packing_weight_outranks_inspection_sample() -> None:
         assert all("11" not in (option.value_text or "") for option in field.options)
     else:
         assert "24750" in (field.agreed_value or "")
+
+def test_matrix_ignores_amount_only_goods_description() -> None:
+    """A money total must not become the matched goods description."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "goods.description",
+            DeclarationFactCategory.GOODS,
+            "25.712,50 EUR",
+            "synthetic_invoice.pdf",
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "goods.description")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert "25.712,50" not in (field.agreed_value or "")
+    assert "hdpe" in (field.agreed_value or "").casefold() or "resin" in (
+        field.agreed_value or ""
+    ).casefold()
+
+
+def test_matrix_packing_list_kgs_is_not_a_currency_conflict() -> None:
+    """Kilogram tokens from a packing list must not conflict with invoice EUR."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "currency.transaction_currency",
+            DeclarationFactCategory.CURRENCY,
+            "KGS",
+            "synthetic_packing_list.pdf",
+        )
+    )
+
+    field = _field(
+        build_packet_comparison_matrix(bundle), "currency.transaction_currency"
+    )
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.agreed_value.upper() == "EUR"
+    assert all(option.value_text.upper() != "KGS" for option in field.options)
+
+
+def test_matrix_uses_goods_value_when_invoice_total_is_missing() -> None:
+    """Invoice goods value fills the checklist invoice-value row."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.invoice.total_amount = None
+
+    field = _field(build_packet_comparison_matrix(bundle), "invoice.total_amount")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert "1940" in (field.agreed_value or "")
+
+
+def test_matrix_service_invoice_currency_is_not_a_goods_option() -> None:
+    """Service-invoice BGN must not compete with the commercial-invoice EUR."""
+
+    bundle = _happy_bundle()
+    bundle.documents.append(
+        _document_record(
+            filename="custom_import_inv.pdf",
+            document_type=DocumentType.SERVICE_INVOICE,
+            role=DocumentRole.SUPPORTING_VALUATION,
+            title="Service invoice",
+            page_range=[1],
+        )
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "currency.transaction_currency",
+            DeclarationFactCategory.CURRENCY,
+            "BGN",
+            "custom_import_inv.pdf",
+        )
+    )
+
+    field = _field(
+        build_packet_comparison_matrix(bundle), "currency.transaction_currency"
+    )
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.agreed_value.upper() == "EUR"
+    assert all(option.value_text.upper() != "BGN" for option in field.options)
+
+
+def test_matrix_bl_load_stow_clause_is_not_a_seller_option() -> None:
+    """B/L boilerplate must not appear as a consignor choice."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "party.shipper",
+            DeclarationFactCategory.PARTY,
+            "'S LOAD, STOW, WEIGHT AND COUNT",
+            "synthetic_bill_of_lading.pdf",
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "party.seller")
+
+    assert "STOW" not in (field.agreed_value or "").upper()
+    assert all("STOW" not in option.value_text.upper() for option in field.options)
+
+
+def test_matrix_service_invoice_vat_is_not_a_seller_option() -> None:
+    """A VAT-only service-invoice fact must not appear as the seller."""
+
+    bundle = _happy_bundle()
+    bundle.documents.append(
+        _document_record(
+            filename="custom_import_inv.pdf",
+            document_type=DocumentType.SERVICE_INVOICE,
+            role=DocumentRole.SUPPORTING_VALUATION,
+            title="Service invoice",
+            page_range=[1],
+        )
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "party.seller",
+            DeclarationFactCategory.PARTY,
+            "ДДС.No BG203056860",
+            "custom_import_inv.pdf",
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "party.seller")
+
+    assert "203056860" not in (field.agreed_value or "")
+    assert all("203056860" not in option.value_text for option in field.options)
+
+
+def test_matrix_short_and_addressed_party_names_group() -> None:
+    """SAIPOL and SAIPOL plus the printed address are one buyer identity."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.parties.buyer.value = "SAIPOL LTD"
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "party.consignee",
+            DeclarationFactCategory.PARTY,
+            "Alacak (isim, adress, memleket) SAIPOL LTD 98 GOSTE DELCHEV BLVD SOFIA",
+            "synthetic_cmr.pdf",
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "party.buyer")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert "isim" not in (field.agreed_value or "").casefold()
+    assert "SAIPOL" in (field.agreed_value or "").upper()
+
+
+def test_matrix_shipper_seal_is_not_a_seller_option() -> None:
+    """A B/L shipper seal number must not appear as a seller choice."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "party.shipper",
+            DeclarationFactCategory.PARTY,
+            "Seal: 9816009",
+            "synthetic_bill_of_lading.pdf",
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "party.seller")
+
+    assert "9816009" not in (field.agreed_value or "")
+    assert all("9816009" not in option.value_text for option in field.options)
+
