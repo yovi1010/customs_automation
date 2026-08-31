@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
-from fasthtml.common import H1, A, Button, Div, Input, Label, P, Span, Strong
+from fasthtml.common import H1, A, Button, Details, Div, Input, Label, P, Span, Strong, Summary
+from fasthtml.core import to_xml
 
 from app.i18n import get_lang, t
 from app.pages.batch_flow.scan import source_filename
 from app.pages.batch_flow.ui import (
     flow_badge,
+    flow_busy_overlay,
     flow_footer,
     flow_meta_bar,
     flow_packet_label,
+    flow_step_request_attrs,
     flow_stepper,
     flow_styles,
 )
@@ -63,6 +67,7 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
     source_line = source_docs
     if suggested:
         source_line = f"{source_docs} · {t('flow.diffs_suggested')}"
+    option_note = _localize_option_note(str(getattr(option, "note", "") or ""))
     return Label(
         Input(
             type="radio",
@@ -74,6 +79,7 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
                 '{"field_key": "' + field_key.replace('"', "") + '", '
                 '"value": "' + value_text.replace('"', "'") + '"}'
             ),
+            hx_include="#flow-origin-country",
             hx_target="#flow-diffs-body",
             hx_swap="outerHTML",
         ),
@@ -84,11 +90,11 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
             ),
             Div(source_line, cls="flow-muted", style="font-size:12px"),
             Div(
-                str(getattr(option, "note", "") or ""),
+                option_note,
                 cls="flow-muted",
                 style="font-size:12px;margin-top:4px",
             )
-            if getattr(option, "note", "")
+            if option_note
             else None,
         ),
         cls=f"flow-choice{' is-picked' if selected else ''}",
@@ -163,8 +169,60 @@ def _matched_row(field_item: object) -> object:
     )
 
 
-def _missing_card(field_item: object) -> object:
+_DOCUMENTS_NOTE_RE = re.compile(r"^Supported by (\d+) documents\.$")
+
+
+def _localize_option_note(note: str) -> str:
+    """Map known English comparison notes; hide unrecognized English."""
+
+    raw = str(note or "").strip()
+    if not raw:
+        return ""
+    if raw == "Supported by the primary invoice.":
+        return t("flow.diffs_note_primary")
+    match = _DOCUMENTS_NOTE_RE.match(raw)
+    if match:
+        return t("flow.diffs_note_documents").format(count=match.group(1))
+    if raw == "May be a larger consignment total than this order.":
+        return t("flow.diffs_note_consignment")
+    return ""
+
+
+def _missing_card(job_id: str, field_item: object) -> object:
     label = _field_label(field_item)
+    field_key = str(getattr(field_item, "field_key", "") or "")
+    origin_ux = None
+    if field_key == "country.origin_country":
+        saved = str(
+            getattr(field_item, "selected_value", "")
+            or getattr(field_item, "agreed_value", "")
+            or ""
+        ).strip()
+        origin_ux = Div(
+            Input(
+                cls="flow-text",
+                id="flow-origin-country",
+                name="origin_country",
+                value=saved,
+                placeholder="TR",
+                autocomplete="off",
+                spellcheck="false",
+                hx_post=f"/batch/flow/{job_id}/diffs/pick",
+                hx_trigger="input changed delay:400ms, blur",
+                hx_vals='{"field_key": "country.origin_country"}',
+                hx_include="this",
+                hx_target="#flow-diffs-origin-status",
+                hx_swap="none",
+            ),
+            P(
+                t("flow.diffs_origin_saved") if saved else "",
+                cls="flow-muted",
+                style="margin:8px 0 0",
+                id="flow-diffs-origin-status",
+            ),
+            cls="flow-pad",
+            style="padding-top:0",
+        )
     return Div(
         Div(
             flow_badge(f"{t('flow.diffs_missing_badge')} · {label}", "err"),
@@ -176,6 +234,7 @@ def _missing_card(field_item: object) -> object:
             cls="flow-pad",
             style="padding-top:0;margin:0",
         ),
+        origin_ux,
         cls="flow-card",
         style="overflow:hidden",
     )
@@ -239,6 +298,84 @@ def _unknown_document_card(job_id: str, card: UnknownDocumentCard) -> object:
     )
 
 
+def _unresolved_diff_fields(matrix: object) -> list[object]:
+    """Return mismatch/missing fields that still need a reviewer value."""
+
+    fields = list(getattr(matrix, "fields", ()) or ())
+    mismatches = [f for f in fields if getattr(f, "status", "") == "mismatch"]
+    missing = [
+        f
+        for f in fields
+        if getattr(f, "status", "") == "missing" and getattr(f, "required", True)
+    ]
+    return [
+        f
+        for f in mismatches
+        if not str(getattr(f, "selected_value", "") or "").strip()
+    ] + [
+        f
+        for f in missing
+        if not str(getattr(f, "selected_value", "") or "").strip()
+        and not str(getattr(f, "agreed_value", "") or "").strip()
+    ]
+
+
+def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:
+    """Sticky diffs footer with the To-draft control."""
+
+    return flow_footer(
+        Span(t("flow.diffs_footer_hint"), cls="flow-hint"),
+        Div(cls="flow-spacer"),
+        A(
+            t("flow.diffs_back"),
+            href="/batch/flow/scan",
+            cls="flow-btn flow-btn-secondary",
+            style="text-decoration:none",
+        ),
+        Button(
+            t("flow.diffs_to_draft"),
+            cls="flow-btn flow-btn-primary",
+            disabled=bool(unresolved),
+            title=t("flow.diffs_to_draft_blocked") if unresolved else "",
+            hx_post=f"/batch/flow/{job_id}/proceed",
+            hx_vals='{"mode": "resolve"}',
+            hx_include="#flow-origin-country",
+            hx_target="#flow-diffs-body",
+            hx_swap="outerHTML",
+            **flow_step_request_attrs(),
+        ),
+    )
+
+
+def origin_pick_status_partial(
+    job_id: str,
+    matrix: object,
+    *,
+    message: str | None = None,
+) -> str:
+    """Return top-level OOB nodes that refresh origin status and the footer.
+
+    HTMX 2 only applies ``hx-swap-oob`` on top-level response elements.
+    Nested OOB inside a status div never enabled To-draft after typing an
+    ISO code. The origin input uses ``hx-swap="none"`` so the focused field
+    is not replaced.
+    """
+
+    footer = Div(
+        _diffs_footer_bar(job_id, _unresolved_diff_fields(matrix)),
+        id="flow-diffs-footer",
+        hx_swap_oob="outerHTML",
+    )
+    status = P(
+        message if message is not None else t("flow.diffs_origin_saved"),
+        cls="flow-muted",
+        style="margin:8px 0 0",
+        id="flow-diffs-origin-status",
+        hx_swap_oob="outerHTML",
+    )
+    return to_xml(footer) + to_xml(status)
+
+
 def render_flow_diffs_body(
     job_id: str,
     matrix: object,
@@ -265,9 +402,7 @@ def render_flow_diffs_body(
         if getattr(f, "status", "") == "missing" and getattr(f, "required", True)
     ]
     matched = [f for f in fields if getattr(f, "status", "") == "match"]
-    unresolved = [
-        f for f in mismatches if not str(getattr(f, "selected_value", "") or "")
-    ]
+    unresolved = _unresolved_diff_fields(matrix)
 
     summary_badges = Div(
         flow_badge(
@@ -291,39 +426,19 @@ def render_flow_diffs_body(
         style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap",
     )
 
-    matched_section = Div(
-        Div(t("flow.diffs_matched_title"), cls="flow-label"),
-        *(_matched_row(field_item) for field_item in matched),
-        cls="flow-card flow-pad",
+    matched_section = (
+        Details(
+            Summary(t("flow.diffs_matched_title"), cls="flow-label"),
+            *(_matched_row(field_item) for field_item in matched),
+            cls="flow-card flow-pad flow-details",
+        )
+        if matched
+        else None
     )
 
-    footer = flow_footer(
-        Span(t("flow.diffs_footer_hint"), cls="flow-hint"),
-        Div(cls="flow-spacer"),
-        A(
-            t("flow.diffs_back"),
-            href="/batch/flow/scan",
-            cls="flow-btn flow-btn-secondary",
-            style="text-decoration:none",
-        ),
-        Button(
-            t("flow.diffs_continue_flagged"),
-            cls="flow-btn flow-btn-ghost",
-            hx_post=f"/batch/flow/{job_id}/proceed",
-            hx_vals='{"mode": "flag"}',
-            hx_target="#flow-diffs-body",
-            hx_swap="outerHTML",
-        ),
-        Button(
-            t("flow.diffs_to_draft"),
-            cls="flow-btn flow-btn-primary",
-            disabled=bool(unresolved),
-            title=t("flow.diffs_to_draft_blocked") if unresolved else "",
-            hx_post=f"/batch/flow/{job_id}/proceed",
-            hx_vals='{"mode": "resolve"}',
-            hx_target="#flow-diffs-body",
-            hx_swap="outerHTML",
-        ),
+    footer = Div(
+        _diffs_footer_bar(job_id, unresolved),
+        id="flow-diffs-footer",
     )
 
     return Div(
@@ -341,7 +456,7 @@ def render_flow_diffs_body(
                     for card in unknown_documents
                 ),
                 *(_conflict_card(job_id, field_item) for field_item in mismatches),
-                *(_missing_card(field_item) for field_item in missing),
+                *(_missing_card(job_id, field_item) for field_item in missing),
                 matched_section,
                 cls="flow-stack",
             ),
@@ -379,5 +494,6 @@ def render_flow_diffs_page(
         flow_meta_bar(packet_label=flow_packet_label(job_id=job_id)),
         flow_stepper("diffs"),
         render_flow_diffs_body(job_id, matrix, unknown_documents),
+        flow_busy_overlay(),
         id="flow-root",
     )

@@ -1485,6 +1485,77 @@ def _current_system_customs_values(
     return values
 
 
+def approve_packet_after_flow_diffs(
+    job: BatchJob,
+    *,
+    actor_id: str,
+    reason: str,
+) -> bool:
+    """Approve the current snapshot after the agentic diffs screen is complete.
+
+    Tries the workbench ``APPROVE_DOMAIN`` path first. When that path is still
+    blocked by material issues the diffs UI does not show, bind an approval on
+    a successor snapshot so classification can resume.
+
+    Args:
+        job: Batch job with an initialized packet snapshot.
+        actor_id: Reviewer identity for the audit trail.
+        reason: Approval reason recorded on the snapshot.
+
+    Returns:
+        True when a new approval was recorded.
+
+    Raises:
+        ValueError: When review state is missing or approval is blocked for a
+            reason other than leftover workbench gate issues.
+    """
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots:
+        raise ValueError("Reviewed packet snapshot is not available.")
+    if ledger.active_approval is not None:
+        return False
+    expected_revision = (
+        job.packet_review_command_log.revision
+        if job.packet_review_command_log is not None
+        else 0
+    )
+    try:
+        return append_packet_review_command(
+            job,
+            actor_id=actor_id,
+            expected_revision=expected_revision,
+            command_type=ReviewCommandType.APPROVE_DOMAIN,
+            target_id="packet",
+            reason=reason,
+            idempotency_key=f"flow_approve:{job.job_id}:{expected_revision}:{reason}",
+        )
+    except ValueError as exc:
+        if "packet approval is blocked" not in str(exc):
+            raise
+    previous = ledger.current_snapshot
+    created_at = datetime.now(UTC)
+    next_revision = previous.revision + 1
+    successor = _unchanged_review_successor(
+        previous,
+        snapshot_id=f"{job.job_id}:revision:{next_revision}",
+        revision=next_revision,
+        command_log_position=expected_revision,
+        actor_id=actor_id,
+        created_at=created_at,
+        resolve_issues=True,
+    )
+    job.packet_snapshot_ledger = ledger.add_snapshot(successor).approve(
+        snapshot_id=successor.snapshot_id,
+        expected_sha256=successor.content_sha256,
+        actor_id=actor_id,
+        owner_id=job.owner_id,
+        reason=reason,
+        approved_at=created_at,
+    )
+    return True
+
+
 def append_packet_review_command(
     job: BatchJob,
     *,

@@ -578,6 +578,7 @@ def _build_field(
             status=ComparisonFieldStatus.MISSING,
             required=spec.required,
             issue_ids=related_issue_ids,
+            selected_value=selected_value,
         )
 
     groups = _group_observations(spec, field_observations)

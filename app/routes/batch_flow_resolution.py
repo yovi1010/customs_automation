@@ -160,6 +160,26 @@ def ensure_job_packet_review_state(job: BatchJob) -> None:
         job.packet_review_command_log = command_log
 
 
+def flow_visible_diffs_resolved(job: BatchJob) -> bool:
+    """Return whether every diffs-screen action has a reviewer value.
+
+    Mismatches need a picked value. Required missing fields (origin) need a
+    typed value. Unknown-document role cards are optional; the default is to
+    leave them out of the draft.
+    """
+
+    matrix = comparison_matrix_for_job(job)
+    for field in getattr(matrix, "fields", ()) or ():
+        status = str(getattr(getattr(field, "status", None), "value", "") or getattr(field, "status", "") or "")
+        selected = str(getattr(field, "selected_value", "") or "").strip()
+        required = bool(getattr(field, "required", True))
+        if status == "mismatch" and not selected:
+            return False
+        if status == "missing" and required and not selected:
+            return False
+    return True
+
+
 def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
     """Build the diffs-screen comparison matrix with current reviewer picks.
 

@@ -211,6 +211,31 @@ def test_matrix_missing_insurance_is_reported_not_blocking() -> None:
     assert field in matrix.missing_fields
 
 
+def test_matrix_missing_origin_keeps_reviewer_selected_value() -> None:
+    """A typed origin must survive projection so Diffs can enable To-draft."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.countries.origin_country = None
+    for line in bundle.declaration_facts.goods.lines:
+        line.origin_country = None
+    for record in bundle.documents:
+        record.facts = [
+            fact
+            for fact in record.facts
+            if "origin" not in str(getattr(fact, "key", "") or "").casefold()
+        ]
+
+    matrix = build_packet_comparison_matrix(
+        bundle,
+        selected_values={"country.origin_country": "DE"},
+    )
+
+    field = _field(matrix, "country.origin_country")
+    assert field.status == ComparisonFieldStatus.MISSING
+    assert field.required is True
+    assert field.selected_value == "DE"
+
+
 def test_matrix_selected_value_round_trips() -> None:
     """Reviewer selections are carried on the matrix projection."""
 

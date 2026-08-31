@@ -10,17 +10,20 @@ from fasthtml.common import (
     H2,
     A,
     Button,
+    Details,
     Div,
     Form,
     Input,
     P,
     Span,
+    Summary,
 )
 
 from app.i18n import t
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_banner,
+    flow_busy_overlay,
     flow_footer,
     flow_meta_bar,
     flow_packet_label,
@@ -354,6 +357,7 @@ def render_flow_declaration_page(
             ),
         ),
         Div(id="flow-modal"),
+        flow_busy_overlay(),
         id="flow-root",
     )
 
@@ -393,16 +397,6 @@ def render_export_modal(
             H2(t("flow.export_gate_title")),
             P(t("flow.export_gate_lead")),
         ]
-        if missing_labels:
-            gate_body.append(
-                Div(
-                    *(
-                        Div(flow_badge(label, "err"), style="margin-bottom:6px")
-                        for label in missing_labels[:8]
-                    ),
-                    style="margin:8px 0",
-                )
-            )
         if lodging_office_missing:
             gate_body.append(
                 Form(
@@ -429,6 +423,21 @@ def render_export_modal(
                     hx_swap="innerHTML",
                 )
             )
+        if missing_labels:
+            gate_body.append(
+                Details(
+                    Summary(t("flow.export_technical_details"), cls="flow-label"),
+                    Div(
+                        *(
+                            Div(flow_badge(label, "err"), style="margin-bottom:6px")
+                            for label in missing_labels[:8]
+                        ),
+                        style="margin:8px 0",
+                    ),
+                    cls="flow-details",
+                    style="margin-top:12px",
+                )
+            )
         gate_body.append(P(t("flow.export_unsigned_note"), cls="flow-muted"))
         gate_body.append(
             Div(
@@ -436,10 +445,10 @@ def render_export_modal(
                 A(
                     t("flow.export_open_declaration"),
                     href=f"/batch/flow/{job_id}/declaration",
-                    cls="flow-btn flow-btn-secondary",
-                    style="text-decoration:none",
+                    cls="flow-link",
+                    style="align-self:center",
                 ),
-                style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px",
+                style="display:flex;gap:16px;align-items:center;justify-content:flex-end;margin-top:16px",
             )
         )
         return Div(Div(*gate_body, cls="flow-modal"), cls="flow-modal-back")

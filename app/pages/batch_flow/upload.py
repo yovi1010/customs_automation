@@ -2,10 +2,55 @@
 
 from __future__ import annotations
 
-from fasthtml.common import H1, H2, Button, Div, Form, Input, Label, P, Span
+from fasthtml.common import H1, H2, Button, Div, Form, Input, Label, P, Script, Span
 
 from app.i18n import t
-from app.pages.batch_flow.ui import flow_badge, flow_footer, flow_meta_bar, flow_packet_label, flow_stepper, flow_styles
+from app.pages.batch_flow.ui import (
+    flow_badge,
+    flow_busy_overlay,
+    flow_footer,
+    flow_meta_bar,
+    flow_step_request_attrs,
+    flow_stepper,
+    flow_styles,
+)
+
+_FLOW_DROP_SCRIPT = """
+function flowAssignDroppedFiles(input, fileList) {
+  if (!input || !fileList || !fileList.length) return false;
+  try {
+    var dt = new DataTransfer();
+    for (var i = 0; i < fileList.length; i++) dt.items.add(fileList[i]);
+    input.files = dt.files;
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+function flowHandleDrop(event, zone) {
+  event.preventDefault();
+  event.stopPropagation();
+  zone.classList.remove('is-dragover');
+  var files = event.dataTransfer && event.dataTransfer.files;
+  if (!files || !files.length) return;
+  var input = document.getElementById('flow-file-input');
+  if (flowAssignDroppedFiles(input, files)) {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  var form = input && input.form;
+  if (!form || !window.htmx) return;
+  var fd = new FormData(form);
+  fd.delete('files');
+  for (var i = 0; i < files.length; i++) fd.append('files', files[i]);
+  htmx.ajax('POST', form.getAttribute('hx-post') || '/batch/flow/upload', {
+    source: form,
+    target: form.getAttribute('hx-target') || '#flow-file-list',
+    swap: form.getAttribute('hx-swap') || 'outerHTML',
+    values: fd
+  });
+}
+"""
 
 
 def _file_size_label(row: dict[str, object]) -> str:
@@ -102,6 +147,7 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
         FastHTML element tree: stepper, drop zone, file list, footer CTA.
     """
 
+    has_files = bool(files)
     has_primary = any(bool(row.get("is_primary")) for row in files)
     primary_name = next(
         (str(row.get("filename")) for row in files if bool(row.get("is_primary"))),
@@ -112,8 +158,46 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
         if has_primary
         else t("flow.upload_primary_missing")
     )
+    file_input = Input(
+        type="file",
+        name="files",
+        id="flow-file-input",
+        multiple=True,
+        accept=".pdf,.png,.jpg,.jpeg,.xlsx,.xls,.csv",
+        onchange="this.form.requestSubmit()",
+    )
+    if has_files:
+        drop_body: list[object] = [
+            Div(
+                H2(t("flow.upload_add_files")),
+                P(t("flow.upload_drop_limit"), cls="flow-muted", style="margin:0"),
+            ),
+            Button(
+                t("flow.upload_button"),
+                type="button",
+                cls="flow-btn flow-btn-secondary",
+                onclick="event.stopPropagation(); document.getElementById('flow-file-input').click()",
+            ),
+            file_input,
+        ]
+        drop_cls = "flow-drop is-compact"
+    else:
+        drop_body = [
+            H2(t("flow.upload_drop_title")),
+            P(t("flow.upload_drop_limit"), cls="flow-muted"),
+            file_input,
+            Button(
+                t("flow.upload_button"),
+                type="button",
+                cls="flow-btn flow-btn-secondary",
+                style="margin-top:16px",
+                onclick="event.stopPropagation(); document.getElementById('flow-file-input').click()",
+            ),
+        ]
+        drop_cls = "flow-drop"
     return Div(
         flow_styles(),
+        Script(_FLOW_DROP_SCRIPT),
         flow_meta_bar(),
         flow_stepper("upload"),
         Div(
@@ -122,38 +206,12 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
             Div(
                 Form(
                     Div(
-                        H2(t("flow.upload_drop_title")),
-                        P(t("flow.upload_drop_limit"), cls="flow-muted"),
-                        Input(
-                            type="file",
-                            name="files",
-                            id="flow-file-input",
-                            multiple=True,
-                            accept=".pdf,.png,.jpg,.jpeg,.xlsx,.xls,.csv",
-                            onchange="this.form.requestSubmit()",
-                        ),
-                        Button(
-                            t("flow.upload_button"),
-                            type="button",
-                            cls="flow-btn flow-btn-secondary",
-                            style="margin-top:16px",
-                            onclick="event.stopPropagation(); document.getElementById('flow-file-input').click()",
-                        ),
-                        P(t("flow.upload_drop_or_click"), cls="flow-muted", style="margin-top:8px"),
-                        cls="flow-drop",
+                        *drop_body,
+                        cls=drop_cls,
                         onclick="document.getElementById('flow-file-input').click()",
                         ondragover="event.preventDefault(); this.classList.add('is-dragover');",
                         ondragleave="event.preventDefault(); this.classList.remove('is-dragover');",
-                        ondrop="""
-                            event.preventDefault();
-                            event.stopPropagation();
-                            this.classList.remove('is-dragover');
-                            const files = event.dataTransfer.files;
-                            if (!files.length) { return; }
-                            const input = document.getElementById('flow-file-input');
-                            input.files = files;
-                            input.dispatchEvent(new Event('change', { bubbles: true }));
-                        """,
+                        ondrop="flowHandleDrop(event, this)",
                     ),
                     hx_post="/batch/flow/upload",
                     hx_target="#flow-file-list",
@@ -161,7 +219,7 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
                     hx_encoding="multipart/form-data",
                 ),
                 render_flow_file_list(files),
-                cls="flow-grid-2",
+                cls="flow-upload-stack" if has_files else "flow-grid-2",
             ),
             cls="flow-stage",
         ),
@@ -175,8 +233,10 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
                 hx_post="/batch/flow/analyze",
                 hx_target="#flow-analyze-error",
                 hx_swap="innerHTML",
+                **flow_step_request_attrs(),
             ),
         ),
         Div(id="flow-analyze-error"),
+        flow_busy_overlay(),
         id="flow-root",
     )

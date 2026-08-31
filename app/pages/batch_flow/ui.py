@@ -11,10 +11,25 @@ from fasthtml.common import Div, Span, Style
 
 from app.i18n import t
 
+FLOW_BUSY_ID = "flow-busy"
+
 FLOW_STEP_ORDER: tuple[str, ...] = ("upload", "scan", "diffs", "draft")
 
 FLOW_CSS = """
+#flow-root { width: 100%; max-width: none; min-height: 0; }
+main:has(#flow-root) {
+  max-width: none !important;
+  width: 100% !important;
+  min-height: 0 !important;
+  height: auto !important;
+  display: block !important;
+}
+main:has(#flow-root) > #main-content {
+  flex: none !important;
+  min-height: 0 !important;
+}
 .flow-stage { max-width: 1120px; margin: 0 auto; padding: 24px; font-size: 14px; }
+.flow-stage.is-wide { max-width: none !important; width: 100%; }
 .flow-stage h1 { font-size: 24px; line-height: 1.2; font-weight: 700; color: #0F172A; margin: 0 0 8px; letter-spacing: -0.02em; }
 .flow-stage h2 { font-size: 16px; font-weight: 600; color: #0F172A; margin: 0 0 8px; }
 .flow-lead { margin: 0 0 24px; color: #334155; }
@@ -59,9 +74,13 @@ FLOW_CSS = """
 .flow-drop { text-align: center; padding: 48px 24px; border: 1px dashed #CBD5E1; border-radius: 8px; background: #FFFFFF; cursor: pointer; }
 .flow-drop.is-dragover { border-color: #2563EB; background: #EFF6FF; }
 .flow-drop input[type=file] { display: none; }
+.flow-drop.is-compact { display: flex; align-items: center; justify-content: space-between; gap: 16px; text-align: left; padding: 12px 16px; }
+.flow-drop.is-compact h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.flow-drop.is-compact .flow-btn { margin-top: 0; }
+.flow-upload-stack { display: flex; flex-direction: column; gap: 16px; }
 .flow-file-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #E2E8F0; margin: 0; }
 .flow-file-row:last-child { border-bottom: 0; }
-.flow-file-row.is-primary { background: #F8FAFC; }
+.flow-file-row.is-primary { background: #EFF6FF; }
 .flow-radio { accent-color: #2563EB; width: 16px; height: 16px; }
 .flow-log-line { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; padding: 10px 0; border-bottom: 1px solid #E2E8F0; }
 .flow-log-line:last-child { border-bottom: 0; }
@@ -70,7 +89,7 @@ FLOW_CSS = """
 .flow-src-card { border: 1px solid #E2E8F0; border-radius: 6px; padding: 10px 12px; background: #F8FAFC; }
 .flow-src-card.is-suggested { border-color: #93C5FD; background: #EFF6FF; }
 .flow-src-card .doc { font-size: 12px; font-weight: 500; color: #64748B; text-transform: uppercase; letter-spacing: 0.04em; }
-.flow-src-card .val { font-family: "JetBrains Mono", monospace; font-weight: 600; font-size: 15px; color: #0F172A; margin: 6px 0; }
+.flow-src-card .val { font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 24px; line-height: 1.2; color: #0F172A; margin: 6px 0; font-variant-numeric: tabular-nums; }
 .flow-src-card .quote { font-size: 12px; font-style: italic; color: #334155; }
 .flow-choice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; border-top: 1px solid #E2E8F0; cursor: pointer; margin: 0; }
 .flow-choice:hover { background: #F8FAFC; }
@@ -98,7 +117,7 @@ table.flow-data td.flow-click:hover { background: #EFF6FF; }
 .flow-ledger-row span:last-child { font-family: "JetBrains Mono", "SF Mono", monospace; text-align: right; color: #0F172A; }
 .flow-ledger-row .op { color: #64748B; margin-right: 8px; font-weight: 500; }
 .flow-ledger-row.is-total { border-top: 1px solid #E2E8F0; margin-top: 4px; padding-top: 10px; font-weight: 600; color: #0F172A; }
-.flow-footer-bar { position: sticky; bottom: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 12px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
+.flow-footer-bar { position: static; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 12px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
 .flow-hint { font-size: 12px; color: #64748B; }
 .flow-spacer { flex: 1; }
 .flow-sheet { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; background: #FFFFFF; border-left: 1px solid #E2E8F0; display: none; flex-direction: column; z-index: 1050; box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08); }
@@ -126,17 +145,70 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 .flow-doc-hint { font-size: 11px; color: #64748B; font-weight: 400; margin-top: 2px; }
 .flow-doc-icon { width: 28px; height: 28px; border-radius: 6px; background: #FEF2F2; color: #B91C1C; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 9px; font-weight: 700; letter-spacing: 0.04em; }
 .flow-doc-name { font-weight: 500; color: #0F172A; line-height: 1.35; overflow-wrap: anywhere; }
-.flow-doc-aside { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; min-width: 196px; }
+.flow-doc-aside { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; }
 .flow-doc-state { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748B; white-space: nowrap; }
 .flow-doc-state.is-processing { color: #2563EB; font-weight: 500; }
-.flow-spinner { width: 14px; height: 14px; border: 2px solid #BFDBFE; border-top-color: #2563EB; border-radius: 50%; animation: flow-spin .7s linear infinite; }
+.flow-spinner { width: 14px; height: 14px; border: 2px solid #BFDBFE; border-top-color: #2563EB; border-radius: 50%; animation: flow-spin .7s linear infinite; display: inline-block; box-sizing: border-box; }
+.flow-spinner-lg { width: 28px; height: 28px; border-width: 3px; }
+.flow-spinner-xl { width: 56px; height: 56px; border-width: 5px; }
+.htmx-indicator { display: none; }
+.htmx-request.htmx-indicator, .htmx-request .htmx-indicator { display: flex; }
+.flow-busy { position: fixed; inset: 0; z-index: 1040; background: rgba(248,250,252,.78); align-items: center; justify-content: center; pointer-events: all; }
+.flow-busy::before,
+.flow-busy[aria-busy]::before,
+.flow-busy[aria-busy=true]::before,
+.flow-btn[aria-busy=true]::before {
+  content: none !important;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  border: 0 !important;
+}
+.flow-busy-inner { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.flow-busy-title { font-size: 16px; font-weight: 600; color: #0F172A; }
+.flow-pending { min-height: calc(100vh - 220px); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px; text-align: center; }
+.flow-pending .flow-busy-title { font-size: 18px; max-width: 420px; }
+.flow-progress { height: 8px; background: #E2E8F0; border-radius: 999px; overflow: hidden; margin: 8px 0 24px; max-width: 360px; }
+.flow-progress-fill { height: 100%; background: #2563EB; border-radius: 999px; }
+.flow-skel { height: 12px; background: #E2E8F0; border-radius: 6px; animation: flow-skel 1.2s ease-in-out infinite; }
+.flow-skel-lg { height: 28px; width: 160px; }
+.flow-qty-field { display: flex; flex-direction: column; gap: 4px; }
+.flow-text.is-blocking { background: #FEE2E2; border-color: #FECACA; }
+.flow-details { border: 0; }
+.flow-details > summary { cursor: pointer; list-style: none; }
+.flow-details > summary::-webkit-details-marker { display: none; }
+.flow-sheet-acc { border-top: 1px solid #E2E8F0; padding: 12px 0; }
+.flow-sheet-acc > summary { font-size: 12px; font-weight: 500; color: #64748B; text-transform: uppercase; letter-spacing: 0.04em; cursor: pointer; }
+.flow-link { color: #2563EB; font-weight: 600; text-decoration: none; }
+.flow-link:hover { text-decoration: underline; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+#flow-root:has(.flow-modal-back) .flow-footer-bar { visibility: hidden; pointer-events: none; }
+@keyframes flow-skel { 50% { opacity: .45; } }
 .flow-check { width: 16px; height: 16px; border-radius: 50%; background: #DCFCE7; color: #166534; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
 .flow-scan-summary { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid #E2E8F0; }
 .flow-scan-summary.is-warn { background: #FEF9C3; color: #854D0E; }
 .flow-scan-summary .msg { flex: 1; }
-.flow-type-select { min-width: 196px; border-radius: 8px; padding: 4px 28px 4px 10px; font-size: 12px; font-weight: 600; border: 1px solid #CBD5E1; background: #F1F5F9; color: #64748B; appearance: auto; }
-.flow-type-select.is-info { background: #EFF6FF; color: #2563EB; }
-.flow-type-select.is-warn { background: #FEF9C3; color: #854D0E; }
+.flow-type-select {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  min-width: 148px;
+  max-width: 220px;
+  border-radius: 8px;
+  padding: 4px 22px 4px 8px !important;
+  padding-inline-end: 22px !important;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid #CBD5E1;
+  background-color: #F1F5F9;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%2364748B' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 6px center !important;
+  background-size: 10px !important;
+  color: #64748B;
+}
+.flow-type-select::-ms-expand { display: none; }
+.flow-type-select.is-info { background-color: #EFF6FF; color: #2563EB; }
+.flow-type-select.is-warn { background-color: #FEF9C3; color: #854D0E; }
 .flow-viewer { width: min(920px, 100%); height: min(820px, calc(100vh - 48px)); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; display: flex; flex-direction: column; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
 .flow-viewer-h { padding: 16px 24px; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; gap: 12px; }
 .flow-viewer-h h2 { margin: 0; font-size: 16px; }
@@ -147,6 +219,8 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 @keyframes flow-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .flow-spinner { animation: none; }
+  .flow-skel { animation: none; }
+  .flow-busy { transition: none; }
 }
 .flow-modal-back { position: fixed; inset: 0; background: rgba(15,23,42,.4); display: flex; align-items: center; justify-content: center; z-index: 1060; padding: 24px; }
 .flow-modal { width: min(560px, 100%); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 24px; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
@@ -261,6 +335,49 @@ def flow_footer(*children: object) -> object:
     """Render the sticky footer action bar."""
 
     return Div(*children, cls="flow-footer-bar")
+
+
+def flow_step_request_attrs() -> dict[str, str]:
+    """HTMX attrs that show the busy overlay and disable the triggering control."""
+
+    return {
+        "hx_indicator": f"#{FLOW_BUSY_ID}",
+        "hx_disabled_elt": "this",
+    }
+
+
+def flow_busy_overlay(*, title: str | None = None) -> object:
+    """Full-viewport wait layer shown while a step-changing HTMX request runs.
+
+    Hidden until HTMX adds ``htmx-request``. Sits above the footer and below
+    the PDF/export modal (z-index 1040 vs 1060).
+    """
+
+    return Div(
+        Div(
+            Span(cls="flow-spinner flow-spinner-lg", aria_hidden="true"),
+            Div(title or t("flow.busy_title"), cls="flow-busy-title"),
+            cls="flow-busy-inner",
+        ),
+        id=FLOW_BUSY_ID,
+        cls="flow-busy htmx-indicator",
+        role="status",
+        aria_live="polite",
+    )
+
+
+def flow_progress_bar(*, done: int, total: int) -> object:
+    """Thin determinate bar for scan/OCR progress."""
+
+    pct = 0 if total <= 0 else min(100, int(round(100 * done / total)))
+    return Div(
+        Div(cls="flow-progress-fill", style=f"width:{pct}%"),
+        cls="flow-progress",
+        role="progressbar",
+        aria_valuemin="0",
+        aria_valuemax="100",
+        aria_valuenow=str(pct),
+    )
 
 
 def taric_code_html(code: str | None, *, size: str = "") -> object:

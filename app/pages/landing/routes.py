@@ -35,6 +35,7 @@ class WorkflowCard:
     href: str
     icon: str
     tone: str
+    cta_variant: str = "primary"
 
 
 def render_landing() -> object:
@@ -60,6 +61,7 @@ def render_landing() -> object:
             href="/chat",
             icon="chat-square-dots",
             tone="blue",
+            cta_variant="outline",
         ),
         WorkflowCard(
             title=t("landing.batch_title"),
@@ -73,6 +75,7 @@ def render_landing() -> object:
             href="/batch",
             icon="file-earmark-spreadsheet",
             tone="success",
+            cta_variant="primary",
         ),
     )
 
@@ -166,7 +169,11 @@ def _workflow_card(card: WorkflowCard) -> object:
                 _arrow_icon(),
                 href=f"{card.href}?trade_direction=import",
                 data_base_href=card.href,
-                cls="start-work-cta",
+                cls=(
+                    "start-work-cta start-work-cta-outline"
+                    if card.cta_variant == "outline"
+                    else "start-work-cta"
+                ),
             ),
             cls="start-work-card-body",
         ),
@@ -500,6 +507,16 @@ _LANDING_CSS = """
     background: #1D4ED8;
     border-color: #1D4ED8;
     color: #FFFFFF;
+}
+.start-work-cta-outline {
+    background: #FFFFFF;
+    border-color: #2563EB;
+    color: #2563EB;
+}
+.start-work-cta-outline:hover {
+    background: #EFF6FF;
+    border-color: #1D4ED8;
+    color: #1D4ED8;
 }
 .start-work-session.is-export .start-work-cta,
 .start-work-session:has(#trade-export:checked) .start-work-cta {

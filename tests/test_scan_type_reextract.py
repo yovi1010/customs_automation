@@ -323,3 +323,46 @@ def test_scan_continue_without_changes_redirects_to_diffs(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.headers.get("HX-Redirect") == f"/batch/flow/{job.job_id}/diffs"
+
+
+def test_scan_continue_filename_coo_hint_does_not_reextract(monkeypatch) -> None:
+    """CoO shown from the filename must not restart extraction on continue."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    last = fixture.document_bundle.documents[-1].model_copy(
+        update={
+            "document_type": DocumentType.UNKNOWN,
+            "role": DocumentRole.UNKNOWN,
+            "filename": "certificat_origin.pdf",
+        }
+    )
+    documents = list(fixture.document_bundle.documents)
+    documents[-1] = last
+    bundle = fixture.document_bundle.model_copy(update={"documents": documents})
+    job = BatchJob(
+        job_id="flow-scan-continue-coo-hint",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=bundle,
+        document_validation_report=fixture.validation_report,
+    )
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        response = client.post(
+            f"/batch/flow/{job.job_id}/scan/continue",
+            data={"next": "diffs"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers.get("HX-Redirect") == f"/batch/flow/{job.job_id}/diffs"
+    assert "The agent is reading" not in response.text
+    assert "Extracting facts" not in response.text

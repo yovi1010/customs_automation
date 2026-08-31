@@ -31,9 +31,12 @@ from app.i18n import get_lang, t
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_banner,
+    flow_busy_overlay,
     flow_footer,
     flow_meta_bar,
     flow_packet_label,
+    flow_progress_bar,
+    flow_step_request_attrs,
     flow_stepper,
     flow_styles,
 )
@@ -67,6 +70,21 @@ FLOW_SCAN_TYPE_VALUES: tuple[str, ...] = (
 )
 
 CLASSIFIED_SCAN_TYPES: frozenset[str] = frozenset(FLOW_SCAN_TYPE_VALUES) - {"unknown"}
+
+# Filename tokens used only as a display hint until packet triage assigns a type.
+_FILENAME_TYPE_HINTS: tuple[tuple[str, str], ...] = (
+    ("certificate_of_origin", "certificate_of_origin"),
+    ("certificat_origin", "certificate_of_origin"),
+    ("inspection_certificate", "inspection_certificate"),
+    ("commercial_invoice", "commercial_invoice"),
+    ("packing_list", "packing_list"),
+    ("bill_of_landing", "bill_of_lading"),
+    ("bill_of_lading", "bill_of_lading"),
+    ("proforma", "proforma_invoice"),
+    ("a_tr", "atr_movement_certificate"),
+    ("atr", "atr_movement_certificate"),
+    ("cmr", "cmr"),
+)
 
 
 @dataclass(frozen=True)
@@ -114,11 +132,14 @@ class ScanView:
     failed_files: tuple[str, ...] = ()
     done_count: int = 0
     total_count: int = 0
+    reextracting: bool = False
 
     @property
     def terminal(self) -> bool:
         """Whether polling can stop."""
 
+        if self.reextracting:
+            return False
         return self.phase in _TERMINAL_PHASES
 
 
@@ -182,6 +203,61 @@ def _icon_label(filename: str) -> str:
     if lower.endswith((".xls", ".xlsx", ".csv")):
         return "XLS"
     return "PDF"
+
+
+def _filename_type_hint(filename: str) -> str:
+    """Return a display type guessed from the upload name, or empty."""
+
+    stem = re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        source_filename(filename).rsplit(".", 1)[0].casefold(),
+    ).strip("_")
+    if not stem:
+        return ""
+    parts = set(stem.split("_"))
+    for token, doc_type in _FILENAME_TYPE_HINTS:
+        token_parts = token.split("_")
+        if stem == token or token in parts or all(part in parts for part in token_parts):
+            return doc_type
+    return ""
+
+
+def merge_filename_type_hints(
+    bundle: object | None,
+    explicit: dict[str, str],
+) -> dict[str, str]:
+    """Fill unknown bundle types from a stable filename hint.
+
+    Triage is instructed not to classify by filename. When OCR is thin the
+    stored type stays ``unknown`` even for ``certificat_origin.pdf``. Scan and
+    Diffs treat that filename as a certificate of origin until the reviewer
+    picks something else.
+    """
+
+    merged = dict(explicit)
+    if bundle is None:
+        return merged
+    for record in getattr(bundle, "documents", ()) or ():
+        document_id = str(getattr(record, "document_id", "") or "")
+        if not document_id or str(merged.get(document_id) or "").strip():
+            continue
+        current = str(
+            getattr(getattr(record, "document_type", None), "value", "") or ""
+        )
+        if current not in {"", "unknown"}:
+            continue
+        filename = source_filename(
+            str(
+                getattr(record, "parent_filename", "")
+                or getattr(record, "filename", "")
+                or ""
+            )
+        )
+        hinted = _filename_type_hint(filename)
+        if hinted:
+            merged[document_id] = hinted
+    return merged
 
 
 def _apply_type_override(
@@ -394,7 +470,8 @@ def build_scan_view(
         matrix: ``PacketComparisonMatrix`` once a bundle exists, else None.
         unknown_documents: Filenames still treated as unknown after overlays.
         type_overrides: document_id → reviewer type from ``RECLASSIFY_DOCUMENT``.
-        reextracting: True while Scan continue is applying type overrides.
+        reextracting: True while Scan continue is applying reviewer type
+            changes. Filename hints alone must not set this.
         error_message: Reviewer-facing error from a failed type apply.
 
     Returns:
@@ -418,23 +495,26 @@ def build_scan_view(
         (name for _, name, _, is_primary in parsed if is_primary),
         "",
     )
-    ocr_rows = [
-        ScanDocumentRow(
-            filename=name,
-            file_id=file_id,
-            type_label="",
-            status=_ocr_row_status(status),
-            is_primary=is_primary,
-            icon_label=_icon_label(name),
-            badge_label=(
-                t("flow.scan_badge_primary")
-                if is_primary
-                else t("flow.scan_badge_supporting")
-            ),
-            badge_tone="info" if is_primary else "muted",
+    ocr_rows: list[ScanDocumentRow] = []
+    for file_id, name, status, is_primary in parsed:
+        hinted_type = _filename_type_hint(name)
+        ocr_rows.append(
+            ScanDocumentRow(
+                filename=name,
+                file_id=file_id,
+                type_value=hinted_type,
+                type_label=document_type_label(hinted_type) if hinted_type else "",
+                status=_ocr_row_status(status),
+                is_primary=is_primary,
+                icon_label=_icon_label(name),
+                badge_label=(
+                    t("flow.scan_badge_primary")
+                    if is_primary
+                    else t("flow.scan_badge_supporting")
+                ),
+                badge_tone="info" if is_primary else "muted",
+            )
         )
-        for file_id, name, status, is_primary in parsed
-    ]
 
     if primary_failed and ocr_terminal:
         done_count = sum(1 for row in ocr_rows if row.status in {"done", "failed"})
@@ -535,6 +615,25 @@ def build_scan_view(
                 )
             )
 
+    for index, row in enumerate(documents):
+        if row.type_value not in {"", "unknown"}:
+            continue
+        hinted = _filename_type_hint(row.filename)
+        if not hinted:
+            continue
+        documents[index] = replace(
+            row,
+            type_value=hinted,
+            type_label=document_type_label(hinted),
+            is_unknown=False,
+            badge_label=(
+                t("flow.scan_badge_primary")
+                if row.is_primary
+                else t("flow.scan_badge_supporting")
+            ),
+            badge_tone="info" if row.is_primary else "muted",
+        )
+
     diff_count = missing_count = match_count = 0
     required_missing = 0
     if matrix is not None and getattr(matrix, "fields", None):
@@ -569,23 +668,6 @@ def build_scan_view(
     unknown_count = sum(1 for row in documents if row.is_unknown)
     done_count = sum(1 for row in documents if row.status in {"done", "failed"})
 
-    if reextracting:
-        return ScanView(
-            phase="finalizing",
-            log_lines=tuple(lines),
-            documents=tuple(documents),
-            facts=facts,
-            job_id=job_id,
-            error_message=error_message,
-            diff_count=diff_count,
-            missing_count=missing_count,
-            match_count=match_count,
-            unknown_count=unknown_count,
-            failed_files=failed_files,
-            done_count=done_count,
-            total_count=len(documents),
-        )
-
     if (
         job is not None
         and status_value == "blocked_before_decision"
@@ -607,6 +689,7 @@ def build_scan_view(
             failed_files=failed_files,
             done_count=done_count,
             total_count=len(documents),
+            reextracting=reextracting,
         )
     if job is not None and status_value == "blocked_before_decision":
         return ScanView(
@@ -620,6 +703,7 @@ def build_scan_view(
             failed_files=failed_files,
             done_count=sum(1 for row in documents if row.status in {"done", "failed"}),
             total_count=len(documents),
+            reextracting=reextracting,
         )
 
     if not ocr_terminal:
@@ -646,6 +730,7 @@ def build_scan_view(
         failed_files=failed_files,
         done_count=done_count,
         total_count=len(documents),
+        reextracting=reextracting,
     )
 
 
@@ -681,7 +766,7 @@ def _doc_row(view: ScanView, row: ScanDocumentRow) -> object:
     """Render one uploaded file on the scan list."""
 
     hint = (
-        Div(t("flow.scan_preview_hint"), cls="flow-doc-hint")
+        Div(t("flow.scan_preview"), cls="flow-doc-hint")
         if row.status == "done" and row.file_id is not None
         else None
     )
@@ -695,8 +780,8 @@ def _doc_row(view: ScanView, row: ScanDocumentRow) -> object:
                 "hx_get": f"/batch/flow/file/{row.file_id}/preview",
                 "hx_target": "#flow-modal",
                 "hx_swap": "innerHTML",
-                "hx_trigger": "dblclick, keyup[key=='Enter']",
-                "title": t("flow.scan_preview_hint"),
+                "hx_trigger": "click, keyup[key=='Enter']",
+                "title": t("flow.scan_preview"),
             }
         )
     file_cell = Button(
@@ -704,12 +789,14 @@ def _doc_row(view: ScanView, row: ScanDocumentRow) -> object:
         Div(Div(row.filename, cls="flow-doc-name"), hint),
         **filename_attrs,
     )
+    classified = bool(str(row.type_value or "").strip())
     if row.status == "pending":
         aside = Div(
-            Div(t("flow.scan_waiting"), cls="flow-doc-state"),
+            Div(cls="flow-skel flow-skel-lg", aria_hidden="true"),
+            Span(t("flow.scan_waiting"), cls="visually-hidden"),
             cls="flow-doc-aside",
         )
-    elif row.status == "processing":
+    elif row.status == "processing" or (row.status == "done" and not classified):
         aside = Div(
             Div(
                 Span(cls="flow-spinner"),
@@ -732,9 +819,7 @@ def _doc_row(view: ScanView, row: ScanDocumentRow) -> object:
     return Div(file_cell, aside, cls="flow-doc-row")
 
 
-def _scan_summary(view: ScanView) -> object | None:
-    if view.phase != "ready_diffs":
-        return None
+def _scan_compared_hint(view: ScanView) -> str:
     total = view.diff_count + view.missing_count + view.match_count
     message = t("flow.scan_compared").format(
         total=total,
@@ -743,21 +828,8 @@ def _scan_summary(view: ScanView) -> object | None:
         missing=view.missing_count,
     )
     if view.unknown_count:
-        message = f"{message} {t('flow.scan_summary_unknown').format(count=view.unknown_count)}"
-    return Div(
-        Div(message, cls="msg"),
-        Button(
-            t("flow.scan_to_extracted"),
-            cls="flow-btn flow-btn-primary",
-            type="button",
-            hx_post=f"/batch/flow/{view.job_id}/scan/continue",
-            hx_vals='{"next": "diffs"}',
-            hx_target="#flow-scan-panel",
-            hx_swap="outerHTML",
-            style="white-space:nowrap",
-        ),
-        cls="flow-scan-summary is-warn",
-    )
+        return f"{message} {t('flow.scan_summary_unknown').format(count=view.unknown_count)}"
+    return message
 
 
 def _blocked_banner(view: ScanView) -> object:
@@ -786,23 +858,6 @@ def _scan_footer(view: ScanView) -> object:
         cls="flow-btn flow-btn-secondary",
         style="text-decoration:none",
     )
-    draft_enabled = view.phase == "ready_draft" and bool(view.job_id)
-    draft_attrs: dict[str, object] = {
-        "cls": "flow-btn flow-btn-primary",
-        "type": "button",
-    }
-    if draft_enabled:
-        draft_attrs.update(
-            {
-                "hx_post": f"/batch/flow/{view.job_id}/scan/continue",
-                "hx_vals": '{"next": "draft"}',
-                "hx_target": "#flow-scan-panel",
-                "hx_swap": "outerHTML",
-            }
-        )
-    else:
-        draft_attrs["disabled"] = True
-    draft = Button(t("flow.scan_to_draft"), **draft_attrs)
     if view.phase == "blocked":
         return flow_footer(
             Span(
@@ -816,6 +871,7 @@ def _scan_footer(view: ScanView) -> object:
                 hx_post="/batch/flow/analyze",
                 hx_target="#flow-analyze-error",
                 hx_swap="innerHTML",
+                **flow_step_request_attrs(),
             ),
             A(
                 t("flow.scan_back_to_upload"),
@@ -824,16 +880,74 @@ def _scan_footer(view: ScanView) -> object:
                 style="text-decoration:none",
             ),
         )
-    hint = (
-        t("flow.scan_footer_hint")
-        if view.phase in {"ready_diffs", "ready_draft", "ocr", "finalizing", "deciding"}
-        else t("flow.scan_running_hint")
+    if view.phase == "ready_diffs" and view.job_id:
+        continue_btn: object
+        if view.reextracting:
+            continue_btn = Button(
+                t("flow.scan_to_diffs"),
+                cls="flow-btn flow-btn-primary",
+                type="button",
+                disabled=True,
+            )
+        else:
+            continue_btn = Button(
+                t("flow.scan_to_diffs"),
+                cls="flow-btn flow-btn-primary",
+                type="button",
+                hx_post=f"/batch/flow/{view.job_id}/scan/continue",
+                hx_vals='{"next": "diffs"}',
+                hx_target="#flow-scan-panel",
+                hx_swap="outerHTML",
+                **flow_step_request_attrs(),
+            )
+        return flow_footer(
+            Span(_scan_compared_hint(view), cls="flow-hint"),
+            Div(cls="flow-spacer"),
+            back,
+            continue_btn,
+        )
+    if view.phase == "ready_draft" and view.job_id:
+        continue_btn = (
+            Button(
+                t("flow.scan_to_draft"),
+                cls="flow-btn flow-btn-primary",
+                type="button",
+                disabled=True,
+            )
+            if view.reextracting
+            else Button(
+                t("flow.scan_to_draft"),
+                cls="flow-btn flow-btn-primary",
+                type="button",
+                hx_post=f"/batch/flow/{view.job_id}/scan/continue",
+                hx_vals='{"next": "draft"}',
+                hx_target="#flow-scan-panel",
+                hx_swap="outerHTML",
+                **flow_step_request_attrs(),
+            )
+        )
+        return flow_footer(
+            Span(t("flow.scan_footer_hint"), cls="flow-hint"),
+            Div(cls="flow-spacer"),
+            back,
+            continue_btn,
+        )
+    next_label = (
+        t("flow.scan_to_draft") if view.phase == "ready_draft" else t("flow.scan_to_diffs")
     )
+    if view.phase == "finalizing":
+        hint = t("flow.scan_finalizing")
+    elif view.phase == "deciding":
+        hint = t("flow.scan_deciding")
+    elif not view.terminal:
+        hint = t("flow.scan_running_hint")
+    else:
+        hint = t("flow.scan_footer_hint")
     return flow_footer(
         Span(hint, cls="flow-hint"),
         Div(cls="flow-spacer"),
         back,
-        draft,
+        Button(next_label, cls="flow-btn flow-btn-primary", type="button", disabled=True),
     )
 
 
@@ -877,6 +991,7 @@ def _render_ocr_blocked(view: ScanView) -> object:
                 hx_post="/batch/flow/ocr/retry",
                 hx_target="#flow-scan-panel",
                 hx_swap="outerHTML",
+                **flow_step_request_attrs(),
             ),
             A(
                 t("flow.ocrfail_upload_other"),
@@ -923,10 +1038,34 @@ def render_scan_list_panel(view: ScanView) -> object:
     note = None
     if view.error_message:
         note = flow_banner(view.error_message, "err")
-    elif view.phase == "ready_diffs":
-        note = flow_banner(t("flow.scan_note_diffs"), "warn")
     elif view.phase == "blocked":
         note = _blocked_banner(view)
+
+    done = view.phase in {"ready_diffs", "ready_draft"}
+    title = t("flow.scan_title_done") if done else t("flow.scan_title")
+    if done:
+        lead = t("flow.scan_lead_done")
+        progress = None
+    elif view.phase == "finalizing":
+        lead = t("flow.scan_finalizing")
+        progress = flow_progress_bar(
+            done=max(view.done_count, view.total_count),
+            total=max(view.total_count, 1),
+        )
+    elif view.phase == "deciding":
+        lead = t("flow.scan_deciding")
+        progress = flow_progress_bar(
+            done=max(view.done_count, view.total_count),
+            total=max(view.total_count, 1),
+        )
+    elif not view.terminal:
+        lead = t("flow.scan_progress").format(
+            done=view.done_count, total=view.total_count
+        )
+        progress = flow_progress_bar(done=view.done_count, total=view.total_count)
+    else:
+        lead = t("flow.scan_lead")
+        progress = None
 
     attrs: dict[str, object] = {}
     if not view.terminal:
@@ -938,8 +1077,9 @@ def render_scan_list_panel(view: ScanView) -> object:
         }
     return Div(
         Div(
-            H1(t("flow.scan_title")),
-            P(t("flow.scan_lead"), cls="flow-lead"),
+            H1(title),
+            P(lead, cls="flow-lead"),
+            progress,
             note,
             Div(
                 Div(
@@ -949,7 +1089,6 @@ def render_scan_list_panel(view: ScanView) -> object:
                         cls="flow-card-h",
                     ),
                     Div(*(_doc_row(view, row) for row in view.documents)),
-                    _scan_summary(view),
                     cls="flow-card",
                 ),
                 cls="flow-scan-wrap",
@@ -1078,5 +1217,6 @@ def render_flow_scan_page(view: ScanView) -> object:
         render_scan_log_panel(view),
         Div(id="flow-analyze-error"),
         Div(id="flow-modal"),
+        flow_busy_overlay(),
         id="flow-root",
     )
