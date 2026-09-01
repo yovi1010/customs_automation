@@ -1096,17 +1096,19 @@ class BatchDecisionPipeline:
         if not contexts:
             return []
         provider = rule_provider or self.origin_rule_provider
-        return list(
-            await asyncio.gather(
-                *(
-                    determine_declaration_origin_preference(
-                        context,
-                        rule_provider=provider,
-                    )
-                    for context in contexts
+        max_concurrency = max(1, get_config().origin_preference_max_concurrency)
+        semaphore = asyncio.Semaphore(max_concurrency)
+
+        async def _bounded(
+            context: DeclarationOriginLineContext,
+        ) -> DeclarationOriginPreferenceResult:
+            async with semaphore:
+                return await determine_declaration_origin_preference(
+                    context,
+                    rule_provider=provider,
                 )
-            )
-        )
+
+        return list(await asyncio.gather(*(_bounded(context) for context in contexts)))
 
     async def _value_declaration_lines(
         self,
@@ -1146,7 +1148,9 @@ class BatchDecisionPipeline:
                 "Valuation inputs are incomplete or inconsistent."
             ) from exc
         job.invoice_date = job.invoice_date or shipment.invoice_date
-        method_a_evidence = build_method_a_evidence_profile(item=items[0], job=job) if items else None
+        method_a_evidence = (
+            build_method_a_evidence_profile(items=items, job=job) if items else None
+        )
         if method_a_evidence is not None:
             shipment = shipment.model_copy(
                 update={"method_a_evidence": method_a_evidence},

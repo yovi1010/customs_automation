@@ -22,7 +22,10 @@ from customs_assistant.batch.document_intelligence.extraction_editor import (
     apply_editor_edits,
     parse_extraction_editor_response,
 )
-from customs_assistant.batch.document_intelligence.models import document_legal_function
+from customs_assistant.batch.document_intelligence.models import (
+    ExtractionRunStatus,
+    document_legal_function,
+)
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     ComparisonFieldStatus,
     build_packet_comparison_matrix,
@@ -33,6 +36,7 @@ from customs_assistant.batch.document_intelligence.structured_extraction import 
 )
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
+from tests.test_extraction_evidence_pack import _artifact as _long_layout_artifact
 
 
 COO_EUR1_OCR = """
@@ -664,3 +668,52 @@ def test_pin_user_primary_demotes_same_upload_segments_stamped_primary() -> None
     assert records[1].role is not DocumentRole.PRIMARY_GOODS_INVOICE
     assert records[2].role is DocumentRole.SUPPORTING_ORIGIN
     assert records[3].role is DocumentRole.SUPPORTING_VALUATION
+
+
+@pytest.mark.asyncio
+async def test_editor_layout_join_flags_prompt_truncation() -> None:
+    """Oversized multi-chunk editor evidence must mark truncation, not claim completeness."""
+
+    filename = "packing.pdf"
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename=filename,
+                document_type=DocumentType.PACKING_LIST,
+                role=DocumentRole.SUPPORTING_PACKING,
+                confidence=0.8,
+            )
+        ]
+    )
+    provider = SequenceEditorProvider(
+        [
+            _editor_payload(
+                document_type="packing_list",
+                verdict="confirm",
+                fields=[],
+            )
+        ]
+    )
+    agent = DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=False,
+    )
+    agent.max_chars = 4_000
+    layout = _long_layout_artifact(long=True)
+    enriched = await agent.enrich_bundle(
+        ocr_text=layout.normalized_text,
+        base_bundle=bundle,
+        filename=filename,
+        layout_artifact=layout,
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    assert provider.prompts
+    assert "AFTER OLD CUTOFF" not in provider.prompts[0]
+    trace = enriched.extraction_run_traces[0]
+    assert trace.truncated is True
+    assert "input_truncated" in trace.issue_codes
+    assert "text_truncated_for_llm" in enriched.missing_information
+    assert trace.terminal_status == ExtractionRunStatus.NEEDS_REVIEW

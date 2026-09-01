@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
@@ -20,13 +21,15 @@ if TYPE_CHECKING:
 
 def build_method_a_evidence_profile(
     *,
-    item: ProcessedLineItem,
+    item: ProcessedLineItem | None = None,
+    items: Sequence[ProcessedLineItem] | None = None,
     job: BatchJob | None,
 ) -> DeclarationMethodAEvidenceProfile | None:
     """Build Method A evidence from batch document intelligence.
 
     Args:
-        item: Batch line item being valued.
+        item: Single batch line item (legacy per-line call site).
+        items: All declaration line items; presence flags use ``any(...)``.
         job: Batch job carrying document bundle and supporting context.
 
     Returns:
@@ -36,6 +39,13 @@ def build_method_a_evidence_profile(
 
     if job is None or job.document_bundle is None:
         return None
+    line_items: list[ProcessedLineItem]
+    if items is not None:
+        line_items = list(items)
+    elif item is not None:
+        line_items = [item]
+    else:
+        line_items = []
     bundle = job.document_bundle
     facts = bundle.declaration_facts
     supporting_context = job.supporting_context
@@ -54,11 +64,22 @@ def build_method_a_evidence_profile(
         ),
         invoice_number_present=facts.invoice.invoice_number is not None,
         invoice_date_present=facts.invoice.invoice_date is not None or job.invoice_date is not None,
-        invoice_value_present=facts.invoice.goods_value is not None or _positive_value(item.invoice_value),
-        currency_present=facts.currencies.transaction_currency is not None or bool(item.currency),
-        goods_line_value_present=_positive_value(item.invoice_value) or _bundle_has_goods_value(bundle),
+        invoice_value_present=(
+            facts.invoice.goods_value is not None
+            or any(_positive_value(line.invoice_value) for line in line_items)
+        ),
+        currency_present=(
+            facts.currencies.transaction_currency is not None
+            or any(bool(line.currency) for line in line_items)
+        ),
+        goods_line_value_present=(
+            any(_positive_value(line.invoice_value) for line in line_items)
+            or _bundle_has_goods_value(bundle)
+        ),
         incoterm_present=bool(
-            facts.incoterms.incoterm or item.incoterm or (supporting_context and supporting_context.incoterm_mentioned)
+            facts.incoterms.incoterm
+            or any(line.incoterm for line in line_items)
+            or (supporting_context and supporting_context.incoterm_mentioned)
         ),
         destination_or_import_market_present=_destination_or_import_market_present(
             bundle,

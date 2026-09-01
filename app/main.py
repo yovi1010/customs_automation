@@ -200,6 +200,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     ExtractionRunStatus,
     FieldVerificationVerdict,
+    failed_document_triage_result,
 )
 from customs_assistant.batch.document_intelligence.approval_gate import (
     build_material_approval_gate,
@@ -6727,6 +6728,19 @@ async def _triage_ocr_text_for_file(
         raise
     except Exception as exc:
         log_safe_event(logger, logging.WARNING, "app.document_triage_failed", error=exc)
+        failed_result = failed_document_triage_result(
+            filename=filename,
+            page_count=len(page_texts),
+        )
+        if retention_guard is not None:
+            with _confirmed_finalization_lock:
+                if not retention_guard():
+                    raise _PacketFinalizationStopped
+                _triage_cache[file_id] = failed_result
+                _session_file_map[file_id] = session_id
+        else:
+            _triage_cache[file_id] = failed_result
+            _session_file_map[file_id] = session_id
 
 
 _FinalizationResult = TypeVar("_FinalizationResult")

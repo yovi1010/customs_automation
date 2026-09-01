@@ -47,6 +47,7 @@ from customs_assistant.batch.document_intelligence.extraction_evidence import (
     ExtractionEvidencePack,
     ExtractionEvidenceRegion,
     build_extraction_evidence_pack,
+    join_evidence_chunk_prompts,
     render_evidence_chunk_prompt,
 )
 from customs_assistant.batch.document_intelligence.extraction_shadow import (
@@ -2488,6 +2489,8 @@ class DocumentObjectExtractionAgent:
             terminal_status = promotion_status
             if trace_builder.truncated and terminal_status == ExtractionRunStatus.COMPLETE:
                 terminal_status = ExtractionRunStatus.NEEDS_REVIEW
+            if trace_builder.truncated:
+                self._append_truncated_extraction_signal(enriched_bundle)
             if terminal_status == ExtractionRunStatus.COMPLETE and {
                 "layout_geometry_partially_unavailable",
                 "layout_geometry_unavailable",
@@ -2581,12 +2584,14 @@ class DocumentObjectExtractionAgent:
                     max_chars_per_chunk=self.max_chars,
                     segment_id=trace_builder.segment_id,
                 )
-                prompt_input = "\n\n".join(
-                    render_evidence_chunk_prompt(evidence_pack, chunk)
-                    for chunk in evidence_pack.chunks
+                prompt_input, join_truncated = join_evidence_chunk_prompts(
+                    evidence_pack,
+                    max_chars=self.max_chars,
                 )
-                trace_builder.truncated = evidence_pack.truncated
+                trace_builder.truncated = evidence_pack.truncated or join_truncated
                 evidence_issues = list(evidence_pack.issue_codes)
+                if join_truncated and "input_truncated" not in evidence_issues:
+                    evidence_issues.append("input_truncated")
                 if trace_builder.truncated and "input_truncated" not in evidence_issues:
                     evidence_issues.append("input_truncated")
             else:
@@ -2823,6 +2828,7 @@ class DocumentObjectExtractionAgent:
         terminal = ExtractionRunStatus.COMPLETE
         if trace_builder.truncated:
             terminal = ExtractionRunStatus.NEEDS_REVIEW
+            self._append_truncated_extraction_signal(enriched_bundle)
         finalized = self._finalize_trace_bundle(
             enriched_bundle,
             trace_builder,
@@ -3670,6 +3676,13 @@ class DocumentObjectExtractionAgent:
             if "agent_not_invoked_authoritative_path" not in trace.issue_codes:
                 return True
         return False
+
+    @staticmethod
+    def _append_truncated_extraction_signal(bundle: DocumentBundle) -> None:
+        """Record a machine-readable truncation signal for packet validation."""
+
+        if "text_truncated_for_llm" not in bundle.missing_information:
+            bundle.missing_information.append("text_truncated_for_llm")
 
     @staticmethod
     def _with_extraction_review_message(bundle: DocumentBundle) -> DocumentBundle:
@@ -5024,11 +5037,15 @@ class DocumentObjectExtractionAgent:
                     ),
                 )
                 if not use_candidate_layout:
-                    prompt_input = "\n\n".join(
-                        render_evidence_chunk_prompt(evidence_pack, chunk)
-                        for chunk in evidence_pack.chunks
+                    prompt_input, join_truncated = join_evidence_chunk_prompts(
+                        evidence_pack,
+                        max_chars=self.max_chars,
                     )
-                if _trace_builder is not None:
+                    if _trace_builder is not None:
+                        _trace_builder.truncated = (
+                            evidence_pack.truncated or join_truncated
+                        )
+                elif _trace_builder is not None:
                     _trace_builder.truncated = evidence_pack.truncated
             prompt = (
                 ""

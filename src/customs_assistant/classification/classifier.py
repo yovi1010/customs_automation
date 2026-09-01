@@ -695,7 +695,11 @@ class TARICClassifier:
             retrieval_corpus_version,
         ) = retrieval_response[:3]
         retrieval_diagnostics = retrieval_response[3] if len(retrieval_response) > 3 else []
-        evidence_block = self._format_pre_classification_evidence_block(pre_classification_evidence)
+        retrieval_failures = list(retrieval_response[4]) if len(retrieval_response) > 4 else []
+        evidence_block = self._format_pre_classification_evidence_block(
+            pre_classification_evidence,
+            retrieval_failures=retrieval_failures,
+        )
 
         # Build prompt
         supporting_document_evidence = (
@@ -762,6 +766,9 @@ class TARICClassifier:
         result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
         if retrieval_diagnostics:
             result.debug_metadata["bti_retrieval_diagnostics"] = retrieval_diagnostics
+        if retrieval_failures:
+            result.debug_metadata["precedent_retrieval_failures"] = list(retrieval_failures)
+            self._apply_precedent_not_checked_warnings(result, retrieval_failures)
         fact_delta_metadata = self._fact_delta_debug_metadata(item.classification_fact_delta)
         if fact_delta_metadata:
             result.debug_metadata["classification_fact_delta"] = fact_delta_metadata
@@ -2171,7 +2178,7 @@ class TARICClassifier:
             structured retrieval diagnostics.
 
         Raises:
-            None. Retrieval failures are logged and treated as no evidence.
+            None. Retrieval failures are logged and returned as not-checked sources.
         """
 
         chapter_hints = self._extract_chapter_hints(context)
@@ -2193,6 +2200,7 @@ class TARICClassifier:
 
         bti_candidates: list[BTIRetrievalResult] = []
         bti_decisions: list[BTIDecision] = []
+        failed_sources: list[str] = []
         try:
             async_candidate_method = getattr(
                 self.bti_search,
@@ -2264,6 +2272,7 @@ class TARICClassifier:
                 "classification.preclassification_bti_failed",
                 error=exc,
             )
+            failed_sources.append("bti")
 
         if bti_candidates:
             bti_decisions = [candidate.decision for candidate in bti_candidates]
@@ -2283,6 +2292,10 @@ class TARICClassifier:
                 "classification.preclassification_ecj_failed",
                 error=exc,
             )
+            failed_sources.append("ecj")
+        else:
+            if getattr(self.ecj_search, "embedding_not_checked", False):
+                failed_sources.append("ecj")
 
         if bti_candidates:
             evidence = [
@@ -2313,11 +2326,20 @@ class TARICClassifier:
             if version
         )
         diagnostics = list(getattr(self.bti_search, "vector_diagnostics", []) or [])
-        return evidence, retrieval_query_hash, corpus_version, diagnostics
+        if failed_sources:
+            diagnostics.append(
+                {
+                    "status": "not_checked",
+                    "sources": list(failed_sources),
+                }
+            )
+        return evidence, retrieval_query_hash, corpus_version, diagnostics, failed_sources
 
     def _format_pre_classification_evidence_block(
         self,
         evidence: list[PreClassificationEvidence],
+        *,
+        retrieval_failures: list[str] | None = None,
     ) -> str:
         """Format precedent evidence for injection into the classification prompt.
 
@@ -2332,6 +2354,12 @@ class TARICClassifier:
         """
 
         if not evidence:
+            if retrieval_failures:
+                failed = ", ".join(retrieval_failures)
+                return (
+                    f"BTI/ECJ precedent retrieval was not checked ({failed}). "
+                    "Do not treat missing precedent as evidence that none exists."
+                )
             return "No BTI or ECJ precedent evidence found before code selection."
 
         lines = [
@@ -2507,6 +2535,39 @@ class TARICClassifier:
             f"{codes}. "
             "Please select the correct one."
         )
+
+    @staticmethod
+    def _apply_precedent_not_checked_warnings(
+        result: ClassificationResult,
+        failed_sources: list[str],
+    ) -> None:
+        """Mark retrieval failures as review-required, not as empty precedent.
+
+        Args:
+            result: Classification result to mutate.
+            failed_sources: Retrieval sources that raised instead of returning.
+
+        Returns:
+            None.
+        """
+
+        if not failed_sources:
+            return
+        failed = ", ".join(failed_sources)
+        if not any(
+            warning.warning_type == "precedent_evidence_not_checked"
+            for warning in result.classification_warnings
+        ):
+            result.classification_warnings.append(
+                ClassificationWarning(
+                    warning_type="precedent_evidence_not_checked",
+                    severity="review_required",
+                    message=(
+                        f"Precedent retrieval failed for {failed}; BTI/ECJ evidence was not checked."
+                    ),
+                )
+            )
+        result.requires_final_confirmation = True
 
     def _apply_precedent_conflict_warnings(self, result: ClassificationResult, *, language: str | None = None) -> None:
         """Downgrade confidence and require review for conflicting BTI precedents.

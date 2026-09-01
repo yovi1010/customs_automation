@@ -1,5 +1,6 @@
 # ruff: noqa: RUF001
 
+import asyncio
 import json
 import logging
 from unittest.mock import AsyncMock
@@ -1462,6 +1463,86 @@ def test_verified_context_includes_cached_triage_summary(monkeypatch) -> None:
     assert "TRIAGE DOCUMENT ROLE: supporting_transport" in context
     assert "TRIAGE EXTRACTION PROFILE: transport" in context
     assert "TRIAGE PAGE GROUPS: pages 1, 2: bill_of_lading (0.86)" in context
+
+
+@pytest.mark.asyncio
+async def test_llm_family_override_requires_review() -> None:
+    """An LLM type override must not silently replace the deterministic family."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=True)
+    classifier._should_use_llm = lambda *args, **kwargs: True
+    classifier._is_legally_material_disagreement = lambda *args, **kwargs: False
+    classifier._deterministic_decision = lambda *args, **kwargs: DocumentTriageDecision(
+        filename="packing.pdf",
+        document_type=DocumentType.PACKING_LIST,
+        role=DocumentRole.SUPPORTING_PACKING,
+        confidence=0.70,
+        evidence_snippets=["Packing list"],
+        recommended_extraction_profile=ExtractionProfile.PACKING,
+        needs_human_review=False,
+    )
+
+    async def _llm_invoice(*args, **kwargs) -> DocumentTriageDecision:
+        return DocumentTriageDecision(
+            filename="packing.pdf",
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            confidence=0.75,
+            evidence_snippets=["Invoice"],
+            recommended_extraction_profile=ExtractionProfile.INVOICE,
+            needs_human_review=False,
+        )
+
+    classifier._classify_with_llm = _llm_invoice
+    decision = await classifier.classify_document(
+        "Packing list cartons 10 net weight 100 kg",
+        filename="packing.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.needs_human_review is True
+    assert "triage_type_disagreement" in decision.missing_signals
+    assert "family" in decision.triage_disagreement_scope
+
+
+@pytest.mark.asyncio
+async def test_classify_pages_preserves_order_with_bounded_concurrency() -> None:
+    """Page triage may run concurrently but must keep OCR page order."""
+
+    previous = get_config()
+    set_config(previous.model_copy(update={"triage_page_max_concurrency": 2}))
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+    current = 0
+    peak = 0
+    lock = asyncio.Lock()
+    original = classifier.classify_document
+
+    async def _slow_classify(text, **kwargs):
+        nonlocal current, peak
+        async with lock:
+            current += 1
+            peak = max(peak, current)
+        await asyncio.sleep(0.04)
+        try:
+            return await original(text, **kwargs)
+        finally:
+            async with lock:
+                current -= 1
+
+    classifier.classify_document = _slow_classify
+    pages = [
+        f"Commercial Invoice INV-{index}\nSeller Acme\nBuyer Beta\nGoods polypropylene granules\nQuantity {index} cartons\nUnit price 12.00 EUR\nTotal {index * 12} EUR"
+        for index in range(1, 7)
+    ]
+    try:
+        result = await classifier.classify_pages(pages, filename="invoice.pdf")
+    finally:
+        set_config(previous)
+
+    assert [decision.page_range[0] for decision in result.page_decisions] == [1, 2, 3, 4, 5, 6]
+    assert peak <= 2
+    assert peak >= 2
 
 
 def test_catalog_aliases_cover_new_customs_types() -> None:

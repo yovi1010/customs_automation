@@ -258,6 +258,42 @@ def build_extraction_evidence_pack(
     )
 
 
+def join_evidence_chunk_prompts(
+    pack: ExtractionEvidencePack,
+    *,
+    max_chars: int,
+) -> tuple[str, bool]:
+    """Join evidence-chunk prompts that fit in ``max_chars``.
+
+    Args:
+        pack: Evidence pack whose chunks should be rendered.
+        max_chars: Maximum characters the downstream LLM prompt may receive.
+
+    Returns:
+        The joined prompt and whether later chunks were dropped or sliced.
+    """
+
+    if max_chars < 1:
+        return "", True
+    separator = "\n\n"
+    selected: list[str] = []
+    used = 0
+    dropped = False
+    for chunk in pack.chunks:
+        rendered = render_evidence_chunk_prompt(pack, chunk)
+        extra = len(rendered) if not selected else len(separator) + len(rendered)
+        if not selected and len(rendered) > max_chars:
+            return rendered[:max_chars], True
+        if used + extra > max_chars:
+            dropped = True
+            break
+        selected.append(rendered)
+        used += extra
+    if not selected:
+        return "", True
+    return separator.join(selected), dropped
+
+
 def render_evidence_chunk_prompt(
     pack: ExtractionEvidencePack,
     chunk: ExtractionEvidenceChunk,

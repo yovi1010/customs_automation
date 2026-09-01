@@ -26,6 +26,13 @@ from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
 )
+from customs_assistant.batch.ocr_quality import (
+    OcrLayoutArtifact,
+    OcrLayoutBlock,
+    OcrLayoutTable,
+    OcrPageLayout,
+    OcrTableCell,
+)
 
 _INVOICE_PAGE = """COMMERCIAL INVOICE
 Invoice No INV-SET6
@@ -271,3 +278,112 @@ def test_unknown_segment_remains_explicit_and_cannot_feed_declaration_domains() 
     assert bundle.goods_candidates == []
     assert bundle.valuation_evidence.freight_amounts == []
     assert summarize_file_role(segments).unknown_segment_ids == [segments[0].segment_id]
+
+
+def _layout_page(
+    page_number: int,
+    *,
+    header: str,
+    table_id: str,
+    row_text: str,
+) -> OcrPageLayout:
+    return OcrPageLayout(
+        page_number=page_number,
+        page_id=f"page-{page_number}",
+        width=1000,
+        height=1400,
+        blocks=[OcrLayoutBlock(block_id=f"page-{page_number}-header", kind="header", text=header)],
+        tables=[
+            OcrLayoutTable(
+                table_id=table_id,
+                columns=["description"],
+                cells=[
+                    OcrTableCell(
+                        row_index=0,
+                        column_index=0,
+                        column_name="description",
+                        text=row_text,
+                        page_number=page_number,
+                    )
+                ],
+            )
+        ],
+    )
+
+
+def test_segment_layout_artifacts_keep_only_overlapping_pages() -> None:
+    """Invoice and B/L segments must not inherit each other's layout tables."""
+
+    invoice_pages = [_INVOICE_PAGE, _INVOICE_PAGE.replace("INV-SET6", "INV-SET6-P2")]
+    bl_page = """OCEAN BILL OF LADING
+B/L No BL-AUDIT-017
+Shipper Synthetic Exporter
+Consignee Synthetic Importer
+Vessel Example Star
+Port of Loading Mersin
+Port of Discharge Varna
+"""
+    artifact = OcrLayoutArtifact(
+        artifact_id="mixed-layout",
+        document_id="mixed-pdf",
+        normalized_text="\n\n".join([*invoice_pages, bl_page]),
+        pages=[
+            _layout_page(1, header="COMMERCIAL INVOICE", table_id="invoice-table-1", row_text="Soap noodles"),
+            _layout_page(2, header="COMMERCIAL INVOICE continued", table_id="invoice-table-2", row_text="Soap flakes"),
+            _layout_page(3, header="OCEAN BILL OF LADING", table_id="bl-table-1", row_text="Container TEST1234567"),
+        ],
+    )
+    segments = build_document_page_segments(
+        file_id=1703,
+        filename="mixed.pdf",
+        full_text="\n\n".join([*invoice_pages, bl_page]),
+        page_texts=[*invoice_pages, bl_page],
+        triage_result=DocumentTriageResult(
+            filename="mixed.pdf",
+            groups=[
+                DocumentTriageGroup(
+                    filename="mixed.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                    confidence=0.95,
+                    page_range=[1, 2],
+                    needs_human_review=False,
+                ),
+                DocumentTriageGroup(
+                    filename="mixed.pdf",
+                    document_type=DocumentType.BILL_OF_LADING,
+                    role=DocumentRole.SUPPORTING_TRANSPORT,
+                    confidence=0.95,
+                    page_range=[3],
+                    needs_human_review=False,
+                ),
+            ],
+        ),
+        layout_artifacts=[artifact],
+    )
+
+    assert [segment.page_range for segment in segments] == [[1, 2], [3]]
+    invoice_pages_kept = {
+        page.page_number for artifact in segments[0].layout_artifacts for page in artifact.pages
+    }
+    bl_pages_kept = {
+        page.page_number for artifact in segments[1].layout_artifacts for page in artifact.pages
+    }
+    invoice_tables = {
+        table.table_id
+        for artifact in segments[0].layout_artifacts
+        for page in artifact.pages
+        for table in page.tables
+    }
+    bl_tables = {
+        table.table_id
+        for artifact in segments[1].layout_artifacts
+        for page in artifact.pages
+        for table in page.tables
+    }
+    assert invoice_pages_kept == {1, 2}
+    assert bl_pages_kept == {3}
+    assert invoice_tables == {"invoice-table-1", "invoice-table-2"}
+    assert bl_tables == {"bl-table-1"}
+    assert "B/L No" not in segments[0].layout_artifacts[0].normalized_text
+    assert "COMMERCIAL INVOICE" not in segments[1].layout_artifacts[0].normalized_text

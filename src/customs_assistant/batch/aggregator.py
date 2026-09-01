@@ -35,10 +35,13 @@ class ResultAggregator:
             elif item.status == ItemStatus.ERROR:
                 # Item was processed but marked as error internally
                 error_count += 1
-            elif item.taric_code == "0000000000":
+            elif not (item.taric_code or "").strip() or item.taric_code == "0000000000":
                 # Classification failed - mark as warning
                 item.status = ItemStatus.WARNING
-                item.error_message = "Classification failed - placeholder TARIC code"
+                item.error_message = (
+                    item.error_message
+                    or "Classification failed - placeholder TARIC code"
+                )
                 warning_count += 1
             elif item.status == ItemStatus.REQUIRES_INPUT:
                 warning_count += 1
@@ -47,7 +50,7 @@ class ResultAggregator:
                 success_count += 1
 
         job.processed_items = success_count + warning_count + error_count
-        job.status = JobStatus.COMPLETE
+        job.status = JobStatus.ERROR if error_count > 0 else JobStatus.COMPLETE
         logger.info(f"Job {job.job_id} complete. {success_count} successful, {warning_count} warnings, {error_count} errors (total: {job.total_items}).")
 
         return job

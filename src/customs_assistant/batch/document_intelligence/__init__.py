@@ -233,7 +233,10 @@ from customs_assistant.batch.document_intelligence.snapshots import (
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
-from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
+from customs_assistant.batch.document_intelligence.triage import (
+    DocumentTriageClassifier,
+    failed_document_triage_result,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     PACKET_DOCUMENT_CHECKLIST_KEYS,
     DocumentValidationEngine,
@@ -431,6 +434,7 @@ __all__ = [
     "compute_invalidation",
     "current_artifact",
     "extract_prior_customs_output",
+    "failed_document_triage_result",
     "fuse_invoice_line_candidates",
     "get_review_schema",
     "has_positive_air_waybill_structure",

@@ -31,7 +31,7 @@ from customs_assistant.batch.text_normalization import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
+    from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageLayout, OcrPageResult
 
 _PAGE_TOKEN_RE = re.compile(r"\d+")
 _TRUTHY_VALUES = {"1", "true", "yes", "on", "primary", "ignore"}
@@ -343,8 +343,48 @@ def _segment_layout_artifacts(
 ) -> list[OcrLayoutArtifact]:
     """Return artifact projections retaining only a segment's source pages."""
 
-    _ = page_range
-    return [artifact.model_copy(deep=True) for artifact in artifacts]
+    selected_pages = set(page_range)
+    if not selected_pages:
+        return []
+    projected: list[OcrLayoutArtifact] = []
+    for artifact in artifacts:
+        pages = [
+            page.model_copy(deep=True)
+            for page in artifact.pages
+            if page.page_number in selected_pages
+        ]
+        if not pages:
+            continue
+        projected.append(
+            artifact.model_copy(
+                deep=True,
+                update={
+                    "pages": pages,
+                    "normalized_text": _normalized_text_from_layout_pages(pages),
+                },
+            )
+        )
+    return projected
+
+
+def _normalized_text_from_layout_pages(pages: Sequence[OcrPageLayout]) -> str:
+    """Rebuild artifact text from the remaining layout pages only."""
+
+    page_texts: list[str] = []
+    for page in pages:
+        blocks = [block.text.strip() for block in page.blocks if block.text.strip()]
+        if blocks:
+            page_texts.append("\n".join(blocks))
+            continue
+        table_cells = [
+            cell.text.strip()
+            for table in page.tables
+            for cell in table.cells
+            if cell.text.strip()
+        ]
+        if table_cells:
+            page_texts.append("\n".join(table_cells))
+    return "\n\n".join(page_texts)
 
 
 def segment_filename_for_pages(filename: str, page_range: Sequence[int]) -> str:

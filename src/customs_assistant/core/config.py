@@ -687,6 +687,17 @@ class CustomsConfig(BaseModel):
         )
     )
 
+    # Document triage (page/document family classification)
+    triage: ModelConfig = Field(
+        default_factory=lambda: _model_config_from_env(
+            prefix="TRIAGE",
+            default_provider="openai",
+            default_model="gpt-5-mini",
+            temperature=0.0,
+            max_tokens=1200,
+        )
+    )
+
     # Optional semantic packet reviewer. This is disabled by default so packet
     # validation remains deterministic unless an integration explicitly opts in.
     semantic_packet_reviewer_enabled: bool = Field(
@@ -1068,6 +1079,21 @@ class CustomsConfig(BaseModel):
         ge=0.0,
         le=1.0,
     )
+    origin_preference_max_concurrency: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_ORIGIN_PREFERENCE_MAX_CONCURRENCY",
+            5,
+        ),
+        ge=1,
+        le=32,
+        description="Maximum concurrent declaration origin preference lookups.",
+    )
+    triage_page_max_concurrency: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_TRIAGE_PAGE_MAX_CONCURRENCY", 4),
+        ge=1,
+        le=16,
+        description="Maximum concurrent per-page document triage LLM/classifier calls.",
+    )
     ocr_queue_max_concurrency: int = Field(
         default_factory=lambda: _env_int("CUSTOMS_OCR_QUEUE_MAX_CONCURRENCY", 3),
         ge=1,
@@ -1274,6 +1300,15 @@ def get_origin_config() -> ModelConfig:
 def get_valuation_config() -> ModelConfig:
     """Get valuation model config."""
     return get_config().valuation
+
+
+def get_triage_config() -> ModelConfig:
+    """Get document-triage model config.
+
+    Task-specific ``CUSTOMS_TRIAGE_*`` overrides win; otherwise the accessor
+    falls back to the general ``CUSTOMS_LLM_*`` model configuration.
+    """
+    return get_config().triage
 
 
 def get_ecb_config() -> ECBConfig:

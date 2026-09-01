@@ -1193,3 +1193,36 @@ def test_verify_ocr_populates_from_batch_extractor(monkeypatch) -> None:
     assert text == "COMMERCIAL INVOICE\nInvoice Number: INV-42"
     assert app_main._ocr_cache[4242] == text
     assert triage_calls == [["COMMERCIAL INVOICE\nInvoice Number: INV-42"]]
+
+
+def test_triage_classifier_failure_caches_review_required_result(monkeypatch) -> None:
+    """A triage crash must leave a reviewable cache entry, not a missing one."""
+
+    import app.main as app_main
+
+    class ExplodingClassifier:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        async def classify_pages(self, *_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("classifier exploded")
+
+    row = {"id": 8801, "filename": "invoice.pdf"}
+    app_main._triage_cache.pop(8801, None)
+    app_main._ocr_verified_file_ids.discard(8801)
+    monkeypatch.setattr(app_main, "DocumentTriageClassifier", ExplodingClassifier)
+
+    asyncio.run(
+        app_main._triage_ocr_text_for_file(
+            row,
+            "COMMERCIAL INVOICE\nSeller Synthetic Exporter",
+            ["COMMERCIAL INVOICE\nSeller Synthetic Exporter"],
+            "ocr-state",
+        )
+    )
+
+    result = app_main._triage_cache[8801]
+    assert result.needs_human_review is True
+    assert "triage_failed" in result.warnings
+    assert result.groups[0].missing_signals == ["triage_failed"]
+    assert 8801 not in app_main._ocr_verified_file_ids

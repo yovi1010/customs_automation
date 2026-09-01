@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -44,7 +45,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     match_trade_token,
     normalize_language_codes,
 )
-from customs_assistant.core.config import get_config, get_valuation_config
+from customs_assistant.core.config import get_config, get_triage_config
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
@@ -862,6 +863,63 @@ _OCR_IMAGE_PLACEHOLDER_RE = re.compile(
 )
 
 
+def failed_document_triage_result(
+    *,
+    filename: str,
+    page_count: int,
+) -> DocumentTriageResult:
+    """Return a review-required triage result after classifier failure.
+
+    Args:
+        filename: Source file name.
+        page_count: Number of OCR pages that were being classified.
+
+    Returns:
+        Unknown, review-required triage result with a `triage_failed` warning.
+    """
+
+    pages = list(range(1, max(page_count, 1) + 1))
+    rationale = "Document triage failed; reviewer confirmation is required."
+    decisions = [
+        DocumentTriageDecision(
+            filename=filename,
+            document_type=DocumentType.UNKNOWN,
+            role=DocumentRole.UNKNOWN,
+            confidence=0.0,
+            page_range=[page_number],
+            missing_signals=["triage_failed"],
+            recommended_extraction_profile=ExtractionProfile.GENERIC,
+            needs_human_review=True,
+            rationale=rationale,
+            source="triage_failed",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            abstained=True,
+        )
+        for page_number in pages
+    ]
+    group = DocumentTriageGroup(
+        filename=filename,
+        document_type=DocumentType.UNKNOWN,
+        role=DocumentRole.UNKNOWN,
+        confidence=0.0,
+        page_range=pages,
+        missing_signals=["triage_failed"],
+        recommended_extraction_profile=ExtractionProfile.GENERIC,
+        needs_human_review=True,
+        rationale=rationale,
+        source="triage_failed",
+        usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+        abstained=True,
+    )
+    return DocumentTriageResult(
+        filename=filename,
+        page_decisions=decisions,
+        groups=[group],
+        needs_human_review=True,
+        warnings=["triage_failed"],
+    )
+
+
 class DocumentTriageClassifier:
     """Hybrid deterministic + LLM document triage classifier."""
 
@@ -1035,6 +1093,21 @@ class DocumentTriageClassifier:
         else:
             final_decision = llm_decision
             final_decision_reason = "deterministic_unknown_llm_available"
+        if (
+            disagreement
+            and "family" in disagreement_scope
+            and llm_decision.document_type != deterministic.document_type
+            and final_decision.document_type == llm_decision.document_type
+        ):
+            missing = list(final_decision.missing_signals)
+            if "triage_type_disagreement" not in missing:
+                missing.append("triage_type_disagreement")
+            final_decision = final_decision.model_copy(
+                update={
+                    "missing_signals": missing,
+                    "needs_human_review": True,
+                }
+            )
         if disagreement and disagreement_scope and not final_decision.triage_disagreement_scope:
             final_decision = final_decision.model_copy(update={"triage_disagreement_scope": disagreement_scope})
         if disagreement:
@@ -1653,16 +1726,27 @@ class DocumentTriageClassifier:
             Page-level decisions and consecutive page groups.
         """
 
-        decisions: list[DocumentTriageDecision] = []
-        for index, page_text in enumerate(per_page_texts, 1):
-            decision = await self.classify_document(
-                page_text,
-                filename=filename,
-                source_type=source_type,
-                page_number=index,
-                language=language,
+        max_concurrency = max(1, get_config().triage_page_max_concurrency)
+        semaphore = asyncio.Semaphore(max_concurrency)
+
+        async def _classify_page(index: int, page_text: str) -> DocumentTriageDecision:
+            async with semaphore:
+                return await self.classify_document(
+                    page_text,
+                    filename=filename,
+                    source_type=source_type,
+                    page_number=index,
+                    language=language,
+                )
+
+        decisions = list(
+            await asyncio.gather(
+                *(
+                    _classify_page(index, page_text)
+                    for index, page_text in enumerate(per_page_texts, 1)
+                )
             )
-            decisions.append(decision)
+        )
 
         decisions = self._apply_page_context_rules(decisions, per_page_texts)
         groups = self._group_decisions(decisions)
@@ -2281,7 +2365,7 @@ class DocumentTriageClassifier:
     ) -> DocumentTriageDecision:
         """Classify ambiguous OCR text with the configured LLM provider."""
 
-        provider = self.provider or get_llm_provider(get_valuation_config())
+        provider = self.provider or get_llm_provider(get_triage_config())
         page_label = str(page_number) if page_number is not None else "full document"
         max_chars = get_config().triage_max_llm_chars
         prompt_text = text[:max_chars]
@@ -3020,7 +3104,7 @@ class DocumentTriageClassifier:
             TypeError: If lineage values cannot be deterministically hashed.
         """
 
-        model_config = get_valuation_config()
+        model_config = get_triage_config()
         app_config = get_config()
         prompt_sha = hashlib.sha256(DOCUMENT_TRIAGE_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
         decided_at = datetime.now(UTC)

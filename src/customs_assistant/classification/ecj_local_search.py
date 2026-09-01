@@ -28,6 +28,11 @@ import httpx
 import numpy as np
 from bs4 import BeautifulSoup
 
+from customs_assistant.core.embedding_providers import (
+    DisabledEmbeddingProvider,
+    EmbeddingProviderError,
+    get_embedding_provider,
+)
 from customs_assistant.core.log_safety import log_safe_event
 
 logger = logging.getLogger(__name__)
@@ -151,6 +156,7 @@ class ECJLocalSearch:
         self._cases: list[ECJCase] = []
         self._embeddings: np.ndarray | None = None
         self._loaded = False
+        self.embedding_not_checked = False
 
     @property
     def index_path(self) -> Path:
@@ -218,6 +224,7 @@ class ECJLocalSearch:
             List of relevant cases with similarity scores
         """
         self._load_index()
+        self.embedding_not_checked = False
 
         if not self._cases or self._embeddings is None:
             logger.warning("No index available. Run --build first.")
@@ -226,7 +233,13 @@ class ECJLocalSearch:
         # Get query embedding
         query_embedding = await self._get_embedding(query)
         if query_embedding is None:
-            return []
+            return self._keyword_search_results(
+                query,
+                top_k=top_k,
+                min_similarity=min_similarity,
+                hs_code=hs_code,
+                hs_code_boost=hs_code_boost,
+            )
 
         # Compute cosine similarities
         query_vec = np.array(query_embedding)
@@ -303,6 +316,70 @@ class ECJLocalSearch:
             if len(results) >= top_k:
                 break
 
+        return results
+
+    def _keyword_search_results(
+        self,
+        query: str,
+        *,
+        top_k: int,
+        min_similarity: float,
+        hs_code: str | None,
+        hs_code_boost: float,
+    ) -> list[dict[str, Any]]:
+        """Score local ECJ cases with keyword overlap when embeddings are unavailable."""
+
+        terms = {
+            token.casefold()
+            for token in re.findall(r"[A-Za-z0-9]{3,}", query)
+            if token.strip()
+        }
+        if not terms:
+            return []
+        hs_code_clean = (hs_code or "").replace(".", "").replace(" ", "")
+        scored: list[tuple[float, ECJCase]] = []
+        for case in self._cases:
+            text = f"{case.title} {case.summary}".casefold()
+            overlap = sum(1 for term in terms if term in text)
+            if overlap == 0:
+                continue
+            score = overlap / max(len(terms), 1)
+            if hs_code_clean:
+                if hs_code_clean[:6] and hs_code_clean[:6] in text:
+                    score = min(1.0, score + hs_code_boost * 1.5)
+                elif hs_code_clean[:4] and hs_code_clean[:4] in text:
+                    score = min(1.0, score + hs_code_boost)
+            if score >= min(min_similarity, 0.05):
+                scored.append((score, case))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        results: list[dict[str, Any]] = []
+        seen_celex: set[str] = set()
+        for score, case in scored:
+            if case.celex in seen_celex:
+                continue
+            seen_celex.add(case.celex)
+            metadata_text = f"{case.title}\n{case.summary}"
+            results.append(
+                {
+                    "celex": case.celex,
+                    "title": case.title,
+                    "date": case.date,
+                    "summary": case.summary,
+                    "url": case.full_text_url,
+                    "similarity": float(score),
+                    "detected_headings": case.detected_headings
+                    or self.extract_tariff_headings(metadata_text),
+                    "classification_signals": case.classification_signals
+                    or self.extract_classification_signals(metadata_text),
+                    "heading_context_snippets": case.heading_context_snippets
+                    or self.extract_heading_context_snippets(
+                        metadata_text,
+                        case.detected_headings or self.extract_tariff_headings(metadata_text),
+                    ),
+                }
+            )
+            if len(results) >= top_k:
+                break
         return results
 
     @staticmethod
@@ -447,24 +524,36 @@ class ECJLocalSearch:
         return snippets
 
     async def _get_embedding(self, text: str) -> list[float] | None:
-        """Get embedding from OpenAI."""
-        if not self.openai_api_key:
-            logger.error("No OpenAI API key configured")
-            return None
-
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                "https://api.openai.com/v1/embeddings",
-                headers={"Authorization": f"Bearer {self.openai_api_key}"},
-                json={
-                    "input": text[:8000],  # Truncate to avoid token limits
-                    "model": self.embedding_model,
-                },
-                timeout=30,
+        """Get an embedding from the configured embedding provider."""
+        try:
+            provider = get_embedding_provider(model=self.embedding_model)
+            if isinstance(provider, DisabledEmbeddingProvider):
+                self.embedding_not_checked = True
+                logger.warning("ECJ embeddings are disabled; using keyword-only search")
+                return None
+            vectors = await provider.embed_texts([text[:8000]])
+        except EmbeddingProviderError as exc:
+            self.embedding_not_checked = True
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "ecj.embedding_provider_failed",
+                error=exc,
             )
-            response.raise_for_status()
-            data = response.json()
-            return data["data"][0]["embedding"]
+            return None
+        except Exception as exc:
+            self.embedding_not_checked = True
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "ecj.embedding_request_failed",
+                error=exc,
+            )
+            return None
+        if not vectors:
+            self.embedding_not_checked = True
+            return None
+        return list(vectors[0])
 
     # =========================================================================
     # Index Building

@@ -565,3 +565,17 @@ def _fact(
         ],
         material=True,
     )
+
+
+def test_synthesis_without_taric_enrichment_says_checks_not_run() -> None:
+    """TARIC must not be reported as clean when enrichment never ran."""
+
+    synthesis = build_batch_decision_synthesis(
+        shipment_id="no-taric",
+        normalized_lines=[_hostalen_line()],
+        created_at=datetime(2026, 6, 17, tzinfo=UTC),
+    )
+
+    summary = synthesis.line_summaries[0].regulatory_summary
+    assert "TARIC/NTM checks not run" in summary
+    assert summary != "No regulatory blockers identified."
