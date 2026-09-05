@@ -2797,7 +2797,7 @@ def _all_amounts_match(
 
 def _normalized_text_value(value: object) -> str:
     if isinstance(value, dict):
-        for key in ("name", "country", "code", "value", "text"):
+        for key in ("raw_date", "parsed_date", "name", "country", "code", "value", "text"):
             if value.get(key):
                 return str(value[key]).strip()
         return ""

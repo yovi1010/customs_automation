@@ -8,9 +8,12 @@ Classification is shown per uploaded file, not per page segment.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from urllib.parse import quote
 
 from fasthtml.common import (
     H1,
@@ -20,11 +23,14 @@ from fasthtml.common import (
     Button,
     Div,
     Iframe,
+    Li,
+    Ol,
     Option,
     P,
     Script,
     Select,
     Span,
+    Strong,
 )
 
 from app.i18n import get_lang, t
@@ -36,6 +42,7 @@ from app.pages.batch_flow.ui import (
     flow_meta_bar,
     flow_packet_label,
     flow_progress_bar,
+    flow_scan_panel_sync_attrs,
     flow_step_request_attrs,
     flow_stepper,
     flow_styles,
@@ -71,6 +78,69 @@ FLOW_SCAN_TYPE_VALUES: tuple[str, ...] = (
 )
 
 CLASSIFIED_SCAN_TYPES: frozenset[str] = frozenset(FLOW_SCAN_TYPE_VALUES) - {"unknown"}
+
+ScanFact = tuple[str, str, str]  # field_key, label, value
+
+CORE_FACT_KEYS: tuple[str, ...] = (
+    "invoice.invoice_number",
+    "invoice.invoice_date",
+    "party.seller",
+    "party.buyer",
+    "country.origin_country",
+)
+_CORE_LABEL_KEYS: dict[str, str] = {
+    "invoice.invoice_number": "flow.scan_core_invoice_number",
+    "invoice.invoice_date": "flow.scan_core_invoice_date",
+    "party.seller": "flow.scan_core_seller",
+    "party.buyer": "flow.scan_core_buyer",
+    "country.origin_country": "flow.scan_core_origin",
+}
+_WAIT_LAYOUT_PHASES: frozenset[str] = frozenset(
+    {"finalizing", "deciding", "ready_diffs", "ready_draft"}
+)
+_GOODS_DESCRIPTION_MAX = 120
+_SPECIFIC_SKELETON_COUNT = 3
+_BUNDLE_KEY_ALIASES: dict[str, str] = {
+    "incoterm.incoterm": "incoterm.code",
+    "invoice.goods_value": "invoice.total_amount",
+}
+_BUNDLE_SPECIFIC_KEYS: frozenset[str] = frozenset(
+    {
+        "goods.description",
+        "transport.mode",
+        "transport.vessel_or_vehicle",
+        "incoterm.code",
+        "invoice.total_amount",
+        "currency.transaction_currency",
+        "package.gross_weight",
+        "package.net_weight",
+        "package.package_count",
+    }
+)
+_SPECIFIC_LABELS: dict[str, dict[str, str]] = {
+    "en": {
+        "goods.description": "Goods description",
+        "transport.mode": "Transport mode",
+        "transport.vessel_or_vehicle": "Vehicle / vessel identifier",
+        "incoterm.code": "Delivery terms (Incoterms)",
+        "invoice.total_amount": "Invoice value",
+        "currency.transaction_currency": "Currency",
+        "package.gross_weight": "Gross weight",
+        "package.net_weight": "Net weight",
+        "package.package_count": "Packages",
+    },
+    "bg": {
+        "goods.description": "Описание на стоките",
+        "transport.mode": "Вид транспорт",
+        "transport.vessel_or_vehicle": "Превозно средство (номер)",
+        "incoterm.code": "Условия на доставка (Инкотермс)",
+        "invoice.total_amount": "Стойност на фактурата",
+        "currency.transaction_currency": "Валута",
+        "package.gross_weight": "Бруто тегло",
+        "package.net_weight": "Нето тегло",
+        "package.package_count": "Колети",
+    },
+}
 
 # Filename tokens used only as a display hint until packet triage assigns a type.
 _FILENAME_TYPE_HINTS: tuple[tuple[str, str], ...] = (
@@ -124,7 +194,7 @@ class ScanView:
     phase: ScanPhase
     documents: tuple[ScanDocumentRow, ...] = ()
     log_lines: tuple[ScanLogLine, ...] = ()
-    facts: tuple[tuple[str, str], ...] = ()
+    facts: tuple[ScanFact, ...] = ()
     job_id: str = ""
     error_message: str = ""
     block_stage: str = ""
@@ -136,6 +206,9 @@ class ScanView:
     done_count: int = 0
     total_count: int = 0
     reextracting: bool = False
+    finalization_stage: str = ""
+    finalization_percent: int = 0
+    finalization_message: str = ""
 
     @property
     def terminal(self) -> bool:
@@ -301,21 +374,271 @@ def _apply_type_override(
     return _with_type_value(row, str(overrides.get(row.document_id, "") or ""))
 
 
+def humanize_fact_value(value: object) -> str:
+    """Return a reviewer-facing value without leaking parser dictionaries.
+
+    Invoice dates often arrive as ``{raw_date, parsed_date, ...}``. Prefer the
+    printed ``raw_date`` when present.
+    """
+
+    if value is None:
+        return ""
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        try:
+            value = model_dump(mode="python")
+        except TypeError:
+            value = model_dump()
+    if isinstance(value, Mapping):
+        for key in (
+            "raw_date",
+            "parsed_date",
+            "name",
+            "country",
+            "code",
+            "display_value",
+            "value",
+            "text",
+        ):
+            candidate = value.get(key)
+            if candidate not in (None, "", False):
+                return humanize_fact_value(candidate)
+        return ""
+    if isinstance(value, (list, tuple)):
+        parts = [humanize_fact_value(item) for item in value]
+        return "; ".join(part for part in parts if part)
+    text = str(value).strip()
+    if text in {"None", "none"}:
+        return ""
+    if text.startswith("{") and "raw_date" in text:
+        try:
+            parsed = ast.literal_eval(text)
+        except (SyntaxError, ValueError):
+            return text
+        if isinstance(parsed, Mapping):
+            return humanize_fact_value(parsed)
+    return text
+
+
 def _scan_suggested_value(field_item: object) -> str:
     """Return the primary-ranked draft suggestion for one checklist field."""
 
-    selected = str(getattr(field_item, "selected_value", "") or "").strip()
+    selected = humanize_fact_value(getattr(field_item, "selected_value", ""))
     if selected:
         return selected
-    agreed = str(getattr(field_item, "agreed_value", "") or "").strip()
+    agreed = humanize_fact_value(getattr(field_item, "agreed_value", ""))
     if agreed:
         return agreed
     suggested_id = str(getattr(field_item, "suggested_option_id", "") or "")
     for option in getattr(field_item, "options", ()) or ():
         option_id = str(getattr(option, "option_id", "") or "")
         if getattr(option, "suggested", False) or (suggested_id and option_id == suggested_id):
-            return str(getattr(option, "value_text", "") or "").strip()
+            return humanize_fact_value(getattr(option, "value_text", ""))
     return ""
+
+
+def _truncate_fact_value(value: str) -> str:
+    text = value.strip()
+    if len(text) <= _GOODS_DESCRIPTION_MAX:
+        return text
+    return f"{text[: _GOODS_DESCRIPTION_MAX - 1].rstrip()}…"
+
+
+def _invoice_date_from_job(job: object | None) -> str:
+    """Return a real invoice date from the bundle when one already exists."""
+
+    if job is None:
+        return ""
+    bundle = getattr(job, "document_bundle", None)
+    facts = getattr(bundle, "declaration_facts", None)
+    invoice = getattr(facts, "invoice", None)
+    date_fact = getattr(invoice, "invoice_date", None)
+    if date_fact is None:
+        return ""
+    value = getattr(date_fact, "value", date_fact)
+    return humanize_fact_value(value)
+
+
+def _declaration_fact_map(facts: object | None) -> dict[str, tuple[str, str]]:
+    """Return display field key → (label, value) from one declaration-fact bundle."""
+
+    if facts is None:
+        return {}
+    all_facts = getattr(facts, "all_facts", None)
+    if not callable(all_facts):
+        return {}
+    entries: dict[str, tuple[str, str]] = {}
+    for fact in all_facts():
+        raw_key = str(getattr(fact, "key", "") or "").strip()
+        if not raw_key:
+            continue
+        field_key = _BUNDLE_KEY_ALIASES.get(raw_key, raw_key)
+        if field_key in entries:
+            continue
+        value = humanize_fact_value(getattr(fact, "value", None))
+        if not value or "adress" in value.casefold():
+            continue
+        if field_key == "goods.description":
+            value = _truncate_fact_value(value)
+        label = str(getattr(fact, "label", "") or "").strip()
+        entries[field_key] = (label, value)
+    return entries
+
+
+def _bundle_fact_map(job: object | None) -> dict[str, tuple[str, str]]:
+    """Return display field key → (label, value) from the attached job bundle."""
+
+    if job is None:
+        return {}
+    facts = getattr(getattr(job, "document_bundle", None), "declaration_facts", None)
+    return _declaration_fact_map(facts)
+
+
+def _preview_fact_map(preview_bundles: tuple[object, ...] = ()) -> dict[str, tuple[str, str]]:
+    """Merge OCR/finalization preview bundles; first non-empty key wins."""
+
+    merged: dict[str, tuple[str, str]] = {}
+    for bundle in preview_bundles:
+        facts = getattr(bundle, "declaration_facts", None)
+        for field_key, entry in _declaration_fact_map(facts).items():
+            merged.setdefault(field_key, entry)
+    return merged
+
+
+def _project_finalization(job: object | None) -> tuple[str, int, str]:
+    """Copy packet-finalization fields onto the scan view without I/O."""
+
+    if job is None:
+        return "", 0, ""
+    finalization = getattr(job, "packet_finalization", None)
+    if finalization is None:
+        return "", 0, ""
+    stage_obj = getattr(finalization, "stage", "")
+    stage = str(getattr(stage_obj, "value", stage_obj) or "")
+    try:
+        percent = int(getattr(finalization, "percent", 0) or 0)
+    except (TypeError, ValueError):
+        percent = 0
+    percent = max(0, min(100, percent))
+    message = str(getattr(finalization, "safe_message", "") or "").strip()
+    return stage, percent, message
+
+
+def _specific_label(field_key: str, lang: str, fallback: str = "") -> str:
+    labels = _SPECIFIC_LABELS.get(lang) or _SPECIFIC_LABELS["en"]
+    return str(labels.get(field_key) or fallback or "")
+
+
+def _collect_scan_facts(
+    matrix: object | None,
+    job: object | None,
+    lang: str,
+    preview_bundles: tuple[object, ...] = (),
+) -> tuple[ScanFact, ...]:
+    """Project valued comparison-matrix and in-progress bundle facts for display."""
+
+    collected: list[ScanFact] = []
+    seen: set[str] = set()
+    bundle_map = {**_preview_fact_map(preview_bundles), **_bundle_fact_map(job)}
+    if matrix is not None:
+        for field_item in getattr(matrix, "fields", ()) or ():
+            value = _scan_suggested_value(field_item)
+            field_key = str(getattr(field_item, "field_key", "") or "")
+            if not value:
+                value = bundle_map.get(field_key, ("", ""))[1]
+            if not value or "adress" in value.casefold():
+                continue
+            if not field_key or field_key in seen:
+                continue
+            label = str(
+                getattr(field_item, "label_bg" if lang == "bg" else "label_en", "") or ""
+            )
+            if not label:
+                continue
+            if field_key == "goods.description":
+                value = _truncate_fact_value(value)
+            collected.append((field_key, label, value))
+            seen.add(field_key)
+    for field_key, (label, value) in bundle_map.items():
+        if field_key in seen or not value:
+            continue
+        if field_key in _CORE_LABEL_KEYS:
+            collected.append((field_key, t(_CORE_LABEL_KEYS[field_key]), value))
+            seen.add(field_key)
+            continue
+        if field_key not in _BUNDLE_SPECIFIC_KEYS:
+            continue
+        display_label = label or _specific_label(field_key, lang)
+        if not display_label:
+            continue
+        collected.append((field_key, display_label, value))
+        seen.add(field_key)
+    invoice_date = _invoice_date_from_job(job)
+    if not invoice_date:
+        invoice_date = bundle_map.get("invoice.invoice_date", ("", ""))[1]
+    if invoice_date and "invoice.invoice_date" not in seen:
+        collected.append(
+            ("invoice.invoice_date", t("flow.scan_core_invoice_date"), invoice_date)
+        )
+    return tuple(collected)
+
+
+def split_scan_facts(
+    facts: tuple[ScanFact, ...],
+) -> tuple[tuple[ScanFact, ...], tuple[ScanFact, ...]]:
+    """Split projected facts into five core slots and valued specifics.
+
+    Core rows always exist; an empty value means the renderer should show a
+    skeleton. Specifics omit empty field names.
+    """
+
+    by_key = {key: (key, label, value) for key, label, value in facts}
+    core = tuple(
+        by_key.get(key, (key, t(_CORE_LABEL_KEYS[key]), ""))
+        for key in CORE_FACT_KEYS
+    )
+    specifics = tuple(
+        (key, label, value)
+        for key, label, value in facts
+        if key not in CORE_FACT_KEYS and value
+    )
+    return core, specifics
+
+
+def _filled_fact_count(facts: tuple[ScanFact, ...]) -> int:
+    return sum(1 for _key, _label, value in facts if str(value).strip())
+
+
+def _uses_wait_layout(view: ScanView) -> bool:
+    if view.reextracting:
+        return False
+    return view.phase in _WAIT_LAYOUT_PHASES
+
+
+def _wait_current_chip(view: ScanView) -> int:
+    """Return the pulsing stage index (0–3), or 4 when every chip is done."""
+
+    if view.phase in {"ready_diffs", "ready_draft"}:
+        return 4
+    stage = view.finalization_stage
+    if view.phase == "deciding" and stage in {"", "complete"}:
+        return 3
+    if stage in {"validation", "invoice_build", "complete"}:
+        return 3
+    if stage == "reconciliation":
+        return 2
+    return 1
+
+
+def _wait_bar_percent(view: ScanView) -> int:
+    percent = max(0, min(100, int(view.finalization_percent or 0)))
+    if view.phase in {"ready_diffs", "ready_draft"}:
+        return 100
+    if view.phase == "deciding" and (
+        view.finalization_stage == "complete" or percent >= 100
+    ):
+        return 100
+    return percent
 
 
 def _classification_restarts(bundle: object) -> tuple[tuple[str, str, str], ...]:
@@ -478,6 +801,8 @@ def build_scan_view(
     file_type_overrides: dict[int, str] | None = None,
     reextracting: bool = False,
     error_message: str = "",
+    reserved_job_id: str = "",
+    preview_bundles: tuple[object, ...] = (),
 ) -> ScanView:
     """Project pipeline state into the scan-screen view model.
 
@@ -493,6 +818,10 @@ def build_scan_view(
         reextracting: True while Scan continue is applying reviewer type
             changes. Filename hints alone must not set this.
         error_message: Reviewer-facing error from a failed type apply.
+        reserved_job_id: Session job id when the job object is not visible yet.
+            Keeps Scan on the wait phase so a stale poll cannot flash types.
+        preview_bundles: In-progress OCR/finalization bundles used to fill the
+            extracted panel before ``job.document_bundle`` is attached.
 
     Returns:
         Deterministic ``ScanView`` with document rows and phase.
@@ -503,7 +832,10 @@ def build_scan_view(
     parsed = tuple(_parse_ocr_entry(entry) for entry in ocr_files)
     lang = get_lang()
     lines: list[ScanLogLine] = []
-    facts: tuple[tuple[str, str], ...] = ()
+    facts: tuple[ScanFact, ...] = ()
+    finalization_stage, finalization_percent, finalization_message = (
+        _project_finalization(job)
+    )
 
     primary_failed = any(
         is_primary and status in _OCR_FAILED for _, _, status, is_primary in parsed
@@ -607,6 +939,9 @@ def build_scan_view(
                     )
                 )
 
+    if not job_id:
+        job_id = str(reserved_job_id or "").strip()
+
     unknown_keys = {source_filename(name) for name in unknown_documents}
     for index, row in enumerate(documents):
         if source_filename(row.filename) in unknown_keys and not (
@@ -676,19 +1011,7 @@ def build_scan_view(
             if str(getattr(field_item, "status", "") or "") == "missing"
             and getattr(field_item, "required", True)
         )
-        facts = tuple(
-            (label, value)
-            for field_item in getattr(matrix, "fields", ())
-            if getattr(field_item, "required", True)
-            and (value := _scan_suggested_value(field_item))
-            and (
-                label := (
-                    getattr(field_item, "label_bg", "")
-                    if lang == "bg"
-                    else getattr(field_item, "label_en", "")
-                )
-            )
-        )
+    facts = _collect_scan_facts(matrix, job, lang, preview_bundles)
 
     has_open_diffs = (
         bool(diff_count) or bool(required_missing) or bool(unknown_documents)
@@ -720,6 +1043,9 @@ def build_scan_view(
             done_count=done_count,
             total_count=len(documents),
             reextracting=reextracting,
+            finalization_stage=finalization_stage,
+            finalization_percent=finalization_percent,
+            finalization_message=finalization_message,
         )
     if job is not None and status_value == "blocked_before_decision":
         return ScanView(
@@ -734,12 +1060,15 @@ def build_scan_view(
             done_count=sum(1 for row in documents if row.status in {"done", "failed"}),
             total_count=len(documents),
             reextracting=reextracting,
+            finalization_stage=finalization_stage,
+            finalization_percent=finalization_percent,
+            finalization_message=finalization_message,
         )
 
     if not ocr_terminal:
         phase: ScanPhase = "ocr"
     elif job is None:
-        phase = "ready_types"
+        phase = "finalizing" if job_id else "ready_types"
     elif getattr(job, "document_bundle", None) is None or matrix is None:
         phase = "finalizing"
     elif status_value in {"awaiting_review", "complete"}:
@@ -763,6 +1092,9 @@ def build_scan_view(
         done_count=done_count,
         total_count=len(documents),
         reextracting=reextracting,
+        finalization_stage=finalization_stage,
+        finalization_percent=finalization_percent,
+        finalization_message=finalization_message,
     )
 
 
@@ -791,8 +1123,10 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
                     f"/batch/flow/{view.job_id}/document/{row.document_id}/type"
                 ),
                 "hx_target": "#flow-scan-panel",
+                "hx_select": "#flow-scan-panel",
                 "hx_swap": "outerHTML",
                 "hx_trigger": "change",
+                **flow_scan_panel_sync_attrs(),
             }
         )
     else:
@@ -800,8 +1134,10 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
             {
                 "hx_post": f"/batch/flow/file/{row.file_id}/type",
                 "hx_target": "#flow-scan-panel",
+                "hx_select": "#flow-scan-panel",
                 "hx_swap": "outerHTML",
                 "hx_trigger": "change",
+                **flow_scan_panel_sync_attrs(),
             }
         )
     return Select(*options, **attrs)
@@ -886,6 +1222,200 @@ def _scan_compared_hint(view: ScanView) -> str:
     return message
 
 
+def _scan_fact_row(label: str, value: str, *, labeled: bool) -> object:
+    """Render one extracted-fact row or an unlabeled skeleton."""
+
+    if not labeled:
+        return Div(
+            Div(cls="flow-skel is-label", aria_hidden="true"),
+            Div(cls="flow-skel is-value", aria_hidden="true"),
+            cls="flow-fact-row is-anon",
+        )
+    if not str(value).strip():
+        return Div(
+            Span(label, cls="k"),
+            Div(cls="flow-skel is-value", aria_hidden="true"),
+            cls="flow-fact-row",
+        )
+    return Div(
+        Span(label, cls="k"),
+        Span(value, cls="v"),
+        cls="flow-fact-row",
+    )
+
+
+def _scan_extracted_panel(view: ScanView) -> object:
+    """Render core skeletons plus valued shipment specifics."""
+
+    core, specifics = split_scan_facts(view.facts)
+    filled = _filled_fact_count(view.facts)
+    core_rows = tuple(
+        _scan_fact_row(label, value, labeled=True) for _key, label, value in core
+    )
+    if specifics:
+        spec_rows: tuple[object, ...] = tuple(
+            _scan_fact_row(label, value, labeled=True)
+            for _key, label, value in specifics
+        )
+    else:
+        spec_rows = tuple(
+            _scan_fact_row("", "", labeled=False)
+            for _ in range(_SPECIFIC_SKELETON_COUNT)
+        )
+    compare = None
+    if view.diff_count or view.missing_count:
+        compare = Div(_scan_compared_hint(view), cls="flow-compare-note")
+    return Div(
+        Div(
+            H3(t("flow.scan_extracted")),
+            Span(
+                t("flow.scan_facts_count").format(count=filled),
+                cls="flow-muted",
+                style="font-size:12px;font-weight:500",
+            ),
+            cls="flow-card-h",
+        ),
+        Div(t("flow.scan_core_heading"), cls="flow-bucket-h"),
+        Div(*core_rows, cls="flow-bucket"),
+        Div(t("flow.scan_specifics_heading"), cls="flow-bucket-h is-split"),
+        Div(*spec_rows, cls="flow-bucket"),
+        compare,
+        cls="flow-card flow-extracted-card",
+    )
+
+
+def _scan_wait_documents_card(view: ScanView) -> object:
+    waiting = view.phase in {"finalizing", "deciding"}
+    lock_note = (
+        Div(t("flow.scan_types_locked"), cls="lock-note") if waiting else None
+    )
+    badge = (
+        flow_badge(t("flow.scan_ready"), "ok")
+        if not waiting
+        else flow_badge(t("flow.scan_docs_count").format(total=view.total_count), "info")
+    )
+    return Div(
+        Div(
+            Div(H3(t("flow.scan_list_title")), lock_note),
+            badge,
+            cls="flow-card-h",
+        ),
+        Div(*(_doc_row(view, row) for row in view.documents)),
+        cls="flow-card",
+    )
+
+
+def _scan_wait_stages(view: ScanView) -> object:
+    current = _wait_current_chip(view)
+    labels = (
+        t("flow.scan_stage_types_done"),
+        t("flow.scan_stage_extract"),
+        t("flow.scan_stage_reconcile"),
+        t("flow.scan_stage_diffs"),
+    )
+    items: list[object] = []
+    for index, label in enumerate(labels):
+        if current >= 4 or index < current:
+            state = "is-done"
+            kicker = t("flow.scan_stage_done")
+        elif index == current:
+            state = "is-current"
+            kicker = t("flow.scan_stage_now")
+        else:
+            state = ""
+            kicker = t("flow.scan_stage_next")
+        items.append(
+            Li(
+                Div(kicker, cls="k"),
+                Div(label, cls="v"),
+                cls=f"stage-item {state}".strip(),
+            )
+        )
+    return Ol(*items, cls="flow-wait-stages")
+
+
+def _scan_wait_status_line(view: ScanView) -> str:
+    if view.phase == "deciding":
+        return t("flow.scan_deciding")
+    if view.phase == "finalizing":
+        return t("flow.scan_finalizing")
+    return t("flow.scan_extracted")
+
+
+def _scan_wait_status_card(view: ScanView) -> object:
+    """One live region for wait progress. Spinner lives here only."""
+
+    waiting = view.phase in {"finalizing", "deciding"}
+    strong = _scan_wait_status_line(view)
+    micro = view.finalization_message or strong
+    filled = _filled_fact_count(view.facts)
+    percent = _wait_bar_percent(view)
+    if waiting:
+        now = Div(
+            Span(cls="flow-spinner", aria_hidden="true"),
+            Div(
+                Strong(strong),
+                Span(micro, cls="flow-micro"),
+            ),
+            cls="flow-wait-now",
+        )
+    else:
+        now = Div(
+            Div(Strong(t("flow.scan_extracted"))),
+            cls="flow-wait-now is-done",
+        )
+    return Div(
+        Div(
+            Div(
+                now,
+                Div(
+                    Span(t("flow.scan_facts_count").format(count=filled)),
+                    Span(
+                        t("flow.scan_docs_count").format(total=view.total_count),
+                        cls="flow-wait-count-sub",
+                    ),
+                    cls="flow-wait-count",
+                ),
+                cls="flow-wait-top",
+            ),
+            Div(
+                Div(cls="flow-progress-fill", style=f"width:{percent}%"),
+                cls="flow-progress",
+                role="progressbar",
+                aria_valuemin="0",
+                aria_valuemax="100",
+                aria_valuenow=str(percent),
+            ),
+            _scan_wait_stages(view),
+            cls="flow-wait-status",
+        ),
+        cls="flow-card",
+        aria_live="polite",
+    )
+
+
+def _scan_wait_body(view: ScanView) -> object:
+    waiting = view.phase in {"finalizing", "deciding"}
+    title = t("flow.scan_title_extracting") if waiting else t("flow.scan_title_done")
+    lead = t("flow.scan_lead_extracting") if waiting else t("flow.scan_lead_done")
+    tip = P(t("flow.scan_preview_tip"), cls="flow-tip") if waiting else None
+    note = flow_banner(view.error_message, "err") if view.error_message else None
+    return Div(
+        H1(title),
+        P(lead, cls="flow-lead"),
+        tip,
+        note,
+        _scan_wait_status_card(view),
+        Div(
+            _scan_wait_documents_card(view),
+            _scan_extracted_panel(view),
+            cls="flow-wait-grid",
+        ),
+        cls="flow-stage",
+        style="padding-bottom:0",
+    )
+
+
 def _blocked_banner(view: ScanView) -> object:
     """Render a localized blocked-state explanation with a next step."""
 
@@ -900,19 +1430,7 @@ def _blocked_banner(view: ScanView) -> object:
             P(t(f"flow.blocked_{stage}_next"), style="margin:0"),
         ),
         "err",
-    )
-
-
-def _scan_working_status(message: str) -> object:
-    """Visible spinner plus status text while extraction is still running."""
-
-    return Span(
-        Span(cls="flow-spinner", aria_hidden="true"),
-        Span(message),
-        cls="flow-doc-state is-processing",
-        role="status",
-        aria_live="polite",
-    )
+        )
 
 
 def _scan_footer(view: ScanView) -> object:
@@ -955,8 +1473,10 @@ def _scan_footer(view: ScanView) -> object:
                 type="button",
                 hx_post="/batch/flow/scan/confirm",
                 hx_target="#flow-scan-panel",
+                hx_select="#flow-scan-panel",
                 hx_swap="outerHTML",
                 **flow_step_request_attrs(),
+                **flow_scan_panel_sync_attrs(),
             )
             if types_ready
             else Button(
@@ -1032,21 +1552,19 @@ def _scan_footer(view: ScanView) -> object:
     next_label = (
         t("flow.scan_to_draft") if view.phase == "ready_draft" else t("flow.scan_to_diffs")
     )
-    if view.phase == "finalizing":
-        hint = t("flow.scan_finalizing")
-    elif view.phase == "deciding":
-        hint = t("flow.scan_deciding")
-    elif not view.terminal:
-        hint = t("flow.scan_running_hint")
-    else:
-        hint = t("flow.scan_footer_hint")
-    hint_el = (
-        _scan_working_status(hint)
-        if view.phase in {"finalizing", "deciding"}
-        else Span(hint, cls="flow-hint")
+    if view.phase in {"finalizing", "deciding"}:
+        return flow_footer(
+            Span(t("flow.scan_wait_cta"), cls="flow-hint"),
+            Div(cls="flow-spacer"),
+            back,
+        )
+    hint = (
+        t("flow.scan_running_hint")
+        if not view.terminal
+        else t("flow.scan_footer_hint")
     )
     return flow_footer(
-        hint_el,
+        Span(hint, cls="flow-hint"),
         Div(cls="flow-spacer"),
         back,
         Button(next_label, cls="flow-btn flow-btn-primary", type="button", disabled=True),
@@ -1106,6 +1624,15 @@ def _render_ocr_blocked(view: ScanView) -> object:
     )
 
 
+def _scan_list_poll_href(job_id: str = "") -> str:
+    """Return the Scan poll URL, carrying a job id so wait cannot flash types."""
+
+    token = str(job_id or "").strip()
+    if not token:
+        return "/batch/flow/scan/list"
+    return f"/batch/flow/scan/list?job_id={quote(token, safe='')}"
+
+
 def render_scan_list_panel(view: ScanView) -> object:
     """Render the polling scan panel (document list + footer CTA).
 
@@ -1120,13 +1647,28 @@ def render_scan_list_panel(view: ScanView) -> object:
     if view.phase == "blocked_ocr":
         return _render_ocr_blocked(view)
 
+    attrs: dict[str, object] = {}
+    if not view.terminal:
+        attrs = {
+            "hx_get": _scan_list_poll_href(view.job_id),
+            "hx_trigger": "every 1.2s",
+            "hx_target": "#flow-scan-panel",
+            "hx_select": "#flow-scan-panel",
+            "hx_swap": "outerHTML",
+            "hx_sync": "this:replace",
+        }
+
+    if _uses_wait_layout(view):
+        return Div(
+            _scan_wait_body(view),
+            _scan_footer(view),
+            id="flow-scan-panel",
+            **attrs,
+        )
+
     header_meta: object
     if view.phase in {"ready_diffs", "ready_draft"}:
         header_meta = flow_badge(t("flow.scan_ready"), "ok")
-    elif view.phase == "finalizing":
-        header_meta = _scan_working_status(t("flow.scan_finalizing"))
-    elif view.phase == "deciding":
-        header_meta = _scan_working_status(t("flow.scan_deciding"))
     else:
         header_meta = Span(
             f"{view.done_count} / {view.total_count}",
@@ -1139,10 +1681,6 @@ def render_scan_list_panel(view: ScanView) -> object:
         note = flow_banner(view.error_message, "err")
     elif view.phase == "blocked":
         note = _blocked_banner(view)
-    elif view.phase == "finalizing":
-        note = flow_banner(_scan_working_status(t("flow.scan_finalizing")), "info")
-    elif view.phase == "deciding":
-        note = flow_banner(_scan_working_status(t("flow.scan_deciding")), "info")
 
     done = view.phase in {"ready_diffs", "ready_draft", "ready_types"}
     title = t("flow.scan_title_done") if done else t("flow.scan_title")
@@ -1151,12 +1689,6 @@ def render_scan_list_panel(view: ScanView) -> object:
         progress = None
     elif done:
         lead = t("flow.scan_lead_done")
-        progress = None
-    elif view.phase == "finalizing":
-        lead = t("flow.scan_finalizing")
-        progress = None
-    elif view.phase == "deciding":
-        lead = t("flow.scan_deciding")
         progress = None
     elif not view.terminal:
         lead = t("flow.scan_progress").format(
@@ -1167,14 +1699,6 @@ def render_scan_list_panel(view: ScanView) -> object:
         lead = t("flow.scan_lead")
         progress = None
 
-    attrs: dict[str, object] = {}
-    if not view.terminal:
-        attrs = {
-            "hx_get": "/batch/flow/scan/list",
-            "hx_trigger": "every 1.2s",
-            "hx_target": "#flow-scan-panel",
-            "hx_swap": "outerHTML",
-        }
     return Div(
         Div(
             H1(title),

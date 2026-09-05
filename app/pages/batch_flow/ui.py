@@ -18,9 +18,10 @@ FLOW_STEP_ORDER: tuple[str, ...] = ("upload", "scan", "diffs", "draft")
 FLOW_CSS = """
 html:has(#flow-root),
 html:has(#flow-root) body {
-  min-height: unset !important;
+  min-height: 100vh !important;
   height: auto !important;
-  display: block !important;
+  display: flex !important;
+  flex-direction: column !important;
 }
 #flow-root,
 #flow-scan-panel,
@@ -30,23 +31,32 @@ html:has(#flow-root) body {
   max-width: none;
   min-height: 0;
   height: auto;
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
 }
 main:has(#flow-root) {
   max-width: none !important;
   width: 100% !important;
-  min-height: unset !important;
+  min-height: 0 !important;
   height: auto !important;
-  display: block !important;
-  flex: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
   justify-content: flex-start !important;
 }
 main:has(#flow-root) > #main-content {
-  flex: none !important;
+  flex: 1 1 auto !important;
   min-height: 0 !important;
   height: auto !important;
+  display: flex !important;
+  flex-direction: column !important;
 }
 .flow-stage { max-width: 1120px; margin: 0 auto; padding: 24px; font-size: 14px; }
+#flow-root > .flow-stage,
+#flow-scan-panel > .flow-stage,
+#flow-diffs-body > .flow-stage,
+#flow-draft-body > .flow-stage { flex: 1 1 auto; width: 100%; box-sizing: border-box; padding-bottom: 72px; }
 .flow-stage.is-wide { max-width: none !important; width: 100%; }
 .flow-stage h1 { font-size: 24px; line-height: 1.2; font-weight: 700; color: #0F172A; margin: 0 0 8px; letter-spacing: -0.02em; }
 .flow-stage h2 { font-size: 16px; font-weight: 600; color: #0F172A; margin: 0 0 8px; }
@@ -162,7 +172,7 @@ table.flow-data td.flow-click:hover { background: #EFF6FF; }
 .flow-ledger-row span:last-child { font-family: "JetBrains Mono", "SF Mono", monospace; text-align: right; color: #0F172A; }
 .flow-ledger-row .op { color: #64748B; margin-right: 8px; font-weight: 500; }
 .flow-ledger-row.is-total { border-top: 1px solid #E2E8F0; margin-top: 4px; padding-top: 10px; font-weight: 600; color: #0F172A; }
-.flow-footer-bar { position: static; margin-top: 16px; flex-shrink: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 12px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
+.flow-footer-bar { position: sticky; bottom: 0; flex: 0 0 auto; margin-top: auto; align-self: stretch; height: auto; min-height: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 12px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
 .flow-hint { font-size: 12px; color: #64748B; }
 .flow-spacer { flex: 1; }
 .flow-sheet { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; background: #FFFFFF; border-left: 1px solid #E2E8F0; display: none; flex-direction: column; z-index: 1050; box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08); }
@@ -396,10 +406,82 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 .flow-viewer-b { flex: 1; overflow: auto; background: #F1F5F9; display: flex; justify-content: center; align-items: flex-start; padding: 24px; }
 .flow-preview-frame { background: #fff; width: 100%; min-height: 640px; border: 1px solid #E2E8F0; transform-origin: top center; }
 @keyframes flow-spin { to { transform: rotate(360deg); } }
+.flow-tip {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 0 0 16px; padding: 10px 12px; border-radius: 8px;
+  background: #EFF6FF; color: #1E40AF; font-size: 13px; line-height: 1.45;
+}
+.flow-wait-status { padding: 16px 16px 12px; }
+.flow-wait-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.flow-wait-now { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.flow-wait-now strong { display: block; color: #0F172A; font-size: 14px; font-weight: 600; }
+.flow-wait-now.is-done strong { color: #166534; }
+.flow-micro {
+  display: block; color: #64748B; font-size: 12px; margin-top: 4px;
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  min-height: 18px;
+}
+.flow-wait-count {
+  flex-shrink: 0; text-align: right; font-variant-numeric: tabular-nums;
+  color: #0F172A; font-weight: 600; font-size: 14px;
+}
+.flow-wait-count-sub { display: block; font-weight: 500; color: #64748B; font-size: 12px; margin-top: 2px; }
+.flow-wait-status .flow-progress { max-width: none; margin: 0 0 16px; }
+.flow-wait-status .flow-progress-fill { transition: width .45s ease; }
+.flow-wait-stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; list-style: none; margin: 0; padding: 0; }
+.stage-item {
+  border: 1px solid #E2E8F0; border-radius: 8px; padding: 10px 12px; background: #F8FAFC;
+  min-height: 64px;
+}
+.stage-item .k { font-size: 11px; font-weight: 600; color: #64748B; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+.stage-item .v { font-size: 13px; font-weight: 600; color: #334155; line-height: 1.35; }
+.stage-item.is-done { background: #F0FDF4; border-color: #BBF7D0; }
+.stage-item.is-done .k, .stage-item.is-done .v { color: #166534; }
+.stage-item.is-current {
+  border-color: #93C5FD;
+  background: #EFF6FF;
+  box-shadow: inset 0 0 0 1px #93C5FD;
+  animation: stage-pulse 1.8s ease-in-out infinite;
+}
+.stage-item.is-current .k { color: #2563EB; }
+.stage-item.is-current .v { color: #1E40AF; }
+@keyframes stage-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px #93C5FD; background: #EFF6FF; }
+  50% { box-shadow: inset 0 0 0 2px #2563EB; background: #DBEAFE; }
+}
+.flow-wait-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(300px, .85fr); gap: 16px; margin-top: 16px; align-items: start; }
+.lock-note { font-size: 12px; color: #64748B; font-weight: 400; }
+.flow-bucket-h {
+  padding: 12px 16px 6px; font-size: 11px; font-weight: 600;
+  color: #64748B; text-transform: uppercase; letter-spacing: .04em;
+}
+.flow-bucket-h.is-split { border-top: 1px solid #E2E8F0; }
+.flow-fact-row {
+  display: grid; grid-template-columns: 132px 1fr; gap: 12px; align-items: center;
+  padding: 10px 16px; border-bottom: 1px solid #E2E8F0; min-height: 44px;
+}
+.flow-bucket .flow-fact-row:last-child { border-bottom: 0; }
+.flow-fact-row.is-anon { grid-template-columns: 80px 1fr; }
+.flow-fact-row .k { color: #64748B; font-size: 12px; }
+.flow-fact-row .v { color: #0F172A; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.flow-skel.is-label { width: 72px; }
+.flow-skel.is-value { width: 72%; max-width: 160px; }
+.flow-compare-note {
+  margin: 12px 16px 16px; padding: 10px 12px; border-radius: 8px;
+  background: #FEF9C3; color: #854D0E; font-size: 12px; line-height: 1.5;
+}
+.flow-wait-cta { color: #64748B; font-size: 12px; font-weight: 500; }
+@media (max-width: 960px) {
+  .flow-wait-grid { grid-template-columns: 1fr; }
+  .flow-wait-stages { grid-template-columns: 1fr 1fr; }
+  .flow-fact-row { grid-template-columns: 1fr; gap: 2px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .flow-spinner { animation: none; }
   .flow-skel { animation: none; }
   .flow-busy { transition: none; }
+  .stage-item.is-current { animation: none; }
+  .flow-wait-status .flow-progress-fill { transition: none; }
 }
 .flow-modal-back { position: fixed; inset: 0; background: rgba(15,23,42,.4); display: flex; align-items: center; justify-content: center; z-index: 1060; padding: 24px; }
 .flow-modal { width: min(560px, 100%); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 24px; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
@@ -538,6 +620,23 @@ def flow_step_request_attrs() -> dict[str, str]:
     return {
         "hx_indicator": f"#{FLOW_BUSY_ID}",
         "hx_disabled_elt": "this",
+    }
+
+
+def flow_scan_panel_sync_attrs() -> dict[str, str]:
+    """Abort in-flight Scan panel requests so a stale poll cannot overwrite Confirm."""
+
+    return {"hx_sync": "#flow-scan-panel:abort"}
+
+
+def flow_diffs_body_swap_attrs() -> dict[str, str]:
+    """Swap only #flow-diffs-body so a FastHTML page wrapper cannot wipe Diffs."""
+
+    return {
+        "hx_target": "#flow-diffs-body",
+        "hx_select": "#flow-diffs-body",
+        "hx_swap": "outerHTML",
+        "hx_sync": "#flow-diffs-body:abort",
     }
 
 

@@ -1869,6 +1869,8 @@ _ocr_review_draft_store = OcrReviewDraftStore(
 )
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _document_bundle_cache: dict[int, DocumentBundle] = {}
+_packet_fact_preview: dict[str, DocumentBundle] = {}
+_packet_fact_preview_lock = threading.Lock()
 _session_file_map: dict[int, str] = {}
 _ocr_task_cache: dict[int, asyncio.Future[str]] = {}
 _ocr_execution_state: dict[int, OcrFileExecutionState] = {}
@@ -1975,6 +1977,43 @@ def _clear_session_ocr_cache(session_id: str):
         if shared is not None and not shared.task.done():
             shared.task.cancel()
     _ocr_event_sequence.pop(session_id, None)
+    with _packet_fact_preview_lock:
+        for job_id in list(_packet_fact_preview):
+            _packet_fact_preview.pop(job_id, None)
+
+
+def _publish_scan_fact_preview(job_id: str, bundle: DocumentBundle) -> None:
+    """Expose in-progress declaration facts to the Scan wait poll.
+
+    Packet finalization keeps the live shipment bundle on the worker until
+    validation. The wait UI reads this preview so extracted rows can appear
+    as soon as a file has been merged or enriched.
+    """
+
+    token = str(job_id or "").strip()
+    if not token:
+        return
+    with _packet_fact_preview_lock:
+        _packet_fact_preview[token] = bundle.model_copy(deep=True)
+
+
+def cached_scan_preview_bundles(
+    file_ids: tuple[int, ...] | list[int],
+    job_id: str = "",
+) -> tuple[DocumentBundle, ...]:
+    """Return in-progress and OCR-cached bundles for Scan wait fact projection."""
+
+    bundles: list[DocumentBundle] = []
+    token = str(job_id or "").strip()
+    with _packet_fact_preview_lock:
+        preview = _packet_fact_preview.get(token)
+    if preview is not None:
+        bundles.append(preview)
+    for file_id in file_ids:
+        cached = _document_bundle_cache.get(int(file_id))
+        if cached is not None:
+            bundles.append(cached)
+    return tuple(bundles)
 
 
 def _purge_runtime_retention_artifacts(
@@ -6980,6 +7019,7 @@ async def _enrich_finalized_shipment_bundle(
         "",
     )
     enriched = shipment_bundle.model_copy(deep=True)
+    _publish_scan_fact_preview(request.job_id, enriched)
     seen_run_ids = {trace.run_id for trace in enriched.extraction_run_traces}
     for file_record in files:
         file_id = _batch_row_id(file_record)
@@ -7032,6 +7072,7 @@ async def _enrich_finalized_shipment_bundle(
             layout_artifact=layout_artifact,
             user_primary_filename=user_primary_filename,
         )
+        _publish_scan_fact_preview(request.job_id, enriched)
     return agent.record_unchecked_documents(enriched)
 
 
@@ -7350,6 +7391,7 @@ async def _finalize_confirmed_batch_job(
             request.session_id,
         ),
     )
+    _publish_scan_fact_preview(request.job_id, shipment_bundle)
     shipment_bundle = await _run_packet_finalization_stage(
         request,
         stage=PacketFinalizationStage.RECONCILIATION,

@@ -674,6 +674,54 @@ def test_matrix_atr_broker_invoice_currency_is_not_a_goods_option() -> None:
     assert all(option.value_text.upper() != "BGN" for option in field.options)
 
 
+def test_matrix_atr_marks_range_is_not_a_package_count_option() -> None:
+    """ATR box 10 text '1- 935' is marks numbering, not a quantity of 1."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.packages.package_count = _fact(
+        "package.package_count",
+        DeclarationFactCategory.PACKAGE,
+        "935",
+        "synthetic_packing_list.pdf",
+    )
+    bundle.declaration_facts.alternatives = [
+        fact
+        for fact in bundle.declaration_facts.alternatives
+        if fact.key != "package.package_count"
+    ]
+    bundle.declaration_facts.alternatives.append(
+        DeclarationFact(
+            key="package.package_count",
+            category=DeclarationFactCategory.PACKAGE,
+            value="1",
+            confidence=0.8,
+            material=True,
+            anchors=[
+                DeclarationSourceAnchor(
+                    source_document="A_TR.pdf",
+                    field_path="package.package_count",
+                    excerpt="1- 935",
+                    page_number=1,
+                    confidence=0.8,
+                )
+            ],
+        )
+    )
+    bundle.documents.append(
+        DocumentRecord(
+            filename="A_TR.pdf",
+            document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "package.package_count")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert "935" in (field.agreed_value or "")
+    assert all(option.value_text.strip() != "1" for option in field.options)
+
+
 def test_matrix_short_and_addressed_party_names_group() -> None:
     """SAIPOL and SAIPOL plus the printed address are one buyer identity."""
 

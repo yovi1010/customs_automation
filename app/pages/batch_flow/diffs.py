@@ -9,10 +9,11 @@ from fasthtml.common import H1, A, Button, Details, Div, Input, Label, P, Span, 
 from fasthtml.core import to_xml
 
 from app.i18n import get_lang, t
-from app.pages.batch_flow.scan import source_filename
+from app.pages.batch_flow.scan import humanize_fact_value, source_filename
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_busy_overlay,
+    flow_diffs_body_swap_attrs,
     flow_footer,
     flow_meta_bar,
     flow_packet_label,
@@ -50,7 +51,7 @@ def _source_card(source: object) -> object:
             f"{source_filename(raw_name)}{page_suffix}",
             cls="doc",
         ),
-        Div(str(getattr(source, "value_text", "") or "—"), cls="val"),
+        Div(humanize_fact_value(getattr(source, "value_text", "")) or "—", cls="val"),
         Div(f"„{getattr(source, 'excerpt', '')}“", cls="quote")
         if getattr(source, "excerpt", "")
         else None,
@@ -60,8 +61,8 @@ def _source_card(source: object) -> object:
 
 def _choice_row(job_id: str, field_item: object, option: object) -> object:
     field_key = str(getattr(field_item, "field_key", ""))
-    value_text = str(getattr(option, "value_text", ""))
-    selected = str(getattr(field_item, "selected_value", "")) == value_text
+    value_text = humanize_fact_value(getattr(option, "value_text", ""))
+    selected = humanize_fact_value(getattr(field_item, "selected_value", "")) == value_text
     suggested = bool(getattr(option, "suggested", False))
     source_docs = ", ".join(getattr(option, "source_documents", ()) or ())
     source_line = source_docs
@@ -80,8 +81,7 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
                 '"value": "' + value_text.replace('"', "'") + '"}'
             ),
             hx_include="#flow-origin-country",
-            hx_target="#flow-diffs-body",
-            hx_swap="outerHTML",
+            **flow_diffs_body_swap_attrs(),
         ),
         Div(
             Div(
@@ -148,7 +148,7 @@ def _matched_source_label(field_item: object) -> str:
 
 
 def _matched_row(field_item: object) -> object:
-    value = str(
+    value = humanize_fact_value(
         getattr(field_item, "agreed_value", "")
         or (
             getattr(field_item, "sources")[0].value_text
@@ -262,8 +262,7 @@ def _unknown_document_card(job_id: str, card: UnknownDocumentCard) -> object:
                 checked=checked,
                 hx_post=f"/batch/flow/{job_id}/document/{card.document_id}/role",
                 hx_vals='{"role": "' + role + '"}',
-                hx_target="#flow-diffs-body",
-                hx_swap="outerHTML",
+                **flow_diffs_body_swap_attrs(),
             ),
             Div(
                 Div(t(title_key), style="font-weight:600;color:#0F172A"),

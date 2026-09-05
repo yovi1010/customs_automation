@@ -49,10 +49,12 @@ from app.pages.batch_flow.scan import (
     aggregate_scan_documents,
     build_scan_view,
     document_type_label,
+    humanize_fact_value,
     merge_filename_type_hints,
     render_flow_scan_page,
     render_scan_list_panel,
     scan_completed_files_have_types,
+    split_scan_facts,
     source_filename,
 )
 from app.pages.batch_flow.ui import FLOW_CSS, flow_busy_overlay, flow_stepper
@@ -67,6 +69,15 @@ from app.routes.batch_review_surface import (
 )
 from customs_assistant.batch.document_intelligence.approval_gate import (
     build_material_approval_gate,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    CountryDeclarationFacts,
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    InvoiceDeclarationFacts,
+    PackageDeclarationFacts,
+    PartyDeclarationFacts,
 )
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     ComparisonFieldStatus,
@@ -607,9 +618,9 @@ def test_scan_previews_suggested_values_including_mismatches() -> None:
         job=job,
         matrix=matrix,
     )
-    assert ("Party Buyer", "Buyer Ltd") in view.facts
-    assert ("Invoice Total_Amount", "25712.50 EUR") in view.facts
-    assert all("adress" not in value.casefold() for _, value in view.facts)
+    assert ("party.buyer", "Party Buyer", "Buyer Ltd") in view.facts
+    assert ("invoice.total_amount", "Invoice Total_Amount", "25712.50 EUR") in view.facts
+    assert all("adress" not in value.casefold() for _, _, value in view.facts)
 
 
 def test_scan_validation_block_with_bundle_opens_diffs() -> None:
@@ -725,6 +736,8 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
     assert "<details" in html.lower()
     assert "Origin is saved for the draft." not in html
     assert 'hx-post="/batch/flow/job-9/diffs/pick"' in html
+    assert 'hx-select="#flow-diffs-body"' in html
+    assert 'hx-sync="#flow-diffs-body:abort"' in html
     assert "country.origin_country" in html
     assert "disabled" in html
     origin_start = html.rfind("<input", 0, html.find('placeholder="TR"'))
@@ -736,6 +749,7 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
     assert "change, blur" not in origin_input
     assert 'hx-swap="none"' in origin_input
     assert 'hx-target="#flow-diffs-body"' not in origin_input
+    assert 'hx-select="#flow-diffs-body"' not in origin_input
     assert "hx-preserve" not in origin_input
     assert 'name="origin_country"' in origin_input or "origin_country" in origin_input
     assert "ISO country" in html
@@ -1594,6 +1608,44 @@ def test_diffs_get_initializes_snapshot_and_pick_keeps_body(monkeypatch) -> None
     assert stored.packet_snapshot_ledger.snapshots
 
 
+def test_diffs_empty_pick_rerenders_body_instead_of_204(monkeypatch) -> None:
+    """An empty radio value must not 204-swap #flow-diffs-body into a blank page."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    set_lang("en")
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    job = BatchJob(
+        job_id="flow-diffs-empty-1",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        document_validation_report=fixture.validation_report,
+        error=(
+            "Packet validation needs reviewer confirmation before customs "
+            "decisions can start."
+        ),
+    )
+
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        pick = client.post(
+            f"/batch/flow/{job.job_id}/diffs/pick",
+            data={"field_key": "party.seller", "value": ""},
+        )
+
+    assert pick.status_code == 200
+    assert 'id="flow-diffs-body"' in pick.text
+    assert "<html" not in pick.text.casefold()
+
+
 def test_draft_banners_and_lodging_warn_when_office_empty() -> None:
     """Happy-path, resolved, flagged, and lodging-empty banners are distinct."""
 
@@ -2078,9 +2130,437 @@ def test_scan_finalizing_uses_extracting_copy() -> None:
     assert "Extracting facts and reconciling documents" in html
     assert "OCR and analysis" not in html
     assert "The agent is working. You can watch each step." not in html
+    assert html.count("Extracting facts and reconciling documents") < 4
     assert "flow-spinner" in html
-    assert "flow-doc-state is-processing" in html
-    assert "flow-progress" not in html
+    assert "flow-wait-status" in html
+    assert "flow-extracted-card" in html
+    assert html.count("flow-fact-row") >= 5
+    assert "flow-btn-primary" not in html
+    assert "To differences" not in html
+    footer = html[html.rfind('class="flow-footer-bar"') :]
+    assert "flow-spinner" not in footer
+    assert "Gross weight" not in html
+    assert "Core details" in html
+
+
+def test_scan_finalizing_empty_facts_shows_core_skeletons() -> None:
+    """Wait screen always shows five core rows and no invented specifics."""
+
+    set_lang("en")
+    html = to_xml(
+        render_scan_list_panel(
+            ScanView(
+                phase="finalizing",
+                job_id="scan-skel",
+                documents=(
+                    ScanDocumentRow(
+                        filename="invoice.pdf",
+                        file_id=1,
+                        status="done",
+                        type_value="commercial_invoice",
+                        type_label="Commercial invoice",
+                    ),
+                ),
+                done_count=1,
+                total_count=1,
+            )
+        )
+    )
+    assert "flow-extracted-card" in html
+    assert html.count("flow-fact-row") >= 8
+    assert "Invoice number" in html
+    assert "Invoice date" in html
+    assert "Gross weight" not in html
+    assert "Net weight" not in html
+    assert "flow-btn-primary" not in html
+    assert "disabled" not in html or "flow-type-select" in html
+
+
+def test_humanize_fact_value_prefers_raw_invoice_date() -> None:
+    """Parser date dicts and stringified dicts must show the printed date."""
+
+    payload = {
+        "raw_date": "09.02.2024",
+        "parsed_date": "2024-02-09",
+        "status": "parsed",
+        "requires_confirmation": False,
+    }
+    assert humanize_fact_value(payload) == "09.02.2024"
+    assert humanize_fact_value(str(payload)) == "09.02.2024"
+    assert "raw_date" not in humanize_fact_value(str(payload))
+
+
+def test_scan_wait_projects_bundle_facts_without_matrix() -> None:
+    """Wait polling must fill core rows from valued declaration facts."""
+
+    set_lang("en")
+    facts = DeclarationFactBundle(
+        invoice=InvoiceDeclarationFacts(
+            invoice_number=DeclarationFact(
+                key="invoice.invoice_number",
+                category=DeclarationFactCategory.INVOICE,
+                value="INV-08421",
+                label="Invoice number",
+            ),
+            invoice_date=DeclarationFact(
+                key="invoice.invoice_date",
+                category=DeclarationFactCategory.INVOICE,
+                value={
+                    "raw_date": "09.02.2024",
+                    "parsed_date": "2024-02-09",
+                    "status": "parsed",
+                    "requires_confirmation": False,
+                },
+                label="Invoice date",
+            ),
+        ),
+        parties=PartyDeclarationFacts(
+            seller=DeclarationFact(
+                key="party.seller",
+                category=DeclarationFactCategory.PARTY,
+                value="Nordstahl GmbH",
+                label="Seller",
+            ),
+            buyer=DeclarationFact(
+                key="party.buyer",
+                category=DeclarationFactCategory.PARTY,
+                value="Balkan Trade EOOD",
+                label="Buyer",
+            ),
+        ),
+        countries=CountryDeclarationFacts(
+            origin_country=DeclarationFact(
+                key="country.origin_country",
+                category=DeclarationFactCategory.COUNTRY,
+                value="TR",
+                label="Origin",
+            ),
+        ),
+        packages=PackageDeclarationFacts(
+            gross_weight=DeclarationFact(
+                key="package.gross_weight",
+                category=DeclarationFactCategory.PACKAGE,
+                value="12800 kg",
+                label="Gross weight",
+            ),
+        ),
+    )
+    job = SimpleNamespace(
+        job_id="facts-wait",
+        status=SimpleNamespace(value=JobStatus.PROCESSING.value),
+        document_bundle=SimpleNamespace(documents=(), declaration_facts=facts),
+        error=None,
+    )
+    view = build_scan_view(
+        ocr_files=(("invoice.pdf", "completed", True),),
+        job=job,
+        matrix=None,
+    )
+    by_key = {key: value for key, _label, value in view.facts}
+    assert view.phase == "finalizing"
+    assert by_key["invoice.invoice_number"] == "INV-08421"
+    assert by_key["invoice.invoice_date"] == "09.02.2024"
+    assert by_key["party.seller"] == "Nordstahl GmbH"
+    assert by_key["package.gross_weight"] == "12800 kg"
+    html = to_xml(render_scan_list_panel(view))
+    assert "INV-08421" in html
+    assert "09.02.2024" in html
+    assert "raw_date" not in html
+    assert "5 facts extracted" in html or "6 facts extracted" in html
+
+
+def test_scan_wait_overlays_bundle_onto_empty_matrix_fields() -> None:
+    """Matrix labels stay; bundle values fill rows the checklist has not valued yet."""
+
+    set_lang("en")
+    facts = DeclarationFactBundle(
+        invoice=InvoiceDeclarationFacts(
+            invoice_number=DeclarationFact(
+                key="invoice.invoice_number",
+                category=DeclarationFactCategory.INVOICE,
+                value="INV-08421",
+            ),
+        ),
+    )
+    matrix = _matrix(
+        _field("invoice.invoice_number", ComparisonFieldStatus.MISSING, required=False),
+        _field(
+            "party.seller",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="Nordstahl GmbH",
+        ),
+    )
+    job = SimpleNamespace(
+        job_id="facts-overlay",
+        status=SimpleNamespace(value=JobStatus.PROCESSING.value),
+        document_bundle=SimpleNamespace(documents=(), declaration_facts=facts),
+        error=None,
+    )
+    view = build_scan_view(
+        ocr_files=(("invoice.pdf", "completed", True),),
+        job=job,
+        matrix=matrix,
+    )
+    by_key = {key: (label, value) for key, label, value in view.facts}
+    assert by_key["invoice.invoice_number"][1] == "INV-08421"
+    assert by_key["invoice.invoice_number"][0] == "Invoice Invoice_Number"
+    assert by_key["party.seller"][1] == "Nordstahl GmbH"
+
+
+def test_scan_wait_projects_preview_bundles_before_job_bundle() -> None:
+    """OCR/finalization caches must fill the extracted panel before attach."""
+
+    set_lang("en")
+    facts = DeclarationFactBundle(
+        invoice=InvoiceDeclarationFacts(
+            invoice_number=DeclarationFact(
+                key="invoice.invoice_number",
+                category=DeclarationFactCategory.INVOICE,
+                value="PAT2024000000118",
+            ),
+            invoice_date=DeclarationFact(
+                key="invoice.invoice_date",
+                category=DeclarationFactCategory.INVOICE,
+                value={
+                    "raw_date": "09.02.2024",
+                    "parsed_date": "2024-02-09",
+                    "status": "parsed",
+                    "requires_confirmation": False,
+                },
+            ),
+        ),
+        parties=PartyDeclarationFacts(
+            seller=DeclarationFact(
+                key="party.seller",
+                category=DeclarationFactCategory.PARTY,
+                value="PLASMAR PLASTIK",
+            ),
+        ),
+        packages=PackageDeclarationFacts(
+            package_count=DeclarationFact(
+                key="package.package_count",
+                category=DeclarationFactCategory.PACKAGE,
+                value="935",
+            ),
+        ),
+    )
+    job = SimpleNamespace(
+        job_id="preview-wait",
+        status=SimpleNamespace(value=JobStatus.PROCESSING.value),
+        document_bundle=None,
+        error=None,
+    )
+    view = build_scan_view(
+        ocr_files=(("commercial_invoice.pdf", "completed", True),),
+        job=job,
+        matrix=None,
+        preview_bundles=(SimpleNamespace(declaration_facts=facts),),
+    )
+    by_key = {key: value for key, _label, value in view.facts}
+    assert view.phase == "finalizing"
+    assert by_key["invoice.invoice_number"] == "PAT2024000000118"
+    assert by_key["invoice.invoice_date"] == "09.02.2024"
+    assert by_key["party.seller"] == "PLASMAR PLASTIK"
+    assert by_key["package.package_count"] == "935"
+    html = to_xml(render_scan_list_panel(view))
+    assert "PAT2024000000118" in html
+    assert "0 facts extracted" not in html
+
+
+def test_scan_deciding_fills_core_and_weight_in_specifics() -> None:
+    """Goods facts fill the core bucket; weight stays in specifics."""
+
+    set_lang("en")
+    facts = (
+        ("invoice.invoice_number", "Invoice number", "INV-08421"),
+        ("party.seller", "Consignor / Seller", "Nordstahl GmbH"),
+        ("party.buyer", "Consignee / Buyer", "Balkan Trade EOOD"),
+        ("country.origin_country", "Country of origin", "TR"),
+        ("invoice.total_amount", "Invoice total", "42180.00 EUR"),
+        ("package.gross_weight", "Gross weight", "12800 kg"),
+    )
+    html = to_xml(
+        render_scan_list_panel(
+            ScanView(
+                phase="deciding",
+                job_id="scan-goods",
+                facts=facts,
+                documents=(
+                    ScanDocumentRow(
+                        filename="invoice.pdf",
+                        file_id=1,
+                        status="done",
+                        type_value="commercial_invoice",
+                        type_label="Commercial invoice",
+                    ),
+                ),
+                done_count=1,
+                total_count=1,
+            )
+        )
+    )
+    core, specifics = split_scan_facts(facts)
+    assert [row[0] for row in core] == [
+        "invoice.invoice_number",
+        "invoice.invoice_date",
+        "party.seller",
+        "party.buyer",
+        "country.origin_country",
+    ]
+    assert core[0][2] == "INV-08421"
+    assert core[1][2] == ""
+    spec_keys = {key for key, _label, _value in specifics}
+    assert spec_keys == {"invoice.total_amount", "package.gross_weight"}
+    assert "INV-08421" in html
+    assert "Nordstahl GmbH" in html
+    assert "12800 kg" in html
+    assert "6 facts extracted" in html
+    assert "Shipment specifics" in html
+    assert "flow-btn-primary" not in html
+    core_html = html.split("Shipment specifics", 1)[0]
+    specifics_html = html.split("Shipment specifics", 1)[1]
+    assert "Gross weight" not in core_html
+    assert "Gross weight" in specifics_html
+
+
+def test_scan_services_facts_omit_blank_weight() -> None:
+    """Services packets must not invent gross or net weight rows."""
+
+    set_lang("en")
+    facts = (
+        ("invoice.total_amount", "Invoice total", "1800.00 EUR"),
+        ("currency.transaction_currency", "Currency", "EUR"),
+    )
+    html = to_xml(
+        render_scan_list_panel(
+            ScanView(
+                phase="deciding",
+                job_id="scan-services",
+                facts=facts,
+                documents=(
+                    ScanDocumentRow(
+                        filename="service_invoice.pdf",
+                        file_id=2,
+                        status="done",
+                        type_value="service_invoice",
+                        type_label="Service invoice",
+                    ),
+                ),
+                done_count=1,
+                total_count=1,
+            )
+        )
+    )
+    assert "1800.00 EUR" in html
+    assert "Gross weight" not in html
+    assert "Net weight" not in html
+    assert "2 facts extracted" in html
+
+
+def test_scan_ready_diffs_reveals_continue() -> None:
+    """When extraction is ready the existing Continue control appears enabled."""
+
+    set_lang("en")
+    html = to_xml(
+        render_scan_list_panel(
+            ScanView(
+                phase="ready_diffs",
+                job_id="scan-ready",
+                documents=(
+                    ScanDocumentRow(
+                        filename="invoice.pdf",
+                        file_id=1,
+                        status="done",
+                        type_value="commercial_invoice",
+                        type_label="Commercial invoice",
+                    ),
+                ),
+                done_count=1,
+                total_count=1,
+                diff_count=1,
+            )
+        )
+    )
+    assert "To differences" in html
+    assert 'hx-post="/batch/flow/scan-ready/scan/continue"' in html
+    continue_btn = html.split("To differences", 1)[0]
+    continue_btn = continue_btn[continue_btn.rfind("<button") :]
+    assert " disabled" not in continue_btn
+    assert "Documents classified" in html
+    assert "flow-extracted-card" in html
+    assert "flow-tip" not in html
+
+
+def test_scan_view_includes_optional_invoice_number() -> None:
+    """Invoice number is displayable even though the matrix field is optional."""
+
+    set_lang("en")
+    matrix = _matrix(
+        _field(
+            "invoice.invoice_number",
+            ComparisonFieldStatus.MATCH,
+            required=False,
+            agreed_value="INV-08421",
+        ),
+        _field(
+            "party.buyer",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="Buyer Ltd",
+        ),
+    )
+    job = SimpleNamespace(
+        job_id="inv-num",
+        status=SimpleNamespace(value=JobStatus.PROCESSING.value),
+        document_bundle=SimpleNamespace(documents=(), declaration_facts=None),
+        error=None,
+    )
+    view = build_scan_view(
+        ocr_files=(("commercial_invoice.pdf", "completed", True),),
+        job=job,
+        matrix=matrix,
+    )
+    assert view.phase == "deciding"
+    assert ("invoice.invoice_number", "Invoice Invoice_Number", "INV-08421") in view.facts
+
+
+def test_scan_extracted_panel_uses_bulgarian_matrix_labels() -> None:
+    """Extracted rows must use label_bg, not English field keys."""
+
+    set_lang("bg")
+    matrix = _matrix(
+        _field(
+            "party.seller",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="Nordstahl GmbH",
+        ),
+        _field(
+            "package.gross_weight",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="12800 kg",
+        ),
+    )
+    matrix.fields[0].label_bg = "Изпращач / Продавач"
+    matrix.fields[0].label_en = "Consignor / Seller"
+    matrix.fields[1].label_bg = "Бруто тегло"
+    matrix.fields[1].label_en = "Gross weight"
+    job = SimpleNamespace(
+        job_id="bg-facts",
+        status=SimpleNamespace(value=JobStatus.PROCESSING.value),
+        document_bundle=SimpleNamespace(documents=(), declaration_facts=None),
+        error=None,
+    )
+    view = build_scan_view(
+        ocr_files=(("invoice.pdf", "completed", True),),
+        job=job,
+        matrix=matrix,
+    )
+    html = to_xml(render_scan_list_panel(view))
+    assert ("party.seller", "Изпращач / Продавач", "Nordstahl GmbH") in view.facts
+    assert "Изпращач / Продавач" in html
+    assert "Бруто тегло" in html
+    assert "party.seller" not in html
+    assert "Consignor / Seller" not in html
+    set_lang("en")
 
 
 def test_diffs_option_notes_are_localized() -> None:
@@ -2254,12 +2734,16 @@ def test_type_select_uses_one_custom_chevron_and_scan_does_not_stretch() -> None
     assert "appearance: auto" not in FLOW_CSS
     assert FLOW_CSS.count("background-image: url(") == 1
     assert "padding-inline-end: 22px !important" in FLOW_CSS
-    assert ".flow-footer-bar { position: static;" in FLOW_CSS
+    assert (
+        ".flow-footer-bar { position: sticky; bottom: 0; flex: 0 0 auto;"
+        in FLOW_CSS
+    )
     assert "html:has(#flow-root)" in FLOW_CSS
     assert "main:has(#flow-root)" in FLOW_CSS
     assert "min-height: 0 !important" in FLOW_CSS
     assert ".flow-pending { min-height: 0;" in FLOW_CSS
     assert "calc(100vh - 220px)" not in FLOW_CSS
+    assert "flex: none !important" not in FLOW_CSS
 
 
 def test_unknown_certificate_of_origin_filename_is_not_left_undefined() -> None:
@@ -2358,7 +2842,7 @@ def test_reextracting_scan_keeps_classified_copy() -> None:
     assert "Documents classified" in html
     assert "The agent is reading the packet" not in html
     assert "Extracting facts and reconciling documents" not in html
-    assert 'hx-get="/batch/flow/scan/list"' in html
+    assert "/batch/flow/scan/list?job_id=reextract-keep-ui" in html
     continue_btn = html.split("To differences", 1)[0]
     continue_btn = continue_btn[continue_btn.rfind("<button") :]
     assert " disabled" in continue_btn or 'disabled="True"' in continue_btn
@@ -2587,6 +3071,7 @@ def test_ready_types_enables_continue_when_every_file_has_a_type() -> None:
     continue_btn = continue_btn[continue_btn.rfind("<button") :]
     assert " disabled" not in continue_btn
     assert 'disabled="True"' not in continue_btn
+    assert 'hx-sync="#flow-scan-panel:abort"' in continue_btn
     assert "/batch/flow/file/1/type" in html
     assert "Extracting facts and reconciling documents" not in html
 
@@ -2666,8 +3151,184 @@ def test_scan_confirm_starts_finalization(monkeypatch: pytest.MonkeyPatch) -> No
     assert started == ["job-new"]
     assert response.status_code == 200
     assert 'id="flow-scan-panel"' in response.text
-    assert 'hx-get="/batch/flow/scan/list"' in response.text
+    assert 'hx-get="/batch/flow/scan/list?job_id=job-new"' in response.text
     assert "flow-spinner" in response.text
+
+
+def test_scan_confirm_button_aborts_in_flight_panel_poll() -> None:
+    """Confirm must cancel a stale /scan/list swap so types cannot flash back."""
+
+    set_lang("en")
+    html = to_xml(
+        render_scan_list_panel(
+            ScanView(
+                phase="ready_types",
+                documents=(
+                    ScanDocumentRow(
+                        filename="commercial_invoice.pdf",
+                        file_id=1,
+                        status="done",
+                        type_value="commercial_invoice",
+                        type_label="Commercial invoice",
+                    ),
+                ),
+                done_count=1,
+                total_count=1,
+            )
+        )
+    )
+    idx = html.find('hx-post="/batch/flow/scan/confirm"')
+    assert idx != -1
+    start = html.rfind("<button", 0, idx)
+    end = html.find(">", idx)
+    confirm = html[start:end]
+    assert 'hx-sync="#flow-scan-panel:abort"' in confirm
+    assert 'hx-select="#flow-scan-panel"' in confirm
+
+
+def test_scan_poll_replaces_overlapping_list_requests() -> None:
+    """OCR and wait polls must drop an older /scan/list before it can overwrite."""
+
+    set_lang("en")
+    ocr_html = to_xml(
+        render_scan_list_panel(
+            ScanView(
+                phase="ocr",
+                documents=(
+                    ScanDocumentRow(
+                        filename="commercial_invoice.pdf",
+                        file_id=1,
+                        status="scanning",
+                    ),
+                ),
+                done_count=0,
+                total_count=1,
+            )
+        )
+    )
+    wait_html = to_xml(
+        render_scan_list_panel(
+            ScanView(
+                phase="finalizing",
+                job_id="job-wait",
+                documents=(
+                    ScanDocumentRow(
+                        filename="commercial_invoice.pdf",
+                        file_id=1,
+                        status="done",
+                        type_value="commercial_invoice",
+                    ),
+                ),
+                done_count=1,
+                total_count=1,
+            )
+        )
+    )
+    assert 'hx-get="/batch/flow/scan/list"' in ocr_html
+    assert 'hx-sync="this:replace"' in ocr_html
+    assert 'hx-get="/batch/flow/scan/list?job_id=job-wait"' in wait_html
+    assert 'hx-sync="this:replace"' in wait_html
+
+
+def test_reserved_job_id_stays_on_wait_when_job_object_is_missing() -> None:
+    """A session job id must keep Scan on wait instead of flashing type confirm."""
+
+    set_lang("en")
+    view = build_scan_view(
+        ocr_files=((1, "commercial_invoice.pdf", "completed", True),),
+        job=None,
+        matrix=None,
+        reserved_job_id="job-reserved",
+    )
+    assert view.phase == "finalizing"
+    assert view.job_id == "job-reserved"
+    assert view.terminal is False
+    html = to_xml(render_scan_list_panel(view))
+    assert "Extracting shipment facts" in html
+    assert "Documents classified" not in html
+    assert 'hx-post="/batch/flow/scan/confirm"' not in html
+    assert 'hx-get="/batch/flow/scan/list?job_id=job-reserved"' in html
+    assert "flow-spinner" in html
+
+
+def test_scan_view_keeps_wait_when_reserved_job_lookup_misses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Polling after Confirm must not return the types screen if the job is not visible yet."""
+
+    import app.main as app_main
+
+    files = [{"id": 11, "filename": "commercial_invoice.pdf", "is_primary": True}]
+    completed = app_main.OcrExecutionStatus.COMPLETED
+    monkeypatch.setattr(
+        app_main,
+        "_ocr_execution_state",
+        {11: SimpleNamespace(status=completed)},
+    )
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._ocr_file_states",
+        lambda _appmain, _files: (
+            (11, "commercial_invoice.pdf", "completed", True),
+        ),
+    )
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._flow_job",
+        lambda _session, _job_id: None,
+    )
+
+    view = _scan_view({"session_id": "sess-1", "flow_job_id": "job-ghost"})
+
+    assert view.phase == "finalizing"
+    assert view.job_id == "job-ghost"
+
+
+def test_scan_list_poll_query_keeps_wait_when_session_lost_job_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wait polls carry job_id so a dropped session key cannot restore type confirm."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    set_lang("en")
+    files = [{"id": 11, "filename": "commercial_invoice.pdf", "is_primary": True}]
+    completed = app_main.OcrExecutionStatus.COMPLETED
+    monkeypatch.setattr(
+        app_main,
+        "_ocr_execution_state",
+        {11: SimpleNamespace(status=completed)},
+    )
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._ocr_file_states",
+        lambda _appmain, _files: (
+            (11, "commercial_invoice.pdf", "completed", True),
+        ),
+    )
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._flow_job",
+        lambda _session, _job_id: None,
+    )
+
+    with TestClient(app_main.app) as client:
+        types_response = client.get(
+            "/batch/flow/scan/list",
+            headers={"HX-Request": "true"},
+        )
+    with TestClient(app_main.app) as client:
+        wait_response = client.get(
+            "/batch/flow/scan/list?job_id=job-ghost",
+            headers={"HX-Request": "true"},
+        )
+
+    assert types_response.status_code == 200
+    assert 'hx-post="/batch/flow/scan/confirm"' in types_response.text
+    assert "flow-spinner" not in types_response.text
+    assert wait_response.status_code == 200
+    assert "flow-spinner" in wait_response.text
+    assert 'hx-post="/batch/flow/scan/confirm"' not in wait_response.text
+    assert "flow-wait-grid" in wait_response.text
 
 
 @pytest.mark.parametrize(

@@ -118,6 +118,18 @@ def _session_id(session) -> str:
     return str(session.get("session_id") or "")
 
 
+def _remember_flow_job_id(session, requested: str) -> None:
+    """Keep a poll-provided job id when the session cookie dropped it."""
+
+    job_id = str(requested or "").strip()
+    if not job_id:
+        return
+    current = str(session.get(_FLOW_JOB_SESSION_KEY) or "").strip()
+    if current and current != job_id:
+        return
+    session[_FLOW_JOB_SESSION_KEY] = job_id
+
+
 def _session_files(session) -> list[dict[str, object]]:
     appmain = _appmain()
     return list(appmain.get_session_batch_files(_session_id(session)))
@@ -202,6 +214,12 @@ def _hx_diffs_error_response(content: object) -> Response:
             "HX-Push-Url": "false",
         },
     )
+
+
+def _hx_diffs_body_fragment(content: object) -> Response:
+    """Return a Diffs body fragment FastHTML will not wrap in a full HTML page."""
+
+    return Response(content=to_xml(content), media_type="text/html")
 
 
 def _scan_continue_redirect(job_id: str, next_step: str) -> Response:
@@ -609,6 +627,8 @@ def _scan_view(session, *, error_message: str = "") -> ScanView:
         )
     if job is not None:
         job_id = job.job_id
+    file_ids = tuple(file_id for file_id, *_rest in ocr_files if isinstance(file_id, int))
+    preview_bundles = appmain.cached_scan_preview_bundles(file_ids, job_id)
     reextracting = False
     if job_id:
         with _scan_reextract_lock:
@@ -623,6 +643,8 @@ def _scan_view(session, *, error_message: str = "") -> ScanView:
         file_type_overrides=file_type_overrides,
         reextracting=reextracting,
         error_message=error_message,
+        reserved_job_id=job_id if job is None else "",
+        preview_bundles=preview_bundles,
     )
 
 
@@ -1111,7 +1133,8 @@ def register_batch_flow_routes(rt) -> None:
         return render_scan_log_panel(_scan_view(session))
 
     @rt("/batch/flow/scan/list")
-    async def get(session):
+    async def get(session, job_id: str = ""):
+        _remember_flow_job_id(session, job_id or "")
         job_id = str(session.get(_FLOW_JOB_SESSION_KEY) or "")
         if job_id:
             with _scan_reextract_lock:
@@ -1132,6 +1155,11 @@ def register_batch_flow_routes(rt) -> None:
                     _scan_view(session, error_message=t(error_key))
                 )
         view = _scan_view(session)
+        if view.phase == "ready_types":
+            _logger.info(
+                "flow.scan.list.types_phase has_session_job=%s",
+                bool(session.get(_FLOW_JOB_SESSION_KEY)),
+            )
         return render_scan_list_panel(view)
 
     @rt("/batch/flow/file/{file_id}/type")
@@ -1215,7 +1243,12 @@ def register_batch_flow_routes(rt) -> None:
             value = origin_typed.upper()
             origin_typed = value
         if not value.strip():
-            return Response(status_code=204)
+            matrix = comparison_matrix_for_job(job)
+            return _hx_diffs_body_fragment(
+                render_flow_diffs_body(
+                    job_id, matrix, _unknown_document_cards(job)
+                )
+            )
         had_snapshot = _had_flow_snapshot(job)
         if not _ensure_flow_review_state(job):
             matrix = comparison_matrix_for_job(job)
@@ -1228,11 +1261,13 @@ def register_batch_flow_routes(rt) -> None:
                     ),
                     media_type="text/html",
                 )
-            return render_flow_diffs_body(
-                job_id,
-                matrix,
-                _unknown_document_cards(job),
-                error_message=t("flow.error_review_pending"),
+            return _hx_diffs_body_fragment(
+                render_flow_diffs_body(
+                    job_id,
+                    matrix,
+                    _unknown_document_cards(job),
+                    error_message=t("flow.error_review_pending"),
+                )
             )
         _persist_initialized_flow_review_state(
             appmain, job, had_snapshot=had_snapshot
@@ -1271,11 +1306,13 @@ def register_batch_flow_routes(rt) -> None:
                     media_type="text/html",
                 )
             matrix = comparison_matrix_for_job(job)
-            return render_flow_diffs_body(
-                job_id,
-                matrix,
-                _unknown_document_cards(job),
-                error_message=_flow_review_error_message(exc),
+            return _hx_diffs_body_fragment(
+                render_flow_diffs_body(
+                    job_id,
+                    matrix,
+                    _unknown_document_cards(job),
+                    error_message=_flow_review_error_message(exc),
+                )
             )
         if appended:
             appmain.batch_processor.save_reviewed_job(
@@ -1290,7 +1327,9 @@ def register_batch_flow_routes(rt) -> None:
                 origin_pick_status_partial(job_id, matrix),
                 media_type="text/html",
             )
-        return render_flow_diffs_body(job_id, matrix, _unknown_document_cards(job))
+        return _hx_diffs_body_fragment(
+            render_flow_diffs_body(job_id, matrix, _unknown_document_cards(job))
+        )
 
     @rt("/batch/flow/{job_id}/document/{document_id}/role")
     async def post(request, job_id: str, document_id: str, session):
@@ -1318,11 +1357,13 @@ def register_batch_flow_routes(rt) -> None:
             )
         except ValueError as exc:
             matrix = comparison_matrix_for_job(job)
-            return render_flow_diffs_body(
-                job_id,
-                matrix,
-                _unknown_document_cards(job),
-                error_message=_flow_review_error_message(exc),
+            return _hx_diffs_body_fragment(
+                render_flow_diffs_body(
+                    job_id,
+                    matrix,
+                    _unknown_document_cards(job),
+                    error_message=_flow_review_error_message(exc),
+                )
             )
         if appended:
             appmain.batch_processor.save_reviewed_job(
@@ -1330,7 +1371,9 @@ def register_batch_flow_routes(rt) -> None:
             )
             job = _flow_job(session, job_id) or job
         matrix = comparison_matrix_for_job(job)
-        return render_flow_diffs_body(job_id, matrix, _unknown_document_cards(job))
+        return _hx_diffs_body_fragment(
+            render_flow_diffs_body(job_id, matrix, _unknown_document_cards(job))
+        )
 
     @rt("/batch/flow/{job_id}/document/{document_id}/type")
     async def post(request, job_id: str, document_id: str, session):

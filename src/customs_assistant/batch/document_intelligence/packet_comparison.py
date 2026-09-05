@@ -304,6 +304,40 @@ _NON_COMPARABLE_CURRENCY_OPTION_TYPES = {
     DocumentType.CUSTOMS_VALUE_DECLARATION,
     DocumentType.PAYMENT_ORDER,
 }
+_MARKS_RANGE_PACKAGE_TYPES = frozenset(
+    {
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+        DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        DocumentType.PROOF_OF_ORIGIN,
+    }
+)
+_PACKAGE_MARKS_RANGE_RE = re.compile(
+    r"(?<!\d)(\d{1,6})\s*[-–—]\s*(\d{1,6})(?!\d)"
+)
+
+
+def _is_marks_range_package_observation(observation: _FactObservation) -> bool:
+    """Return True when an origin-certificate count is a marks range like 1-935."""
+
+    if observation.source_document_type not in _MARKS_RANGE_PACKAGE_TYPES:
+        return False
+    blob = f"{observation.value} {observation.excerpt}"
+    match = _PACKAGE_MARKS_RANGE_RE.search(str(blob))
+    if match is None:
+        return False
+    start = int(match.group(1))
+    end = int(match.group(2))
+    if end <= start:
+        return False
+    amount = _decimal_from_value(observation.value)
+    if amount is None:
+        return True
+    try:
+        return int(amount) == start
+    except (TypeError, ValueError):
+        return True
 
 
 def _clean_party_display(value: object) -> str:
@@ -672,6 +706,8 @@ def _observation_usable_for_spec(
         return observation.source_document_type not in _NON_COMPARABLE_PARTY_OPTION_TYPES
     if spec.field_key == "currency.transaction_currency":
         return observation.source_document_type not in _NON_COMPARABLE_CURRENCY_OPTION_TYPES
+    if spec.field_key == "package.package_count":
+        return not _is_marks_range_package_observation(observation)
     return True
 
 
