@@ -43,7 +43,7 @@ def test_origin_override_looks_up_duty_for_current_taric(
     monkeypatch.setattr(app_main, "batch_processor", processor)
     calls: list[tuple[str, str]] = []
 
-    async def fake_refresh(item, *, duty_service=None):
+    async def fake_refresh(item, *, duty_service=None, **_kwargs):
         calls.append((str(item.taric_code), str(item.origin_country)))
         item.duty_rate = 6.5
         item.duty_amount = 1671.31
@@ -85,7 +85,7 @@ def test_taric_override_looks_up_duty_for_current_origin(monkeypatch) -> None:
     monkeypatch.setattr(app_main, "batch_processor", processor)
     calls: list[tuple[str, str]] = []
 
-    async def fake_refresh(item, *, duty_service=None):
+    async def fake_refresh(item, *, duty_service=None, **_kwargs):
         calls.append((str(item.taric_code), str(item.origin_country)))
         item.duty_rate = 5.5
         item.duty_amount = 1414.19
@@ -114,6 +114,46 @@ def test_taric_override_looks_up_duty_for_current_origin(monkeypatch) -> None:
     assert stored.items[0].duty_rate == 5.5
 
 
+def test_taric_override_stores_zero_rate_for_new_code(monkeypatch) -> None:
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    calls: list[tuple[str, str]] = []
+
+    async def fake_refresh(item, *, duty_service=None, **_kwargs):
+        calls.append((str(item.taric_code), str(item.origin_country)))
+        item.duty_rate = 0.0
+        item.duty_amount = 0.0
+
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes.refresh_line_duty_from_taric",
+        fake_refresh,
+    )
+    job = _complete_job("flow-duty-taric-zero")
+
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        response = client.post(
+            f"/batch/flow/{job.job_id}/line/1/override",
+            data={"kind": "taric", "value": "8703809000"},
+        )
+        stored = processor.get_job(
+            job.job_id, owner_id=job.owner_id, tenant_id="default"
+        )
+
+    assert response.status_code == 200
+    assert calls == [("8703809000", "DE")]
+    assert stored is not None
+    assert stored.items[0].taric_code == "8703809000"
+    assert stored.items[0].duty_rate == 0.0
+    assert 'value="0"' in response.text
+
+
 def test_manual_duty_percent_saves_without_taric_lookup(monkeypatch) -> None:
     import app.main as app_main
     from starlette.testclient import TestClient
@@ -123,7 +163,7 @@ def test_manual_duty_percent_saves_without_taric_lookup(monkeypatch) -> None:
     processor = BatchProcessor()
     monkeypatch.setattr(app_main, "batch_processor", processor)
 
-    async def fail_if_called(item, *, duty_service=None):
+    async def fail_if_called(item, *, duty_service=None, **_kwargs):
         raise AssertionError("manual percent must not call TARIC")
 
     monkeypatch.setattr(
@@ -160,7 +200,7 @@ def test_value_override_recomputes_amount_from_existing_rate(monkeypatch) -> Non
     processor = BatchProcessor()
     monkeypatch.setattr(app_main, "batch_processor", processor)
 
-    async def fail_if_called(item, *, duty_service=None):
+    async def fail_if_called(item, *, duty_service=None, **_kwargs):
         raise AssertionError("value edits must not call TARIC")
 
     monkeypatch.setattr(

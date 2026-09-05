@@ -44,10 +44,10 @@ from customs_assistant.batch.document_intelligence.primary_pinning import (
     filenames_match_upload,
 )
 
-ScanPhase = str  # "ocr" | "finalizing" | "deciding" | "ready_diffs" | "ready_draft" | "blocked_ocr" | "blocked"
+ScanPhase = str  # "ocr" | "ready_types" | "finalizing" | "deciding" | "ready_diffs" | "ready_draft" | "blocked_ocr" | "blocked"
 
 _TERMINAL_PHASES: frozenset[str] = frozenset(
-    {"ready_diffs", "ready_draft", "blocked_ocr", "blocked"}
+    {"ready_types", "ready_diffs", "ready_draft", "blocked_ocr", "blocked"}
 )
 
 _OCR_DONE = frozenset({"completed"})
@@ -66,6 +66,7 @@ FLOW_SCAN_TYPE_VALUES: tuple[str, ...] = (
     "certificate_of_origin",
     "certificate_of_analysis",
     "inspection_certificate",
+    "other",
     "unknown",
 )
 
@@ -84,6 +85,8 @@ _FILENAME_TYPE_HINTS: tuple[tuple[str, str], ...] = (
     ("a_tr", "atr_movement_certificate"),
     ("atr", "atr_movement_certificate"),
     ("cmr", "cmr"),
+    ("service_invoice", "service_invoice"),
+    ("custom_import_inv", "service_invoice"),
 )
 
 
@@ -260,14 +263,21 @@ def merge_filename_type_hints(
     return merged
 
 
-def _apply_type_override(
-    row: ScanDocumentRow,
-    overrides: dict[str, str],
-) -> ScanDocumentRow:
-    overlay = str(overrides.get(row.document_id, "") or "").strip()
-    if not overlay:
+def scan_completed_files_have_types(view: ScanView) -> bool:
+    """Return whether every OCR-complete file has a classified type."""
+
+    return all(
+        row.type_value in CLASSIFIED_SCAN_TYPES
+        for row in view.documents
+        if row.status == "done"
+    )
+
+
+def _with_type_value(row: ScanDocumentRow, overlay: str) -> ScanDocumentRow:
+    type_value = str(overlay or "").strip()
+    if not type_value:
         return row
-    is_unknown = overlay == "unknown"
+    is_unknown = type_value == "unknown"
     if row.is_primary:
         badge_label, badge_tone = t("flow.scan_badge_primary"), "info"
     elif is_unknown:
@@ -276,12 +286,19 @@ def _apply_type_override(
         badge_label, badge_tone = t("flow.scan_badge_supporting"), "muted"
     return replace(
         row,
-        type_value=overlay,
-        type_label=document_type_label(overlay),
+        type_value=type_value,
+        type_label=document_type_label(type_value),
         is_unknown=is_unknown,
         badge_label=badge_label,
         badge_tone=badge_tone,
     )
+
+
+def _apply_type_override(
+    row: ScanDocumentRow,
+    overrides: dict[str, str],
+) -> ScanDocumentRow:
+    return _with_type_value(row, str(overrides.get(row.document_id, "") or ""))
 
 
 def _scan_suggested_value(field_item: object) -> str:
@@ -458,6 +475,7 @@ def build_scan_view(
     matrix: object | None,
     unknown_documents: tuple[str, ...] = (),
     type_overrides: dict[str, str] | None = None,
+    file_type_overrides: dict[int, str] | None = None,
     reextracting: bool = False,
     error_message: str = "",
 ) -> ScanView:
@@ -470,6 +488,8 @@ def build_scan_view(
         matrix: ``PacketComparisonMatrix`` once a bundle exists, else None.
         unknown_documents: Filenames still treated as unknown after overlays.
         type_overrides: document_id → reviewer type from ``RECLASSIFY_DOCUMENT``.
+        file_type_overrides: upload file_id → reviewer or hinted type before
+            the packet job exists.
         reextracting: True while Scan continue is applying reviewer type
             changes. Filename hints alone must not set this.
         error_message: Reviewer-facing error from a failed type apply.
@@ -479,6 +499,7 @@ def build_scan_view(
     """
 
     overrides = type_overrides or {}
+    file_overrides = file_type_overrides or {}
     parsed = tuple(_parse_ocr_entry(entry) for entry in ocr_files)
     lang = get_lang()
     lines: list[ScanLogLine] = []
@@ -634,6 +655,15 @@ def build_scan_view(
             badge_tone="info" if row.is_primary else "muted",
         )
 
+    for index, row in enumerate(documents):
+        if row.file_id is None:
+            continue
+        overlay = str(file_overrides.get(row.file_id, "") or "").strip()
+        if overlay:
+            documents[index] = _with_type_value(row, overlay)
+        elif row.status == "done" and row.type_value in {"", "unknown"}:
+            documents[index] = _with_type_value(row, "unknown")
+
     diff_count = missing_count = match_count = 0
     required_missing = 0
     if matrix is not None and getattr(matrix, "fields", None):
@@ -708,7 +738,9 @@ def build_scan_view(
 
     if not ocr_terminal:
         phase: ScanPhase = "ocr"
-    elif job is None or getattr(job, "document_bundle", None) is None or matrix is None:
+    elif job is None:
+        phase = "ready_types"
+    elif getattr(job, "document_bundle", None) is None or matrix is None:
         phase = "finalizing"
     elif status_value in {"awaiting_review", "complete"}:
         phase = "ready_diffs" if has_open_diffs else "ready_draft"
@@ -735,18 +767,24 @@ def build_scan_view(
 
 
 def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
-    tone = "warn" if row.is_unknown else ("info" if row.is_primary else "muted")
+    tone = "warn" if row.is_unknown or row.type_value == "unknown" else (
+        "info" if row.is_primary else "muted"
+    )
     options: list[object] = []
+    selected_type = row.type_value or "unknown"
     for value in FLOW_SCAN_TYPE_VALUES:
         option_attrs: dict[str, object] = {"value": value}
-        if value == row.type_value:
+        if value == selected_type:
             option_attrs["selected"] = True
         options.append(Option(document_type_label(value), **option_attrs))
     attrs: dict[str, object] = {
         "name": "document_type",
         "cls": f"flow-type-select is-{tone}",
     }
-    if view.job_id and row.document_id:
+    type_busy = view.reextracting or view.phase in {"finalizing", "deciding"}
+    if type_busy or row.file_id is None:
+        attrs["disabled"] = True
+    elif view.job_id and row.document_id:
         attrs.update(
             {
                 "hx_post": (
@@ -758,7 +796,14 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
             }
         )
     else:
-        attrs["disabled"] = True
+        attrs.update(
+            {
+                "hx_post": f"/batch/flow/file/{row.file_id}/type",
+                "hx_target": "#flow-scan-panel",
+                "hx_swap": "outerHTML",
+                "hx_trigger": "change",
+            }
+        )
     return Select(*options, **attrs)
 
 
@@ -796,11 +841,20 @@ def _doc_row(view: ScanView, row: ScanDocumentRow) -> object:
             Span(t("flow.scan_waiting"), cls="visually-hidden"),
             cls="flow-doc-aside",
         )
-    elif row.status == "processing" or (row.status == "done" and not classified):
+    elif row.status == "processing":
         aside = Div(
             Div(
                 Span(cls="flow-spinner"),
                 t("flow.scan_processing"),
+                cls="flow-doc-state is-processing",
+            ),
+            cls="flow-doc-aside",
+        )
+    elif row.status == "done" and row.file_id is None and not classified:
+        aside = Div(
+            Div(
+                Span(cls="flow-spinner"),
+                t("flow.scan_classifying"),
                 cls="flow-doc-state is-processing",
             ),
             cls="flow-doc-aside",
@@ -849,6 +903,18 @@ def _blocked_banner(view: ScanView) -> object:
     )
 
 
+def _scan_working_status(message: str) -> object:
+    """Visible spinner plus status text while extraction is still running."""
+
+    return Span(
+        Span(cls="flow-spinner", aria_hidden="true"),
+        Span(message),
+        cls="flow-doc-state is-processing",
+        role="status",
+        aria_live="polite",
+    )
+
+
 def _scan_footer(view: ScanView) -> object:
     """Render footer actions for the current scan phase."""
 
@@ -879,6 +945,37 @@ def _scan_footer(view: ScanView) -> object:
                 cls="flow-btn flow-btn-secondary",
                 style="text-decoration:none",
             ),
+        )
+    if view.phase == "ready_types":
+        types_ready = scan_completed_files_have_types(view)
+        continue_btn = (
+            Button(
+                t("flow.scan_confirm_types"),
+                cls="flow-btn flow-btn-primary",
+                type="button",
+                hx_post="/batch/flow/scan/confirm",
+                hx_target="#flow-scan-panel",
+                hx_swap="outerHTML",
+                **flow_step_request_attrs(),
+            )
+            if types_ready
+            else Button(
+                t("flow.scan_confirm_types"),
+                cls="flow-btn flow-btn-primary",
+                type="button",
+                disabled=True,
+            )
+        )
+        return flow_footer(
+            Span(
+                t("flow.scan_confirm_hint")
+                if types_ready
+                else t("flow.scan_confirm_incomplete"),
+                cls="flow-hint",
+            ),
+            Div(cls="flow-spacer"),
+            back,
+            continue_btn,
         )
     if view.phase == "ready_diffs" and view.job_id:
         continue_btn: object
@@ -943,8 +1040,13 @@ def _scan_footer(view: ScanView) -> object:
         hint = t("flow.scan_running_hint")
     else:
         hint = t("flow.scan_footer_hint")
+    hint_el = (
+        _scan_working_status(hint)
+        if view.phase in {"finalizing", "deciding"}
+        else Span(hint, cls="flow-hint")
+    )
     return flow_footer(
-        Span(hint, cls="flow-hint"),
+        hint_el,
         Div(cls="flow-spacer"),
         back,
         Button(next_label, cls="flow-btn flow-btn-primary", type="button", disabled=True),
@@ -1018,16 +1120,13 @@ def render_scan_list_panel(view: ScanView) -> object:
     if view.phase == "blocked_ocr":
         return _render_ocr_blocked(view)
 
-    all_done = view.total_count > 0 and view.done_count >= view.total_count
     header_meta: object
     if view.phase in {"ready_diffs", "ready_draft"}:
         header_meta = flow_badge(t("flow.scan_ready"), "ok")
-    elif all_done and view.phase in {"finalizing", "deciding"}:
-        header_meta = Span(
-            t("flow.scan_processing"),
-            cls="flow-muted",
-            style="font-size:12px;font-weight:500",
-        )
+    elif view.phase == "finalizing":
+        header_meta = _scan_working_status(t("flow.scan_finalizing"))
+    elif view.phase == "deciding":
+        header_meta = _scan_working_status(t("flow.scan_deciding"))
     else:
         header_meta = Span(
             f"{view.done_count} / {view.total_count}",
@@ -1040,24 +1139,25 @@ def render_scan_list_panel(view: ScanView) -> object:
         note = flow_banner(view.error_message, "err")
     elif view.phase == "blocked":
         note = _blocked_banner(view)
+    elif view.phase == "finalizing":
+        note = flow_banner(_scan_working_status(t("flow.scan_finalizing")), "info")
+    elif view.phase == "deciding":
+        note = flow_banner(_scan_working_status(t("flow.scan_deciding")), "info")
 
-    done = view.phase in {"ready_diffs", "ready_draft"}
+    done = view.phase in {"ready_diffs", "ready_draft", "ready_types"}
     title = t("flow.scan_title_done") if done else t("flow.scan_title")
-    if done:
+    if view.phase == "ready_types":
+        lead = t("flow.scan_lead_types")
+        progress = None
+    elif done:
         lead = t("flow.scan_lead_done")
         progress = None
     elif view.phase == "finalizing":
         lead = t("flow.scan_finalizing")
-        progress = flow_progress_bar(
-            done=max(view.done_count, view.total_count),
-            total=max(view.total_count, 1),
-        )
+        progress = None
     elif view.phase == "deciding":
         lead = t("flow.scan_deciding")
-        progress = flow_progress_bar(
-            done=max(view.done_count, view.total_count),
-            total=max(view.total_count, 1),
-        )
+        progress = None
     elif not view.terminal:
         lead = t("flow.scan_progress").format(
             done=view.done_count, total=view.total_count

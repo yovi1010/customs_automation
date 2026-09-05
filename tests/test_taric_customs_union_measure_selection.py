@@ -14,9 +14,18 @@ from customs_assistant.core.duty_service import TaricDutyService
 class _FakeResponse:
     """Minimal fake HTTP response for TARIC SOAP tests."""
 
-    def __init__(self, status_code: int, text: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        text: str,
+        *,
+        headers: dict[str, str] | None = None,
+        url: str = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods",
+    ) -> None:
         self.status_code = status_code
         self.text = text
+        self.headers = headers or {}
+        self.url = url
 
     def raise_for_status(self) -> None:
         """Raise on HTTP errors like ``httpx.Response``."""
@@ -150,3 +159,35 @@ async def test_get_duty_rate_uses_reference_date_in_declarability_and_measure_re
     measures_body = post.await_args_list[1].kwargs["content"]
     assert "<goo:referenceDate>2026-06-22</goo:referenceDate>" in declarability_body
     assert "<goo:referenceDate>2026-06-22</goo:referenceDate>" in measures_body
+
+
+@pytest.mark.asyncio
+async def test_degraded_declarability_still_looks_up_official_duty_measures() -> None:
+    """A TARIC declarability outage must not skip the measures SOAP that holds the rate."""
+
+    from customs_assistant.core.duty_service import (
+        DeclarabilityCheckResult,
+        DeclarabilityStatus,
+        TaricDutyLookupOutcome,
+    )
+
+    service = TaricDutyService()
+    service.check_declarable_status = AsyncMock(
+        return_value=DeclarabilityCheckResult(
+            taric_code="3901209000",
+            is_declarable=None,
+            status=DeclarabilityStatus.DEGRADED,
+            warning_code="taric_degraded",
+        )
+    )
+
+    with patch(
+        "httpx.AsyncClient.post",
+        new_callable=AsyncMock,
+        return_value=_FakeResponse(200, TR_MEASURES_XML),
+    ) as post:
+        evaluation = await service.get_duty_measure_evaluation("3901209000", "TR")
+
+    post.assert_awaited()
+    assert evaluation.lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+    assert evaluation.effective_rate == 0.0

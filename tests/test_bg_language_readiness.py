@@ -9,6 +9,7 @@ import json
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -244,6 +245,14 @@ async def test_classifier_regulatory_warning_lookup_receives_bulgarian_language(
     classifier.bti_search.search_by_code = MagicMock(return_value=[])
     classifier.ecj_search.search = AsyncMock(return_value=[])
     classifier.duty_service.check_declarable = AsyncMock(return_value=True)
+    classifier.duty_service.check_declarable_status = AsyncMock(
+        return_value=SimpleNamespace(
+            is_declarable=True,
+            degraded=False,
+            status="available",
+            warning_code=None,
+        )
+    )
     classifier.duty_service.get_regulatory_warnings = MagicMock(return_value=[])
 
     await classifier.classify(

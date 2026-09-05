@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urljoin, urlparse
 
 import defusedxml.ElementTree as ET
 import httpx
@@ -318,6 +319,153 @@ class TaricDutyMeasureEvaluation:
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
+_TARIC_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _taric_soap_headers() -> dict[str, str]:
+    """Return headers that ask TARIC for SOAP XML rather than an HTML gateway."""
+
+    return {
+        "Content-Type": "text/xml;charset=UTF-8",
+        "SOAPAction": '""',
+        "Accept": "text/xml, application/soap+xml, */*",
+        "User-Agent": "Mozilla/5.0 (compatible; CustomsAssistant/1.0)",
+    }
+
+
+def _is_taric_login_gateway(url: str) -> bool:
+    """Return whether a redirect is a login/HTML gateway rather than SOAP."""
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").casefold()
+    path = (parsed.path or "").casefold()
+    if host.startswith("ecas.") or host.startswith("cas."):
+        return True
+    return "/cas/" in path or "/login" in path
+
+
+def _is_taric_html_gateway_url(url: str) -> bool:
+    """Return whether a redirect points at an HTML/maintenance page."""
+
+    path = (urlparse(url).path or "").casefold()
+    return path.endswith((".html", ".htm")) or "maintenance" in path
+
+
+def _is_taric_soap_xml_body(text: str) -> bool:
+    """Return whether a TARIC HTTP body looks like SOAP measures/nomenclature XML."""
+
+    snippet = (text or "")[:1200].casefold()
+    if "<html" in snippet or "<!doctype html" in snippet:
+        return False
+    return any(
+        token in snippet
+        for token in ("soapenv", "soap:envelope", "goodsmeas", "goodsdescr", "<measure")
+    )
+
+
+def _is_successful_taric_soap_response(response: object) -> bool:
+    """Return whether a TARIC HTTP response is 200 SOAP XML, not HTML."""
+
+    status = getattr(response, "status_code", None)
+    text = getattr(response, "text", "") or ""
+    return status == 200 and _is_taric_soap_xml_body(text)
+
+
+def _is_allowed_taric_redirect(url: str) -> bool:
+    """Return whether a SOAP redirect stays on the official TARIC host."""
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").casefold()
+    path = (parsed.path or "").casefold()
+    if parsed.scheme != "https" or not host or _is_taric_login_gateway(url):
+        return False
+    if _is_taric_html_gateway_url(url):
+        return False
+    official_host = (
+        host == "ec.europa.eu"
+        or host.endswith(".ec.europa.eu")
+        or host == "europa.eu"
+        or host.endswith(".europa.eu")
+    )
+    if not official_host:
+        return False
+    return "taric" in path or "/taxation_customs/" in path
+
+
+def _redirect_location_url(response: _TaricHttpResponse, fallback_url: str) -> str | None:
+    """Return the absolute redirect URL from a SOAP response, if present."""
+
+    header_map = getattr(response, "headers", None) or {}
+    location = header_map.get("location") or header_map.get("Location")
+    if not location:
+        return None
+    base_url = str(getattr(response, "url", "") or fallback_url)
+    return urljoin(base_url, str(location))
+
+
+def _is_retryable_taric_status(status_code: int) -> bool:
+    """Return whether a TARIC HTTP status should be retried.
+
+    3xx is handled inside ``_post_taric_soap`` (POST-follow / trailing slash).
+    Retrying the same 302 after that only delays the empty-rate fallback.
+    """
+
+    return status_code >= 500
+
+
+async def _post_taric_soap(
+    client: httpx.AsyncClient,
+    *,
+    content: str,
+    headers: Mapping[str, str],
+    timeout: float,
+    url: str = TARIC_API_URL,
+) -> httpx.Response:
+    """POST one TARIC SOAP envelope, following an in-host redirect with POST.
+
+    EU TARIC sometimes answers 302 instead of SOAP XML. httpx would turn that
+    into GET, which cannot carry the envelope, so this helper repeats POST.
+    Login/HTML gateways are not followed. A trailing-slash URL is tried once
+    when the first POST still redirects.
+    """
+
+    request_headers = dict(headers)
+    candidate_urls = [url]
+    if not str(url).endswith("/"):
+        candidate_urls.append(f"{url}/")
+
+    last_response: httpx.Response | None = None
+    for candidate in candidate_urls:
+        response = await client.post(
+            candidate, content=content, headers=request_headers, timeout=timeout
+        )
+        last_response = response
+        if response.status_code not in _TARIC_REDIRECT_STATUSES:
+            return response
+        next_url = _redirect_location_url(response, candidate)
+        if next_url and _is_allowed_taric_redirect(next_url):
+            logger.warning(
+                "TARIC SOAP HTTP %s; retrying POST to redirect target",
+                response.status_code,
+            )
+            followed = await client.post(
+                next_url, content=content, headers=request_headers, timeout=timeout
+            )
+            last_response = followed
+            if followed.status_code not in _TARIC_REDIRECT_STATUSES:
+                return followed
+            continue
+        if next_url:
+            parsed = urlparse(next_url)
+            logger.warning(
+                "TARIC SOAP HTTP %s redirect target rejected host=%s path=%s",
+                response.status_code,
+                parsed.hostname or "",
+                parsed.path or "",
+            )
+    if last_response is None:
+        raise RuntimeError("TARIC SOAP POST did not produce a response.")
+    return last_response
 
 
 # Path to cached TARIC data - try multiple locations
@@ -451,27 +599,23 @@ class TaricDutyService:
         if declarability.is_declarable is not True:
             if declarability.degraded:
                 logger.warning(
-                    "TARIC declarability check degraded; duty lookup skipped. "
-                    "status=%s warning_code=%s",
+                    "TARIC declarability check degraded; continuing to duty "
+                    "measure lookup. status=%s warning_code=%s",
                     declarability.status.value,
                     declarability.warning_code,
                 )
-                return _failed_duty_measure_evaluation(
-                    TaricDutyLookupOutcome.UPSTREAM_FAILURE,
-                    error_code="declarability_check_unavailable",
-                    reviewer_question=(
-                        "Retry the official TARIC declarability check before relying on duty status."
-                    ),
+            else:
+                logger.warning(
+                    "TARIC code is not declarable; duty measure lookup skipped. "
+                    "taric_code=%s code_length=%s",
+                    taric_code,
+                    len(taric_code),
                 )
-            logger.warning(
-                "TARIC code is not declarable; duty measure lookup skipped. code_length=%s",
-                len(taric_code),
-            )
-            return _failed_duty_measure_evaluation(
-                TaricDutyLookupOutcome.PRECONDITION_FAILURE,
-                error_code="taric_code_not_declarable",
-                reviewer_question="Confirm an exact declarable 10-digit TARIC code.",
-            )
+                return _failed_duty_measure_evaluation(
+                    TaricDutyLookupOutcome.PRECONDITION_FAILURE,
+                    error_code="taric_code_not_declarable",
+                    reviewer_question="Confirm an exact declarable 10-digit TARIC code.",
+                )
 
         normalized_country = normalize_country_code(origin_country) or origin_country
         soap_body = self._build_soap_request_measures(
@@ -482,26 +626,45 @@ class TaricDutyService:
 
         # Retry logic for 502/server issues
         max_retries = 3
-        headers = {
-            "Content-Type": "text/xml;charset=UTF-8",
-            "User-Agent": "CustomsAssistant/1.0",
-        }
+        headers = _taric_soap_headers()
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(follow_redirects=False) as client:
             for attempt in range(max_retries):
                 try:
-                    response = await client.post(
-                        TARIC_API_URL, content=soap_body, headers=headers, timeout=15
+                    response = await _post_taric_soap(
+                        client,
+                        content=soap_body,
+                        headers=headers,
+                        timeout=15,
                     )
 
-                    if response.status_code == 502:
-                        logger.warning(
-                            f"502 Bad Gateway (attempt {attempt+1}/{max_retries}). Retrying..."
+                    if not _is_successful_taric_soap_response(response):
+                        if (
+                            response.status_code != 200
+                            and _is_retryable_taric_status(response.status_code)
+                            and attempt < max_retries - 1
+                        ):
+                            logger.warning(
+                                "TARIC duty measures HTTP %s (attempt %s/%s). Retrying...",
+                                response.status_code,
+                                attempt + 1,
+                                max_retries,
+                            )
+                            await asyncio.sleep(1)
+                            continue
+                        logger.error(
+                            "TARIC duty measure lookup failed after %s attempts: HTTP %s",
+                            max_retries,
+                            response.status_code,
                         )
-                        await asyncio.sleep(1)
-                        continue
+                        return _failed_duty_measure_evaluation(
+                            TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+                            error_code="duty_measure_retry_exhausted",
+                            reviewer_question=(
+                                "Retry the official TARIC duty measure lookup before relying on duty status."
+                            ),
+                        )
 
-                    response.raise_for_status()
                     measures = self._parse_duty_measures(response.text)
                     return self.evaluate_duty_measures(
                         measures,
@@ -830,10 +993,7 @@ class TaricDutyService:
             origin_country,
             reference_date=reference_date,
         )
-        headers = {
-            "Content-Type": "text/xml;charset=UTF-8",
-            "User-Agent": "CustomsAssistant/1.0",
-        }
+        headers = _taric_soap_headers()
 
         response, fallback = await self._post_taric_measures_with_retry(
             lookup=TaricLookupKind.REGULATORY_WARNINGS,
@@ -992,10 +1152,7 @@ class TaricDutyService:
             origin_country,
             reference_date=reference_date,
         )
-        headers = {
-            "Content-Type": "text/xml;charset=UTF-8",
-            "User-Agent": "CustomsAssistant/1.0",
-        }
+        headers = _taric_soap_headers()
 
         response, fallback = await self._post_taric_measures_with_retry(
             lookup=TaricLookupKind.DUTY_EXPRESSION,
@@ -1048,11 +1205,11 @@ class TaricDutyService:
         last_status: int | None = None
         last_message = ""
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(follow_redirects=False) as client:
             for attempt in range(1, max_attempts + 1):
                 try:
-                    response = await client.post(
-                        TARIC_API_URL,
+                    response = await _post_taric_soap(
+                        client,
                         content=soap_body,
                         headers=headers,
                         timeout=timeout_seconds,
@@ -1083,10 +1240,10 @@ class TaricDutyService:
                     )
 
                 last_status = response.status_code
-                if response.status_code == 200:
+                if _is_successful_taric_soap_response(response):
                     return response, None
 
-                if response.status_code >= 500 and attempt < max_attempts:
+                if _is_retryable_taric_status(response.status_code) and attempt < max_attempts:
                     logger.warning(
                         "TARIC SOAP %s returned HTTP %s (attempt %s/%s); retrying fallback-safe lookup",
                         lookup.value,
@@ -1273,73 +1430,112 @@ class TaricDutyService:
    </soapenv:Body>
 </soapenv:Envelope>
 """
-        headers = {
-            "Content-Type": "text/xml;charset=UTF-8",
-            "User-Agent": "CustomsAssistant/1.0",
-        }
+        headers = _taric_soap_headers()
+        config = get_config()
+        max_attempts = max(1, config.taric_soap_retry_attempts)
+        timeout_seconds = max(1.0, config.taric_soap_timeout_seconds)
+        backoff_seconds = max(0.0, config.taric_soap_retry_backoff_seconds)
+        response: httpx.Response | None = None
 
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    TARIC_API_URL, content=xml, headers=headers, timeout=10
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    response = await _post_taric_soap(
+                        client,
+                        content=xml,
+                        headers=headers,
+                        timeout=timeout_seconds,
+                    )
+                except httpx.HTTPError as exc:
+                    error = f"{exc.__class__.__name__}: {exc}"
+                    warning = "TARIC declarability check is temporarily unavailable."
+                    if attempt < max_attempts:
+                        logger.warning(
+                            "TARIC declarability request failed "
+                            "(attempt %s/%s); retrying: %s",
+                            attempt,
+                            max_attempts,
+                            exc.__class__.__name__,
+                        )
+                        await asyncio.sleep(backoff_seconds * attempt)
+                        continue
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "taric.declarability_request_failed",
+                        content=check_code,
+                        error=exc,
+                    )
+                    return DeclarabilityCheckResult(
+                        taric_code=check_code,
+                        is_declarable=None,
+                        status=DeclarabilityStatus.DEGRADED,
+                        error=error,
+                        warning=warning,
+                        warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
+                    )
+                except Exception as exc:
+                    error = f"{exc.__class__.__name__}: {exc}"
+                    warning = "TARIC declarability check failed unexpectedly."
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "taric.declarability_unexpected_failure",
+                        content=check_code,
+                        error=exc,
+                    )
+                    return DeclarabilityCheckResult(
+                        taric_code=check_code,
+                        is_declarable=None,
+                        status=DeclarabilityStatus.DEGRADED,
+                        error=error,
+                        warning=warning,
+                        warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
+                    )
+
+                if _is_successful_taric_soap_response(response):
+                    break
+
+                snippet = _safe_taric_response_snippet(response.text)
+                error = f"HTTP {response.status_code}"
+                warning = "TARIC declarability check is temporarily unavailable."
+                if _is_retryable_taric_status(response.status_code) and attempt < max_attempts:
+                    logger.warning(
+                        "TARIC declarability returned HTTP %s "
+                        "(attempt %s/%s); retrying",
+                        response.status_code,
+                        attempt,
+                        max_attempts,
+                    )
+                    await asyncio.sleep(backoff_seconds * attempt)
+                    continue
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "taric.declarability_http_error",
+                    content=response.text,
+                    metrics={"status_code": response.status_code},
                 )
-        except httpx.HTTPError as exc:
-            error = f"{exc.__class__.__name__}: {exc}"
-            warning = "TARIC declarability check is temporarily unavailable."
-            log_safe_event(
-                logger,
-                logging.WARNING,
-                "taric.declarability_request_failed",
-                content=check_code,
-                error=exc,
-            )
-            return DeclarabilityCheckResult(
-                taric_code=check_code,
-                is_declarable=None,
-                status=DeclarabilityStatus.DEGRADED,
-                error=error,
-                warning=warning,
-                warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
-            )
-        except Exception as exc:
-            error = f"{exc.__class__.__name__}: {exc}"
-            warning = "TARIC declarability check failed unexpectedly."
-            log_safe_event(
-                logger,
-                logging.WARNING,
-                "taric.declarability_unexpected_failure",
-                content=check_code,
-                error=exc,
-            )
-            return DeclarabilityCheckResult(
-                taric_code=check_code,
-                is_declarable=None,
-                status=DeclarabilityStatus.DEGRADED,
-                error=error,
-                warning=warning,
-                warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
-            )
+                return DeclarabilityCheckResult(
+                    taric_code=check_code,
+                    is_declarable=None,
+                    status=DeclarabilityStatus.DEGRADED,
+                    error=error,
+                    warning=warning,
+                    warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
+                    status_code=response.status_code,
+                    response_snippet=snippet or None,
+                )
 
-        if response.status_code != 200:
-            snippet = _safe_taric_response_snippet(response.text)
-            error = f"HTTP {response.status_code}"
+        if response is None or not _is_successful_taric_soap_response(response):
             warning = "TARIC declarability check is temporarily unavailable."
-            log_safe_event(
-                logger,
-                logging.WARNING,
-                "taric.declarability_http_error",
-                content=response.text,
-                metrics={"status_code": response.status_code},
-            )
             return DeclarabilityCheckResult(
                 taric_code=check_code,
                 is_declarable=None,
                 status=DeclarabilityStatus.DEGRADED,
-                error=error,
+                error="declarability_check_unavailable",
                 warning=warning,
                 warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
-                status_code=response.status_code,
-                response_snippet=snippet or None,
             )
 
         try:
@@ -1454,15 +1650,15 @@ class TaricDutyService:
         origin_country = "US"
         soap_body = self._build_soap_request_measures(check_code, origin_country)
 
-        headers = {
-            "Content-Type": "text/xml;charset=UTF-8",
-            "User-Agent": "CustomsAssistant/1.0",
-        }
+        headers = _taric_soap_headers()
 
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    TARIC_API_URL, content=soap_body, headers=headers, timeout=10
+            async with httpx.AsyncClient(follow_redirects=False) as client:
+                response = await _post_taric_soap(
+                    client,
+                    content=soap_body,
+                    headers=headers,
+                    timeout=10,
                 )
 
             if response.status_code != 200:

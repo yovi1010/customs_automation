@@ -48,6 +48,10 @@ from customs_assistant.batch.declaration_lines import (
 from customs_assistant.batch.declaration_valuation import declaration_valuation_input_from_lines
 from customs_assistant.batch.document_intelligence import DocumentBundle
 from customs_assistant.batch.document_intelligence.models import (
+    CountryDeclarationFacts,
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
     DocumentRole,
     DocumentType,
     ExtractionRunStatus,
@@ -61,7 +65,14 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
+from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR, UNRESOLVED_DUTY_RATE
+from customs_assistant.batch.models import (
+    BatchJob,
+    JobStatus,
+    OriginEvidenceAttachment,
+    ProcessedLineItem,
+    UploadedInvoice,
+)
 from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.batch.taric_enrichment import (
@@ -205,8 +216,8 @@ def test_provider_report_marks_each_skipped_decision_stage_independently() -> No
         assert report[stage].model == "not_checked"
 
 
-def test_provisional_taric_never_leaves_a_valuation_duty_as_authoritative() -> None:
-    """Pending classification keeps duty calculation explicitly not checked."""
+def test_provisional_taric_keeps_candidate_duty_rate_until_classification_approval() -> None:
+    """Pending classification can show a looked-up rate without making it filing-final."""
 
     item = ProcessedLineItem(
         line_number=1,
@@ -233,11 +244,138 @@ def test_provisional_taric_never_leaves_a_valuation_duty_as_authoritative() -> N
 
     BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
 
-    assert item.duty_rate is None
-    assert item.duty_amount is None
+    assert item.duty_rate == 5.5
+    assert item.duty_amount == 3851.17
+    assert item.duty_treatment_basis != UNRESOLVED_DUTY_RATE
     assert item.duty_treatment_review_required is True
     assert "classification.approval" in item.missing_information
     assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+def test_provisional_atr_customs_union_keeps_zero_candidate_before_approval() -> None:
+    """A.TR + TR dispatch can show official CU 0% as a reviewable candidate."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="decl-line-001",
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=25712.5,
+        origin_evidence_attachments=[
+            OriginEvidenceAttachment(
+                attachment_id="atr-attachment",
+                filename="A_TR.pdf",
+                sha256="0" * 64,
+                mime_type="application/pdf",
+                size_bytes=100,
+                extraction_status="extracted",
+                proof_type="A.TR",
+                summary_lines=[
+                    "A.TR movement/free-circulation evidence; not product-origin proof."
+                ],
+            )
+        ],
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="decl-line-001",
+        taric_code="3901209000",
+        origin_country="DE",
+        duty_treatment_country="TR",
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=date(2026, 7, 28),
+            origin_country="DE",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+        mfn_duty_rate=0.0,
+        effective_duty_rate=0.0,
+        selected_measure_type_id=106,
+        selected_measure_description="Customs Union Duty",
+        selected_measure_regulation_id="D0142/96",
+        measure_source="fixture-taric-cu",
+        status="provisional_not_approved",
+        applicability_status="resolved",
+    )
+    job = BatchJob(
+        job_id="hostalen-provisional-duty",
+        invoice_date=date(2026, 7, 28),
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=date(2026, 7, 28),
+            origin_country="DE",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+    )
+    bundle = DocumentBundle(
+        declaration_facts=DeclarationFactBundle(
+            countries=CountryDeclarationFacts(
+                dispatch_country=DeclarationFact(
+                    key="country.dispatch_country",
+                    category=DeclarationFactCategory.COUNTRY,
+                    value="Turkiye",
+                )
+            )
+        )
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items(
+        [item],
+        [enrichment],
+        job=job,
+        bundle=bundle,
+    )
+
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert item.duty_treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert item.duty_treatment_review_required is True
+    assert item.duty_treatment_result is not None
+    assert item.duty_treatment_result.status == "requires_review"
+    assert item.duty_treatment_result.treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert item.duty_treatment_result.review_required is True
+    assert "classification_approval" in item.duty_treatment_result.required_actions
+    assert "classification.approval" in item.missing_information
+    assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_taric_enrichment_includes_provisional_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pending selected codes are included in the pipeline TARIC lookup."""
+
+    captured: dict[str, object] = {}
+
+    async def fake_enrich(*args: object, **kwargs: object) -> list[DeclarationTaricEnrichment]:
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(pipeline_module, "enrich_approved_declaration_taric_lines", fake_enrich)
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-provisional-wire",
+        source_line_id="source-line-provisional-wire",
+        description="HDPE",
+        hs_code="3901209000",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+    )
+
+    await BatchDecisionPipeline()._enrich_taric_lines(
+        [line],
+        workbenches=[workbench],
+        job=BatchJob(job_id="provisional-wire"),
+        bundle=DocumentBundle(),
+        taric_risk_provider=None,
+        regulatory_context=TaricRegulatoryContext(),
+    )
+
+    assert captured["include_provisional"] is True
 
 
 def test_skipped_taric_never_leaves_a_valuation_duty_as_authoritative() -> None:
@@ -322,6 +460,57 @@ def test_approved_taric_calculation_keeps_source_version_and_timestamp() -> None
     assert calculation.source == "synthetic_taric_fixture"
     assert calculation.source_version == "set8-2020-10-02"
     assert calculation.source_retrieved_at == checked_at
+
+
+def test_lookup_failed_with_official_rate_still_stores_percent() -> None:
+    """Measures XML can yield a % even when supplemental TARIC lookups failed."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="cn-line-1",
+        description="Passenger car",
+        customs_value=10000.0,
+        duty_rate=None,
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="cn-line-1",
+        taric_code="8703809000",
+        origin_country="CN",
+        mfn_duty_rate=6.5,
+        effective_duty_rate=6.5,
+        status="lookup_failed",
+        failure_reason="Retry TARIC/NTM enrichment",
+        applicability_status="resolved",
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
+
+    assert item.duty_rate == 6.5
+    assert item.duty_amount == pytest.approx(650.0)
+    assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+def test_lookup_failed_without_rate_stays_empty() -> None:
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="cn-line-2",
+        description="Passenger car",
+        customs_value=10000.0,
+        duty_rate=6.5,
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="cn-line-2",
+        taric_code="8703809000",
+        origin_country="CN",
+        status="lookup_failed",
+        failure_reason="TARIC duty lookup failed",
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert "taric_duty" in item.missing_information
 
 
 def test_provider_report_references_persisted_extraction_runs_and_versions() -> None:

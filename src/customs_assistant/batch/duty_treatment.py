@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import BaseModel, Field
 
 from customs_assistant.batch.origin_results import DutyTreatmentResult
-from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.countries import is_eu_member_country, normalize_country_code
 
 EU_TR_CUSTOMS_UNION_ATR = "EU_TR_CUSTOMS_UNION_ATR"
 PREFERENTIAL_AGREEMENT = "PREFERENTIAL_AGREEMENT"
@@ -67,6 +68,78 @@ class DutyTreatmentResolverInput(BaseModel):
     taric_measure_description: str | None = None
     taric_measure_regulation_id: str | None = None
     measure_source: str = ""
+
+
+def has_atr_proof(proof_types: Sequence[str]) -> bool:
+    """Return whether proof types include an A.TR movement certificate.
+
+    Args:
+        proof_types: Detected proof or movement-document labels.
+
+    Returns:
+        True when an A.TR free-circulation document is present.
+    """
+
+    return _has_atr(list(proof_types))
+
+
+def customs_union_duty_lookup_country(
+    *,
+    dispatch_country: str | None,
+    proof_types: Sequence[str],
+) -> str | None:
+    """Return TARIC geography for customs-union duty, else ``None``.
+
+    A.TR is movement/free-circulation evidence, not origin. Lookup uses
+    dispatch, and only when that dispatch is the EU–Türkiye CU partner.
+    Preferential proofs (EUR.1, EUR-MED, statement on origin, REX, Form A)
+    and ordinary MFN filings leave this ``None`` so callers use origin.
+
+    Args:
+        dispatch_country: Extracted country of dispatch/export.
+        proof_types: Detected proof or movement-document labels.
+
+    Returns:
+        ``"TR"`` when A.TR and Türkiye dispatch are both present, otherwise
+        ``None``.
+    """
+
+    if not has_atr_proof(proof_types):
+        return None
+    if not _is_turkiye(dispatch_country):
+        return None
+    return "TR"
+
+
+def eu_origin_no_import_duty_allowed(
+    *,
+    origin_country: str | None,
+    dispatch_country: str | None,
+    proof_types: Sequence[str],
+) -> bool:
+    """Return whether EU-origin ``no_measure`` may become 0% exempted.
+
+    That exemption is for an intra-EU movement. A third-country dispatch or
+    an A.TR movement document means this is still an import, even if product
+    origin is an EU member.
+
+    Args:
+        origin_country: Non-preferential product origin.
+        dispatch_country: Extracted country of dispatch/export.
+        proof_types: Detected proof or movement-document labels.
+
+    Returns:
+        True only when origin is EU, there is no A.TR, and dispatch is EU or
+        missing.
+    """
+
+    if not is_eu_member_country(origin_country):
+        return False
+    if has_atr_proof(proof_types):
+        return False
+    if dispatch_country and not is_eu_member_country(dispatch_country):
+        return False
+    return True
 
 
 def resolve_duty_treatment(

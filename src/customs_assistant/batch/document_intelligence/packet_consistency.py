@@ -2677,6 +2677,8 @@ def _canonical_field_key(field_key: str) -> str:
         "incoterms.code": "incoterm.code",
         "incoterms.named_place": "incoterm.named_place",
         "incoterm": "incoterm.code",
+        "reference.invoice_number": "invoice.invoice_number",
+        "references.invoice_number": "invoice.invoice_number",
         "reference.container_number": "transport.container_number",
         "transport.transport_reference": "reference.transport_reference",
     }

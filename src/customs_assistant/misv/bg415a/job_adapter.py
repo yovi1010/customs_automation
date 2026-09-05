@@ -160,6 +160,7 @@ def build_bg415a_mapping_context_for_job(job: object) -> Bg415AMappingContext:
         document_groups=tuple(_document_groups(job, lines)),
         delivery_terms=_delivery_terms(job, state),
         transport=_transport(job, state),
+        country_of_dispatch=_country_of_dispatch(job),
         warnings=(),
         source_references=tuple(
             filter(
@@ -471,6 +472,18 @@ def _invoice_currency(job: object, state: Bg415AExportJobState) -> str | None:
         if line.currency:
             return line.currency.upper()
     return None
+
+
+def _country_of_dispatch(job: object) -> str | None:
+    """Return extracted ISO-2 dispatch when the packet recorded one."""
+
+    bundle = getattr(job, "document_bundle", None)
+    if bundle is None:
+        return None
+    from customs_assistant.batch.decision_pipeline import duty_lookup_context
+
+    dispatch_country, _proofs = duty_lookup_context(bundle=bundle)
+    return dispatch_country
 
 
 def _document_fact(job: object, path: str) -> object | None:

@@ -161,6 +161,40 @@ def test_bg415a_writer_snapshot_canonical_xml() -> None:
     assert canonical == EXPECTED_CANONICAL_XML
 
 
+def test_bg415a_writer_emits_dispatch_without_changing_origin() -> None:
+    """CountryOfDispatch is independent of CountryOfOrigin and omitted when missing."""
+
+    metadata_result = load_bg415a_metadata_profile(
+        _load_fixture("synthetic_metadata.json"),
+        batch_id="syn-bg415a-batch-001",
+    )
+    assert metadata_result.profile is not None
+    context = _synthetic_context().model_copy(update={"country_of_dispatch": "TR"})
+    mapping_result = map_batch_to_bg415a_draft_declaration(
+        metadata_profile=metadata_result.profile,
+        lines=_synthetic_lines(),
+        context=context,
+    )
+    assert mapping_result.declaration is not None
+    xml_bytes = write_bg415a_draft_xml(mapping_result.declaration)
+    root = _xml_root(xml_bytes)
+    first_item = root.find("./GOODSSHIPMENT/GOODITEM")
+    assert first_item is not None
+    assert [child.tag for child in first_item][:4] == [
+        "GoodsItemNo",
+        "Commodity",
+        "EXPORTCOUNTRY",
+        "Procedure",
+    ]
+    assert first_item.findtext("EXPORTCOUNTRY/CountryOfDispatch") == "TR"
+    assert first_item.findtext("ORIGIN/CountryOfOrigin") == "RS"
+    assert first_item.find("ORIGIN/CountryOfPrefOrigin") is None
+    _assert_valid_bg415a_xml(xml_bytes)
+
+    omitted = _xml_root(write_bg415a_draft_xml(_declaration()))
+    assert omitted.find("./GOODSSHIPMENT/GOODITEM/EXPORTCOUNTRY") is None
+
+
 def _declaration() -> Bg415ADraftDeclaration:
     metadata_result = load_bg415a_metadata_profile(
         _load_fixture("synthetic_metadata.json"),

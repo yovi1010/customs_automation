@@ -97,6 +97,7 @@ from customs_assistant.batch.domain_failures import (
 from customs_assistant.batch.duty_treatment import (
     UNRESOLVED_DUTY_RATE,
     DutyTreatmentResolverInput,
+    customs_union_duty_lookup_country,
     resolve_duty_treatment,
 )
 from customs_assistant.batch.filing_readiness import update_filing_readiness
@@ -1194,7 +1195,7 @@ class BatchDecisionPipeline:
             duty_treatment_country_by_line={
                 line.line_id: duty_treatment_country for line in lines
             },
-            include_provisional=False,
+            include_provisional=True,
         )
 
     async def refresh_approved_taric_for_line(
@@ -1286,25 +1287,83 @@ class BatchDecisionPipeline:
                 reason for action in enrichment.review_actions for reason in (action.label, action.reason) if reason
             ]
             item.regulatory_warnings = _dedupe_strings([*item.regulatory_warnings, *action_reasons])
-            if enrichment.status != "checked":
-                reason = (
-                    "Approve the selected classification candidate before relying on duty."
-                    if enrichment.status == "provisional_not_approved"
-                    else enrichment.failure_reason or "TARIC duty determination is not checked."
-                )
+            if enrichment.status == "provisional_not_approved":
+                reason = "Approve the selected classification candidate before relying on duty."
+                if _provisional_enrichment_has_candidate_rate(enrichment):
+                    if job is not None and bundle is not None:
+                        _apply_taric_duty_treatment_resolution(
+                            item,
+                            enrichment,
+                            job=job,
+                            bundle=bundle,
+                        )
+                    _apply_candidate_duty_rate_from_enrichment(item, enrichment)
+                    _apply_mfn_fallback_to_duty_treatment(item, enrichment)
+                    _demote_provisional_duty_candidate(item, reason=reason)
+                    enrichment.component_statuses.calculation = _calculation_component_status(
+                        enrichment,
+                        status="not_checked",
+                        reason=reason,
+                    )
+                    continue
                 _mark_item_duty_not_checked(item, reason=reason)
-                _append_missing(
-                    item,
-                    "classification.approval"
-                    if enrichment.status == "provisional_not_approved"
-                    else "taric_duty",
-                )
+                _append_missing(item, "classification.approval")
                 enrichment.component_statuses.calculation = _calculation_component_status(
                     enrichment,
                     status="not_checked",
                     reason=reason,
                 )
                 continue
+            if enrichment.status != "checked":
+                candidate_rate = _provisional_candidate_duty_rate(enrichment)
+                if candidate_rate is not None:
+                    if job is not None and bundle is not None:
+                        _apply_taric_duty_treatment_resolution(
+                            item,
+                            enrichment,
+                            job=job,
+                            bundle=bundle,
+                        )
+                    _store_official_duty_rate_from_enrichment(
+                        item,
+                        enrichment,
+                        note=(
+                            f"Official TARIC ad valorem duty rate: {float(candidate_rate):g}%."
+                        ),
+                    )
+                    _apply_mfn_fallback_to_duty_treatment(item, enrichment)
+                    lookup_incomplete = enrichment.status == "lookup_failed"
+                    enrichment.component_statuses.calculation = _calculation_component_status(
+                        enrichment,
+                        status=(
+                            "not_checked"
+                            if lookup_incomplete or item.duty_amount is None
+                            else "checked"
+                        ),
+                        reason=(
+                            enrichment.failure_reason
+                            or (
+                                ""
+                                if item.duty_amount is not None
+                                else "A final customs value and duty amount are not available."
+                            )
+                        ),
+                    )
+                    continue
+                reason = enrichment.failure_reason or "TARIC duty determination is not checked."
+                _mark_item_duty_not_checked(item, reason=reason)
+                _append_missing(item, "taric_duty")
+                enrichment.component_statuses.calculation = _calculation_component_status(
+                    enrichment,
+                    status="not_checked",
+                    reason=reason,
+                )
+                continue
+            item.missing_information = [
+                value
+                for value in item.missing_information
+                if _review_missing_key(value) != "classification.approval"
+            ]
             if enrichment.applicability_status != "resolved":
                 reason = enrichment.failure_reason or "TARIC measure applicability is unresolved."
                 _mark_item_duty_not_checked(item, reason=reason)
@@ -1322,46 +1381,34 @@ class BatchDecisionPipeline:
                     job=job,
                     bundle=bundle,
                 )
-            if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
-                _apply_mfn_fallback_to_duty_treatment(item, enrichment)
-                enrichment.component_statuses.calculation = _calculation_component_status(
-                    enrichment,
-                    status="checked" if item.duty_amount is not None else "not_checked",
-                    reason=(
-                        ""
-                        if item.duty_amount is not None
-                        else "A final customs value and duty amount are not available."
-                    ),
-                )
-                continue
-            duty_rate = Decimal(str(enrichment.mfn_duty_rate))
-            _apply_mfn_fallback_to_duty_treatment(item, enrichment)
-            item.duty_rate = float(duty_rate)
-            item.duty_breakdown = _append_sentence(
-                item.duty_breakdown,
-                f"MFN duty rate from TARIC enrichment: {enrichment.mfn_duty_rate}%.",
+            stored = _store_official_duty_rate_from_enrichment(
+                item,
+                enrichment,
+                note=(
+                    f"MFN duty rate from TARIC enrichment: {enrichment.mfn_duty_rate}%."
+                    if enrichment.mfn_duty_rate is not None
+                    else "Official TARIC ad valorem duty rate."
+                ),
             )
-            if item.duty_amount is not None or item.customs_value is None:
+            _apply_mfn_fallback_to_duty_treatment(item, enrichment)
+            if not stored and item.duty_rate is None:
+                reason = enrichment.failure_reason or "TARIC duty determination is not checked."
+                _mark_item_duty_not_checked(item, reason=reason)
+                _append_missing(item, "taric_duty")
                 enrichment.component_statuses.calculation = _calculation_component_status(
                     enrichment,
-                    status="checked" if item.duty_amount is not None else "not_checked",
-                    reason=(
-                        ""
-                        if item.duty_amount is not None
-                        else "A final customs value is not available for duty calculation."
-                    ),
+                    status="not_checked",
+                    reason=reason,
                 )
                 continue
-            try:
-                customs_value = Decimal(str(item.customs_value))
-            except InvalidOperation:
-                continue
-            if customs_value <= 0:
-                continue
-            item.duty_amount = float((customs_value * duty_rate) / Decimal("100"))
             enrichment.component_statuses.calculation = _calculation_component_status(
                 enrichment,
-                status="checked",
+                status="checked" if item.duty_amount is not None else "not_checked",
+                reason=(
+                    ""
+                    if item.duty_amount is not None
+                    else "A final customs value is not available for duty calculation."
+                ),
             )
 
     def _processed_items_from_declaration(
@@ -1638,9 +1685,8 @@ def _clear_duty_when_taric_enrichment_skipped(
 ) -> None:
     """Keep origin/valuation duty from looking selected when TARIC did not run.
 
-    Official measure lookup is deferred until classification approval. Origin and
-    valuation may still resolve a candidate A.TR/MFN rate; without a TARIC
-    enrichment those rates must stay reviewable ``not_checked`` outputs.
+    Origin and valuation may still resolve a candidate A.TR/MFN rate; without a
+    TARIC enrichment those rates must stay reviewable ``not_checked`` outputs.
     """
 
     enriched_line_ids = {enrichment.line_id for enrichment in taric_enrichments}
@@ -1655,6 +1701,97 @@ def _clear_duty_when_taric_enrichment_skipped(
             ),
         )
         _append_missing(item, "taric_duty")
+
+
+def _provisional_candidate_duty_rate(enrichment: DeclarationTaricEnrichment) -> Decimal | None:
+    """Return the looked-up TARIC rate for a pre-approval candidate, including 0%."""
+
+    if enrichment.effective_duty_rate is not None:
+        return Decimal(str(enrichment.effective_duty_rate))
+    if enrichment.mfn_duty_rate is not None:
+        return Decimal(str(enrichment.mfn_duty_rate))
+    return None
+
+
+def _provisional_enrichment_has_candidate_rate(enrichment: DeclarationTaricEnrichment) -> bool:
+    """Return whether provisional TARIC lookup produced a reviewable duty rate."""
+
+    return _provisional_candidate_duty_rate(enrichment) is not None
+
+
+def _store_official_duty_rate_from_enrichment(
+    item: ProcessedLineItem,
+    enrichment: DeclarationTaricEnrichment,
+    *,
+    note: str,
+) -> bool:
+    """Store an official ad valorem % from enrichment, including 0.
+
+    Returns:
+        True when a rate is present on the line after this call.
+    """
+
+    if item.duty_rate is not None:
+        _fill_duty_amount_from_rate(item)
+        return True
+    duty_rate = _provisional_candidate_duty_rate(enrichment)
+    if duty_rate is None:
+        return False
+    item.duty_rate = float(duty_rate)
+    item.duty_breakdown = _append_sentence(item.duty_breakdown, note)
+    _fill_duty_amount_from_rate(item)
+    return True
+
+
+def _apply_candidate_duty_rate_from_enrichment(
+    item: ProcessedLineItem,
+    enrichment: DeclarationTaricEnrichment,
+) -> None:
+    """Copy a looked-up candidate rate onto the line when treatment did not set one."""
+
+    duty_rate = _provisional_candidate_duty_rate(enrichment)
+    _store_official_duty_rate_from_enrichment(
+        item,
+        enrichment,
+        note=(
+            "Provisional TARIC duty rate before classification approval: "
+            f"{duty_rate}%."
+        ),
+    )
+
+
+def _fill_duty_amount_from_rate(item: ProcessedLineItem) -> None:
+    """Compute duty amount when a rate exists and customs value is now available."""
+
+    if item.duty_amount is not None or item.duty_rate is None or item.customs_value is None:
+        return
+    customs_value = _decimal_from_text(item.customs_value)
+    if customs_value is None or customs_value <= 0:
+        return
+    item.duty_amount = float((customs_value * Decimal(str(item.duty_rate))) / Decimal("100"))
+
+
+def _demote_provisional_duty_candidate(item: ProcessedLineItem, *, reason: str) -> None:
+    """Keep a looked-up candidate rate while blocking filing until classification approval."""
+
+    item.duty_treatment_review_required = True
+    _append_missing(item, "classification.approval")
+    treatment = item.duty_treatment_result
+    if treatment is None:
+        return
+    item.duty_treatment_result = treatment.model_copy(
+        update={
+            "status": "requires_review",
+            "review_required": True,
+            "duty_due_final": None,
+            "preference_needs_review": True,
+            "required_actions": _dedupe_strings(
+                [*treatment.required_actions, "classification_approval"]
+            ),
+            "notes": _dedupe_strings([*treatment.notes, reason]),
+        },
+        deep=True,
+    )
 
 
 def _mark_item_duty_not_checked(item: ProcessedLineItem, *, reason: str) -> None:
@@ -1857,15 +1994,39 @@ def _dispatch_country_from_bundle(bundle: DocumentBundle) -> str | None:
     return None
 
 
+def duty_lookup_context(
+    *,
+    bundle: DocumentBundle | None = None,
+    item: ProcessedLineItem | None = None,
+) -> tuple[str | None, list[str]]:
+    """Return dispatch country and proof types for TARIC lookup geography.
+
+    Args:
+        bundle: Packet document bundle when available.
+        item: Processed line whose origin attachments may add proofs.
+
+    Returns:
+        Dispatch ISO-2 (or ``None``) and de-duplicated proof labels. A.TR
+        without extracted dispatch does not invent a CU partner.
+    """
+
+    dispatch_country = _dispatch_country_from_bundle(bundle) if bundle is not None else None
+    proofs: list[str] = []
+    if bundle is not None:
+        proofs.extend(_proof_types_from_bundle_for_duty_treatment(bundle))
+    if item is not None:
+        proofs.extend(_proof_types_for_duty_treatment(item))
+    return dispatch_country, _dedupe_strings(proofs)
+
+
 def _duty_treatment_country_from_bundle(bundle: DocumentBundle) -> str | None:
     """Return the dispatch country for A.TR customs-union duty lookup."""
 
-    dispatch_country = _dispatch_country_from_bundle(bundle)
-    if normalize_country_code(dispatch_country) != "TR":
-        return None
-    if "A.TR" not in _proof_types_from_bundle_for_duty_treatment(bundle):
-        return None
-    return "TR"
+    dispatch_country, proof_types = duty_lookup_context(bundle=bundle)
+    return customs_union_duty_lookup_country(
+        dispatch_country=dispatch_country,
+        proof_types=proof_types,
+    )
 
 
 def _dispatch_country_code_from_text(value: str | None) -> str | None:

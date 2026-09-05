@@ -140,6 +140,48 @@ def test_matrix_happy_packet_has_no_mismatches() -> None:
     assert incoterm.agreed_value == "DAP"
 
 
+def test_matrix_optional_invoice_number_from_extracted_fact() -> None:
+    """Extracted invoice.invoice_number is available without joining the 9-field checklist."""
+
+    bundle = _happy_bundle()
+
+    matrix = build_packet_comparison_matrix(bundle)
+    field = _field(matrix, "invoice.invoice_number")
+
+    assert field.required is False
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.agreed_value == "SYN-INV-001"
+    keys = [item.field_key for item in matrix.fields]
+    for field_key in _EXPERT_CHECKLIST_KEYS:
+        assert field_key in keys
+    assert keys.index("invoice.invoice_number") < keys.index("invoice.total_amount")
+
+
+def test_matrix_invoice_number_accepts_reference_alias() -> None:
+    """reference.invoice_number facts feed the optional invoice identifier row."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.invoice.invoice_number = None
+    bundle.declaration_facts.reference_numbers.invoice_number = None
+    for record in bundle.documents:
+        record.facts = [
+            fact
+            for fact in record.facts
+            if fact.key not in {"invoice.invoice_number", "reference.invoice_number"}
+        ]
+    _attach_fact(
+        bundle,
+        "synthetic_invoice.pdf",
+        "reference.invoice_number",
+        "PAT2024000000118",
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "invoice.invoice_number")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.agreed_value == "PAT2024000000118"
+
+
 def test_matrix_orders_fields_deterministically() -> None:
     """Field order is stable across repeated builds."""
 

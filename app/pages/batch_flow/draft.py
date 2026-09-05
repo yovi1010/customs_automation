@@ -35,7 +35,10 @@ from app.pages.batch_flow.ui import (
     source_card,
     taric_code_html,
 )
-from customs_assistant.batch.duty_treatment import EU_ORIGIN_NO_IMPORT_DUTY
+from customs_assistant.batch.duty_treatment import (
+    EU_ORIGIN_NO_IMPORT_DUTY,
+    EU_TR_CUSTOMS_UNION_ATR,
+)
 
 
 def _matrix_value(matrix: object, field_key: str) -> str:
@@ -133,14 +136,33 @@ def _kv_input(
     extra: object = None,
     *,
     extra_cls: str = "",
-) -> tuple[object, object]:
-    return (
-        Div(label, cls="k"),
-        Div(
-            _draft_input(job_id, field_key, value, extra_cls=extra_cls),
-            extra,
-            style="display:flex;align-items:center;gap:6px",
+    placeholder: str = "",
+) -> object:
+    label_el = (
+        Div(Span(label), extra, cls="k") if extra is not None else Div(label, cls="k")
+    )
+    return Div(
+        label_el,
+        _draft_input(
+            job_id,
+            field_key,
+            value,
+            extra_cls=extra_cls,
+            placeholder=placeholder,
         ),
+        cls="flow-kv-field",
+    )
+
+
+def _source_hint(message: str, *, warn: bool = False) -> object:
+    """Small source marker beside a table cell; tooltip explains the origin."""
+
+    return Span(
+        "i",
+        cls="flow-source-hint is-warn" if warn else "flow-source-hint",
+        data_tip=message,
+        tabindex="0",
+        aria_label=message,
     )
 
 
@@ -149,10 +171,20 @@ def render_flow_draft_pending(
     error_message: str = "",
     *,
     blocked: bool = False,
+    skip_diffs: bool = False,
 ) -> object:
     """Render the polling placeholder, or a parked error with no spinner."""
 
     if blocked:
+        back_href = "/batch/flow/scan" if skip_diffs else f"/batch/flow/{job_id}/diffs"
+        back_label = (
+            t("flow.draft_back_scan") if skip_diffs else t("flow.draft_back_diffs")
+        )
+        hint = (
+            t("flow.draft_blocked_hint_scan")
+            if skip_diffs
+            else t("flow.draft_blocked_hint")
+        )
         return Div(
             Div(
                 flow_banner(error_message or t("flow.draft_blocked"), "err"),
@@ -160,11 +192,11 @@ def render_flow_draft_pending(
                 style="padding-top:0",
             ),
             flow_footer(
-                Span(t("flow.draft_blocked_hint"), cls="flow-hint"),
+                Span(hint, cls="flow-hint"),
                 Div(cls="flow-spacer"),
                 A(
-                    t("flow.draft_back_diffs"),
-                    href=f"/batch/flow/{job_id}/diffs",
+                    back_label,
+                    href=back_href,
                     cls="flow-btn flow-btn-primary",
                     style="text-decoration:none",
                 ),
@@ -198,16 +230,44 @@ def _duty_percent_display(item: object) -> str:
     return f"{float(duty_rate):g}"
 
 
+def _duty_taric_lookup_failed(item: object) -> bool:
+    """Return whether duty is empty because official TARIC lookup failed."""
+
+    missing = {
+        str(value).casefold()
+        for value in getattr(item, "missing_information", ()) or ()
+        if value
+    }
+    if "taric_duty" in missing:
+        return True
+    blobs: list[str] = []
+    for warning in getattr(item, "regulatory_warnings", ()) or ():
+        blobs.append(str(warning))
+    treatment = getattr(item, "duty_treatment_result", None)
+    for note in getattr(treatment, "notes", ()) or ():
+        blobs.append(str(note))
+    text = " ".join(blobs).casefold()
+    needles = (
+        "retry taric",
+        "declarability_check_unavailable",
+        "temporarily unavailable",
+        "lookup was unavailable",
+        "taric_degraded",
+        "taric timed out",
+    )
+    return any(needle in text for needle in needles)
+
+
 def _duty_cell(job_id: str, item: object) -> object:
     line_number = int(getattr(item, "line_number", 0) or 0)
-    proof = str(getattr(item, "proof_of_origin", "") or "")
     hint = None
-    duty_rate = getattr(item, "duty_rate", None)
     basis = str(getattr(item, "duty_treatment_basis", "") or "")
     if basis == EU_ORIGIN_NO_IMPORT_DUTY:
         hint = flow_badge(t("flow.draft_duty_eu_exempt"), "ok")
-    elif duty_rate is not None and float(duty_rate) == 0 and "atr" in proof.lower():
+    elif basis == EU_TR_CUSTOMS_UNION_ATR:
         hint = Span(t("flow.draft_duty_atr_hint"), cls="flow-muted")
+    elif not _duty_percent_display(item) and _duty_taric_lookup_failed(item):
+        hint = Span(t("flow.draft_duty_taric_unavailable"), cls="flow-muted")
     return Div(
         Input(
             cls="flow-text flow-mono",
@@ -255,16 +315,20 @@ def _line_row(
         "hx_target": "#flow-sheet",
         "hx_swap": "outerHTML",
     }
-    pkg_chip = None
-    gross_chip = None
+    pkg_hint = None
+    gross_hint = None
     if diffs_seen:
-        pkg_chip = flow_badge(
-            t("flow.draft_chip_unconfirmed_packages") if flagged else t("flow.draft_chip_from_invoice"),
-            "warn" if flagged else "ok",
+        pkg_hint = _source_hint(
+            t("flow.draft_hint_unconfirmed_packages")
+            if flagged
+            else t("flow.draft_hint_from_invoice"),
+            warn=flagged,
         )
-        gross_chip = flow_badge(
-            t("flow.draft_chip_unconfirmed_gross") if flagged else t("flow.draft_chip_from_packing"),
-            "warn" if flagged else "ok",
+        gross_hint = _source_hint(
+            t("flow.draft_hint_unconfirmed_gross")
+            if flagged
+            else t("flow.draft_hint_from_packing"),
+            warn=flagged,
         )
     return Tr(
         Td(_goods_input(job_id, line_number, "line_number", str(line_number), extra_cls="flow-line-no")),
@@ -278,40 +342,44 @@ def _line_row(
         ),
         Td(
             Div(
-                Div(
-                    Span(t("flow.draft_packages"), cls="flow-label"),
-                    _draft_input(
-                        job_id,
-                        "package.package_count",
-                        packages,
-                        placeholder=t("flow.draft_packages"),
-                    ),
-                    cls="flow-qty-field",
+                _draft_input(
+                    job_id,
+                    "package.package_count",
+                    packages,
+                    extra_cls="flow-mono",
+                    placeholder=t("flow.draft_packages"),
                 ),
-                Div(
-                    Span(t("flow.draft_net"), cls="flow-label"),
-                    _draft_input(
-                        job_id,
-                        "package.net_weight",
-                        net or quantity_text,
-                        placeholder=t("flow.draft_net"),
-                    ),
-                    cls="flow-qty-field",
+                pkg_hint,
+                cls="flow-cell-plain",
+            ),
+            cls="flow-num",
+        ),
+        Td(
+            Div(
+                _draft_input(
+                    job_id,
+                    "package.net_weight",
+                    net or quantity_text,
+                    extra_cls="flow-mono",
+                    placeholder=t("flow.draft_net"),
                 ),
-                Div(
-                    Span(t("flow.draft_gross"), cls="flow-label"),
-                    _draft_input(
-                        job_id,
-                        "package.gross_weight",
-                        gross,
-                        placeholder=t("flow.draft_gross"),
-                    ),
-                    cls="flow-qty-field",
+                cls="flow-cell-plain",
+            ),
+            cls="flow-num",
+        ),
+        Td(
+            Div(
+                _draft_input(
+                    job_id,
+                    "package.gross_weight",
+                    gross,
+                    extra_cls="flow-mono",
+                    placeholder=t("flow.draft_gross"),
                 ),
-                pkg_chip,
-                gross_chip,
-                cls="flow-cell-edit",
-            )
+                gross_hint,
+                cls="flow-cell-plain",
+            ),
+            cls="flow-num",
         ),
         Td(
             taric_code_html(getattr(item, "taric_code", None)),
@@ -327,11 +395,56 @@ def _line_row(
         ),
         Td(
             f"{currency} {_money(customs_value)}",
-            cls="flow-click",
+            cls="flow-click flow-num",
             hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
             **sheet_attrs,
         ),
-        Td(_duty_cell(job_id, item)),
+        Td(_duty_cell(job_id, item), cls="flow-num"),
+    )
+
+
+def _mentions_atr(text: str) -> bool:
+    compact = str(text or "").casefold().replace(" ", "")
+    return "a.tr" in compact or "a_tr" in compact or "atr_movement" in compact
+
+
+def packet_has_atr_evidence(
+    *,
+    items: list[object] | tuple[object, ...] = (),
+    document_types: tuple[str, ...] = (),
+    filenames: tuple[str, ...] = (),
+) -> bool:
+    """Return whether the packet includes A.TR free-circulation evidence."""
+
+    if any(str(dtype or "").strip() == "atr_movement_certificate" for dtype in document_types):
+        return True
+    if any(_mentions_atr(name) for name in filenames):
+        return True
+    return any(
+        _mentions_atr(str(getattr(item, "proof_of_origin", "") or ""))
+        for item in items
+    )
+
+
+def packet_has_atr_evidence_from_job(job: object) -> bool:
+    """Inspect a batch job's documents and line proofs for A.TR."""
+
+    types: list[str] = []
+    names: list[str] = []
+    bundle = getattr(job, "document_bundle", None)
+    for doc in getattr(bundle, "documents", ()) or ():
+        types.append(str(getattr(getattr(doc, "document_type", None), "value", "") or ""))
+        names.append(
+            str(
+                getattr(doc, "filename", "")
+                or getattr(doc, "parent_filename", "")
+                or ""
+            )
+        )
+    return packet_has_atr_evidence(
+        items=tuple(getattr(job, "items", ()) or ()),
+        document_types=tuple(types),
+        filenames=tuple(names),
     )
 
 
@@ -345,6 +458,7 @@ def render_flow_draft_body(
     lodging_office: str,
     reviewed_values: dict[str, str] | None = None,
     diffs_seen: bool = False,
+    show_atr_note: bool = False,
 ) -> object:
     """Render the draft body: summary cards, line table, footer.
 
@@ -357,12 +471,14 @@ def render_flow_draft_body(
         lodging_office: Currently configured lodging customs office.
         reviewed_values: Overlay of ``CORRECT_FACT`` values.
         diffs_seen: Whether the diffs screen ran for this job.
+        show_atr_note: Show the A.TR free-circulation disclaimer.
 
     Returns:
         FastHTML div with id ``flow-draft-body``.
     """
 
     values = reviewed_values or {}
+    office_filled = bool((lodging_office or "").strip())
     banners: list[object] = []
     if flagged:
         banners.append(flow_banner(t("flow.draft_banner_flagged"), "warn"))
@@ -370,7 +486,7 @@ def render_flow_draft_body(
         banners.append(flow_banner(t("flow.draft_banner_resolved"), "ok"))
     else:
         banners.append(flow_banner(t("flow.draft_banner_info"), "info"))
-    if not (lodging_office or "").strip():
+    if not office_filled:
         banners.append(flow_banner(t("flow.draft_banner_lodging"), "warn"))
 
     shipment = getattr(worksheet, "shipment", None)
@@ -394,22 +510,24 @@ def render_flow_draft_body(
         )
 
     procedure = _reviewed_value(values, "flow.procedure") or t("flow.nav_procedure")
-    invoice_ref = _reviewed_value(values, "flow.invoice_ref")
+    invoice_ref = _reviewed_value(values, "flow.invoice_ref") or _display_value(
+        matrix, values, "invoice.invoice_number"
+    )
     declarant = _reviewed_value(values, "flow.declarant")
 
     cards = Div(
         Div(
             Div(t("flow.draft_card_shipment"), cls="flow-label"),
             Div(
-                *_kv_input(job_id, t("flow.draft_procedure"), "flow.procedure", procedure),
-                *_kv_input(job_id, t("flow.draft_invoice_ref"), "flow.invoice_ref", invoice_ref),
-                *_kv_input(
+                _kv_input(job_id, t("flow.draft_procedure"), "flow.procedure", procedure),
+                _kv_input(job_id, t("flow.draft_invoice_ref"), "flow.invoice_ref", invoice_ref),
+                _kv_input(
                     job_id,
                     t("flow.draft_incoterm"),
                     "incoterm.code",
                     _display_value(matrix, values, "incoterm.code"),
                 ),
-                *_kv_input(
+                _kv_input(
                     job_id,
                     t("flow.draft_transport"),
                     "transport.vessel_or_vehicle",
@@ -424,20 +542,20 @@ def render_flow_draft_body(
         Div(
             Div(t("flow.draft_card_parties"), cls="flow-label"),
             Div(
-                *_kv_input(
+                _kv_input(
                     job_id,
                     t("flow.draft_exporter"),
                     "party.seller",
                     _display_value(matrix, values, "party.seller"),
                     seller_chip,
                 ),
-                *_kv_input(
+                _kv_input(
                     job_id,
                     t("flow.draft_importer"),
                     "party.buyer",
                     _display_value(matrix, values, "party.buyer"),
                 ),
-                *_kv_input(job_id, t("flow.draft_declarant"), "flow.declarant", declarant),
+                _kv_input(job_id, t("flow.draft_declarant"), "flow.declarant", declarant),
                 cls="flow-kv",
                 style="margin-top:8px",
             ),
@@ -446,19 +564,19 @@ def render_flow_draft_body(
         Div(
             Div(t("flow.draft_card_values"), cls="flow-label"),
             Div(
-                *_kv_input(
+                _kv_input(
                     job_id,
                     t("flow.draft_invoice_value"),
                     "invoice.total_amount",
                     invoice_total,
                 ),
-                *_kv_input(
+                _kv_input(
                     job_id,
                     t("flow.draft_freight"),
                     "valuation.freight_amount",
                     freight_text,
                 ),
-                *_kv_input(
+                _kv_input(
                     job_id,
                     t("flow.draft_insurance"),
                     "valuation.insurance_amount",
@@ -467,12 +585,13 @@ def render_flow_draft_body(
                     if insurance_missing
                     else None,
                 ),
-                *_kv_input(
+                _kv_input(
                     job_id,
                     t("flow.draft_office"),
                     "lodging_office",
                     lodging_office,
-                    extra_cls="" if (lodging_office or "").strip() else "is-blocking",
+                    extra_cls="" if office_filled else "is-blocking",
+                    placeholder="" if office_filled else t("flow.draft_office_placeholder"),
                 ),
                 cls="flow-kv",
                 style="margin-top:8px",
@@ -489,11 +608,13 @@ def render_flow_draft_body(
                 Tr(
                     Th(t("flow.draft_col_line")),
                     Th(t("flow.draft_col_description")),
-                    Th(t("flow.draft_col_quantity")),
+                    Th(t("flow.draft_col_packages"), cls="flow-num"),
+                    Th(t("flow.draft_col_net"), cls="flow-num"),
+                    Th(t("flow.draft_col_gross"), cls="flow-num"),
                     Th("TARIC"),
                     Th(t("flow.draft_col_origin")),
-                    Th(t("flow.draft_col_value")),
-                    Th(t("flow.draft_col_duty")),
+                    Th(t("flow.draft_col_value"), cls="flow-num"),
+                    Th(t("flow.draft_col_duty"), cls="flow-num"),
                 )
             ),
             Tbody(
@@ -543,7 +664,9 @@ def render_flow_draft_body(
             *banners,
             cards,
             table,
-            P(t("flow.draft_atr_note"), cls="flow-muted", style="margin-top:12px"),
+            P(t("flow.draft_atr_note"), cls="flow-muted", style="margin-top:12px")
+            if show_atr_note
+            else None,
             cls="flow-stage is-wide",
             style="padding-top:0",
         ),
@@ -755,8 +878,14 @@ def render_taric_sheet(
     )
 
 
-def render_origin_sheet(job_id: str, item: object) -> object:
-    """Render the origin dossier side sheet (origin vs A.TR vs dispatch)."""
+def render_origin_sheet(
+    job_id: str,
+    item: object,
+    *,
+    job: object | None = None,
+    dispatch_country: str | None = None,
+) -> object:
+    """Render the origin dossier side sheet (origin vs proof vs dispatch)."""
 
     line_number = int(getattr(item, "line_number", 0) or 0)
     origin = str(getattr(item, "origin_country", "") or "—")
@@ -764,6 +893,12 @@ def render_origin_sheet(job_id: str, item: object) -> object:
     reasoning = str(getattr(item, "origin_reasoning", "") or "")
     evidence = list(getattr(item, "origin_evidence", ()) or ())
     proof = getattr(item, "proof_of_origin", None)
+    resolved_dispatch = _origin_sheet_dispatch_country(
+        item,
+        job=job,
+        dispatch_country=dispatch_country,
+    )
+    show_atr_warning = _origin_sheet_has_atr(item, job=job)
 
     details: list[object] = []
     if reasoning:
@@ -774,9 +909,18 @@ def render_origin_sheet(job_id: str, item: object) -> object:
         details.append(Div(t("flow.sheet_origin_proof"), cls="flow-label"))
         details.append(P(str(proof)))
 
-    body: list[object] = [
-        flow_banner(t("flow.sheet_origin_atr_warning"), "warn"),
-    ]
+    body: list[object] = []
+    if show_atr_warning:
+        body.append(flow_banner(t("flow.sheet_origin_atr_warning"), "warn"))
+    body.append(
+        Div(
+            Div(t("flow.dispatch_country"), cls="flow-label"),
+            P(
+                resolved_dispatch or t("flow.sheet_origin_dispatch_missing"),
+                cls="" if resolved_dispatch else "flow-muted",
+            ),
+        )
+    )
     if details:
         body.append(_sheet_accordion(t("flow.sheet_origin_country"), *details))
     body.append(
@@ -798,6 +942,32 @@ def render_origin_sheet(job_id: str, item: object) -> object:
         body=body,
         form_id=form_id,
     )
+
+
+def _origin_sheet_dispatch_country(
+    item: object,
+    *,
+    job: object | None,
+    dispatch_country: str | None,
+) -> str | None:
+    if dispatch_country:
+        return str(dispatch_country).strip().upper() or None
+    bundle = getattr(job, "document_bundle", None) if job is not None else None
+    if bundle is None:
+        stored = getattr(item, "dispatch_country", None)
+        return str(stored).strip().upper() if stored else None
+    from customs_assistant.batch.decision_pipeline import duty_lookup_context
+
+    dispatch, _proofs = duty_lookup_context(bundle=bundle)
+    return dispatch
+
+
+def _origin_sheet_has_atr(item: object, *, job: object | None) -> bool:
+    if packet_has_atr_evidence(items=(item,)):
+        return True
+    if job is None:
+        return False
+    return packet_has_atr_evidence_from_job(job)
 
 
 def render_value_sheet(

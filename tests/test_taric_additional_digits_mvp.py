@@ -254,3 +254,34 @@ async def test_no_children_surfaces_taric_declarability_degraded_state(
     assert result.debug_metadata["fallback_reason"] == "taric_declarability_degraded"
     assert result.debug_metadata["declarability_status"] == "taric_degraded"
     assert result.debug_metadata["declarability_warning_code"] == "taric_degraded"
+
+
+@pytest.mark.asyncio
+async def test_initial_leaf_kept_when_declarability_degraded(classifier) -> None:
+    """A TARIC timeout must not treat a 10-digit leaf as not declarable."""
+
+    classifier.duty_service.check_declarable_status = AsyncMock(
+        return_value=SimpleNamespace(
+            status="taric_degraded",
+            is_declarable=None,
+            warning_code="taric_degraded",
+            warning_message="TARIC declarability check is temporarily unavailable.",
+            degraded=True,
+        )
+    )
+    classifier.duty_service.check_declarable = AsyncMock(return_value=False)
+    classifier._validate_and_refine = AsyncMock()
+
+    initial = _make_result("3901209000", description="HDPE granules")
+    result, refined = await classifier._confirm_or_refine_initial_declarable_code(
+        Item(description="HDPE granules"),
+        initial,
+        "context",
+    )
+
+    classifier.duty_service.check_declarable_status.assert_awaited_once_with("3901209000")
+    classifier._validate_and_refine.assert_not_awaited()
+    assert refined is False
+    assert result.taric_code == "3901209000"
+    assert result.requires_final_confirmation is True
+    assert result.debug_metadata["fallback_reason"] == "taric_declarability_degraded"

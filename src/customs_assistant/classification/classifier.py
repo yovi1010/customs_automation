@@ -787,18 +787,13 @@ class TARICClassifier:
                 result = await self._resolve_additional_digits(item, result)
 
         if result.taric_code and not result.needs_clarification:
-            # Check if declarable
-            is_valid = await self.duty_service.check_declarable(result.taric_code)
-
-            if not is_valid:
-                log_safe_event(
-                    logger,
-                    logging.WARNING,
-                    "classification.initial_code_not_declarable",
-                    content=result.taric_code,
-                )
+            result, initial_refined = await self._confirm_or_refine_initial_declarable_code(
+                item,
+                result,
+                context,
+            )
+            if initial_refined:
                 refinement_triggered = True
-                result = await self._validate_and_refine(item, result, context)
 
         if result.taric_code and not result.needs_clarification:
             result = await self._rerank_candidate_for_fact_consistency(item, result)
@@ -3479,6 +3474,14 @@ class TARICClassifier:
         raw_value = getattr(value, "value", value)
         return str(raw_value)
 
+    def _uses_structured_declarability(self) -> bool:
+        """Return whether the duty service exposes structured declarability status."""
+
+        return (
+            hasattr(type(self.duty_service), "check_declarable_status")
+            or "check_declarable_status" in getattr(self.duty_service, "__dict__", {})
+        )
+
     @classmethod
     def _is_declarability_degraded(cls, result: object | None) -> bool:
         """Return whether a declarability result needs degraded-mode review."""
@@ -3489,6 +3492,94 @@ class TARICClassifier:
             return True
         status = cls._metadata_text(getattr(result, "status", None)).lower()
         return status in {"degraded", "parse_error", "taric_degraded"}
+
+    def _stamp_declarability_degraded_review(
+        self,
+        result: ClassificationResult,
+        *,
+        candidate_code: str,
+        declarability_result: object | None,
+    ) -> None:
+        """Keep a TARIC candidate and mark it for review after a TARIC outage."""
+
+        status_value = self._metadata_text(
+            getattr(declarability_result, "status", None),
+            default="degraded",
+        )
+        warning_code = self._metadata_text(
+            getattr(declarability_result, "warning_code", None),
+            default="taric_degraded",
+        )
+        result.taric_code = candidate_code
+        result.taric_code_formatted = self._format_code(candidate_code)
+        result.requires_final_confirmation = True
+        result.final_confirmation_reason = (
+            "TARIC declarability could not be confirmed because the "
+            "official service is temporarily unavailable."
+        )
+        result.debug_metadata.update(
+            {
+                "fallback_reason": "taric_declarability_degraded",
+                "candidate_code": candidate_code,
+                "declarability_status": status_value,
+                "declarability_warning_code": warning_code,
+            }
+        )
+
+    async def _confirm_or_refine_initial_declarable_code(
+        self,
+        item: Item,
+        result: ClassificationResult,
+        context: str,
+    ) -> tuple[ClassificationResult, bool]:
+        """Keep a leaf code when TARIC is down; refine only when it is not a leaf.
+
+        Args:
+            item: Item being classified.
+            result: Current classification candidate.
+            context: Classification context passed to refinement.
+
+        Returns:
+            The possibly refined result, and whether refinement ran.
+        """
+
+        if not result.taric_code or result.needs_clarification:
+            return result, False
+
+        declarability_result: object | None = None
+        if self._uses_structured_declarability():
+            status_checker = cast(
+                Callable[[str], Awaitable[object]],
+                getattr(self.duty_service, "check_declarable_status"),
+            )
+            declarability_result = await status_checker(result.taric_code)
+            if self._is_declarability_degraded(declarability_result):
+                logger.warning(
+                    "TARIC declarability check degraded for initial code %s; "
+                    "retaining code for final review",
+                    result.taric_code,
+                )
+                self._stamp_declarability_degraded_review(
+                    result,
+                    candidate_code=result.taric_code,
+                    declarability_result=declarability_result,
+                )
+                return result, False
+            is_valid = getattr(declarability_result, "is_declarable", None) is True
+        else:
+            is_valid = await self.duty_service.check_declarable(result.taric_code)
+
+        if is_valid:
+            return result, False
+
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            "classification.initial_code_not_declarable",
+            content=result.taric_code,
+        )
+        refined = await self._validate_and_refine(item, result, context)
+        return refined, True
 
     def _stamp_result(self, result: ClassificationResult, item: Item) -> None:
         """Stamp classification lineage fields on a completed result.
@@ -3818,10 +3909,7 @@ Respond with JSON:
             # No children: only keep the conventional 00 suffix if the exact
             # 10-digit candidate is declarable.
             candidate_code = code if len(code) == 10 else f"{code_8}00"
-            use_structured_declarability = (
-                hasattr(type(self.duty_service), "check_declarable_status")
-                or "check_declarable_status" in getattr(self.duty_service, "__dict__", {})
-            )
+            use_structured_declarability = self._uses_structured_declarability()
             declarability_result: object | None = None
             if use_structured_declarability:
                 status_checker = cast(
@@ -3850,33 +3938,15 @@ Respond with JSON:
                     }
                 )
             elif self._is_declarability_degraded(declarability_result):
-                status_value = self._metadata_text(
-                    getattr(declarability_result, "status", None),
-                    default="degraded",
-                )
-                warning_code = self._metadata_text(
-                    getattr(declarability_result, "warning_code", None),
-                    default="taric_degraded",
-                )
                 logger.warning(
                     "TARIC declarability check degraded for candidate %s; "
                     "retaining code for final review",
                     candidate_code,
                 )
-                result.taric_code = candidate_code
-                result.taric_code_formatted = self._format_code(candidate_code)
-                result.requires_final_confirmation = True
-                result.final_confirmation_reason = (
-                    "TARIC declarability could not be confirmed because the "
-                    "official service is temporarily unavailable."
-                )
-                result.debug_metadata.update(
-                    {
-                        "fallback_reason": "taric_declarability_degraded",
-                        "candidate_code": candidate_code,
-                        "declarability_status": status_value,
-                        "declarability_warning_code": warning_code,
-                    }
+                self._stamp_declarability_degraded_review(
+                    result,
+                    candidate_code=candidate_code,
+                    declarability_result=declarability_result,
                 )
             else:
                 logger.warning(

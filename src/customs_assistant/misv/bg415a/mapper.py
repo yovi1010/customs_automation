@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.misv.bg415a.metadata_profile import (
     Bg415AMetadataIssue,
     Bg415AMetadataProfile,
@@ -168,10 +169,11 @@ class Bg415AMappingContext(Bg415AMapperBaseModel):
     delivery_terms: Bg415ADeliveryTerms | None = None
     transport: Bg415ATransport | None = None
     goods_location: Bg415AGoodsLocation | None = None
+    country_of_dispatch: str | None = None
     warnings: tuple[Bg415ADraftWarning, ...] = Field(default_factory=tuple)
     source_references: tuple[str, ...] = Field(default_factory=tuple)
 
-    @field_validator("shipment_id", "lodging_office_country", mode="before")
+    @field_validator("shipment_id", "lodging_office_country", "country_of_dispatch", mode="before")
     @classmethod
     def _optional_text(cls, value: object) -> str | None:
         return _clean_optional_string(value)
@@ -448,6 +450,7 @@ def _goods_item(
             ),
             source_references=procedure_mapping.source_references,
         ),
+        country_of_dispatch=_iso2_dispatch_country(context.country_of_dispatch),
         document_references=_item_document_references(line),
         previous_documents=_document_groups(context, line.line_id, Bg415ADocumentGroupType.PREVIOUS_DOCUMENT),
         supporting_documents=_document_groups(context, line.line_id, Bg415ADocumentGroupType.SUPPORTING_DOCUMENT),
@@ -993,6 +996,12 @@ def _issue_sort_key(issue: Bg415AMappingIssue) -> tuple[int, str, str, str]:
 
 def _has_blocking_issues(issues: Sequence[Bg415AMappingIssue]) -> bool:
     return any(issue.severity == "blocking" for issue in issues)
+
+
+def _iso2_dispatch_country(value: str | None) -> str | None:
+    """Return an ISO-2 dispatch country when the mapper was given one."""
+
+    return normalize_country_code(value)
 
 
 def _digits(value: object | None) -> str:

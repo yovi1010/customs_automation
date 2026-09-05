@@ -1928,6 +1928,7 @@ class _ConfirmedBatchFinalizationRequest:
     language: str
     packet_input_hash: str
     retention_epoch: int = 0
+    file_type_overrides: tuple[tuple[int, str], ...] = ()
 
 
 _confirmed_finalization_lock = threading.Lock()
@@ -6933,6 +6934,29 @@ async def _start_finalized_packet_pipeline(
     return batch_processor.start_reserved_job(job_id, invoice)
 
 
+def _flow_file_type_override(
+    file_id: int | None,
+    *,
+    primary_file_id: int | None,
+    file_type_overrides: Mapping[int, str],
+) -> DocumentType | None:
+    """Return the first-pass extraction type for one uploaded file.
+
+    Reviewer-confirmed Scan types win. Otherwise the primary goods file still
+    extracts as a commercial invoice.
+    """
+
+    if file_id is not None:
+        overlay = str(file_type_overrides.get(file_id) or "").strip()
+        if overlay:
+            parsed = _document_type_from_review_value(overlay)
+            if parsed is not None:
+                return parsed
+    if file_id is not None and file_id == primary_file_id:
+        return DocumentType.COMMERCIAL_INVOICE
+    return None
+
+
 async def _enrich_finalized_shipment_bundle(
     request: _ConfirmedBatchFinalizationRequest,
     *,
@@ -6990,8 +7014,10 @@ async def _enrich_finalized_shipment_bundle(
         )
         if not ocr_text.strip():
             continue
-        document_type_override = (
-            DocumentType.COMMERCIAL_INVOICE if file_id == primary_file_id else None
+        document_type_override = _flow_file_type_override(
+            file_id,
+            primary_file_id=primary_file_id,
+            file_type_overrides=dict(request.file_type_overrides),
         )
         layout_artifact = (
             _ocr_layout_artifact_cache.get(file_id) if file_id is not None else None

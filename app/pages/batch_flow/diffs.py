@@ -340,7 +340,7 @@ def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:
             hx_post=f"/batch/flow/{job_id}/proceed",
             hx_vals='{"mode": "resolve"}',
             hx_include="#flow-origin-country",
-            hx_target="#flow-diffs-body",
+            hx_target="#flow-root",
             hx_swap="outerHTML",
             **flow_step_request_attrs(),
         ),

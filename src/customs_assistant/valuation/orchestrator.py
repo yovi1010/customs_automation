@@ -18,6 +18,7 @@ from typing import Protocol, TypeVar
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.duty_service import (
     DutyResult,
+    TaricDutyLookupOutcome,
     TaricDutyService,
 )
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts, parse_valuation_date
@@ -1775,7 +1776,7 @@ class ValuationOrchestrator:
             )
             return result
 
-        taric_code = _item_text(item_info, "taric_code") or "0000000000"
+        taric_code = _item_text(item_info, "taric_code")
         product_origin_country = _normalize_country_of_origin(
             _item_text(item_info, "country_of_origin")
         )
@@ -1784,6 +1785,22 @@ class ValuationOrchestrator:
             or product_origin_country
         )
         language = _item_text(item_info, "language")
+
+        if not taric_code:
+            result.duty_rate = None
+            result.duty_amount = None
+            result.total_landed_cost = None
+            result.notes.append(
+                "BLOCKED: A 10-digit TARIC code is required for duty calculation. "
+                "Cannot produce a compliant calculation without it."
+            )
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            return result
 
         if not duty_lookup_country:
             result.duty_rate = None
@@ -1884,12 +1901,24 @@ class ValuationOrchestrator:
                 result.duty_rate = None
                 result.duty_amount = None
                 result.total_landed_cost = None
-                result.notes.append(
-                    "BLOCKED: TARIC duty lookup returned no result. This may indicate a network "
-                    "error, a non-declarable code, or a specific/compound duty that requires "
-                    "manual determination. Cannot produce a compliant landed cost without a "
-                    "confirmed duty rate."
-                )
+                if duty_result.lookup_outcome is TaricDutyLookupOutcome.NO_MEASURE:
+                    result.notes.append(
+                        "BLOCKED: TARIC returned no import-duty measure for "
+                        f"TARIC {taric_code}, duty area {duty_lookup_country}. "
+                        "This is not the same as a non-declarable code."
+                    )
+                elif duty_result.lookup_outcome is TaricDutyLookupOutcome.PRECONDITION_FAILURE:
+                    result.notes.append(
+                        f"BLOCKED: TARIC code {taric_code} is not declarable; "
+                        "duty measure lookup was skipped."
+                    )
+                else:
+                    result.notes.append(
+                        "BLOCKED: TARIC duty lookup returned no result. This may indicate a network "
+                        "error or a specific/compound duty that requires "
+                        "manual determination. Cannot produce a compliant landed cost without a "
+                        "confirmed duty rate."
+                    )
 
         except Exception as e:
             log_safe_event(logger, logging.WARNING, "valuation.duty_calculation_failed", error=e)

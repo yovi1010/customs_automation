@@ -11,9 +11,13 @@ from customs_assistant.batch.draft_duty import (
     recalculate_line_duty_amount,
     refresh_line_duty_from_taric,
 )
-from customs_assistant.batch.duty_treatment import EU_ORIGIN_NO_IMPORT_DUTY
+from customs_assistant.batch.duty_treatment import (
+    EU_ORIGIN_NO_IMPORT_DUTY,
+    EU_TR_CUSTOMS_UNION_ATR,
+    PREFERENTIAL_AGREEMENT,
+)
 from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
-from customs_assistant.core.duty_service import DutyResult, TaricDutyLookupOutcome
+from customs_assistant.core.duty_service import DutyResult, TaricDutyLookupOutcome, TaricDutyMeasure
 
 
 def _item(**overrides: object) -> ProcessedLineItem:
@@ -134,6 +138,208 @@ async def test_non_eu_no_measure_stays_empty() -> None:
 
     assert item.duty_rate is None
     assert item.duty_treatment_basis != EU_ORIGIN_NO_IMPORT_DUTY
+
+
+@pytest.mark.asyncio
+async def test_upstream_failure_marks_official_lookup_trail() -> None:
+    item = _item(duty_rate=6.5, duty_amount=1671.31)
+    service = _FakeDutyService(
+        DutyResult(
+            rate=None,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+        )
+    )
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert "taric_duty" in item.missing_information
+    assert "Retry TARIC/NTM enrichment" in item.regulatory_warnings
+    assert "lookup failed" in (item.duty_breakdown or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_lookup_applies_zero_ad_valorem_rate() -> None:
+    item = _item(origin_country="TR", duty_rate=None)
+    service = _FakeDutyService(
+        DutyResult(
+            rate=0.0,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION,
+        )
+    )
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert "taric_duty" not in item.missing_information
+
+
+@pytest.mark.asyncio
+async def test_upstream_failure_with_official_rate_still_stores_percent() -> None:
+    item = _item(origin_country="CN", duty_rate=None)
+    service = _FakeDutyService(
+        DutyResult(
+            rate=6.5,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+            lookup_error_code="supplemental_lookup_failed",
+        )
+    )
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate == 6.5
+    assert item.duty_amount == 1671.31
+
+
+@pytest.mark.asyncio
+async def test_successful_lookup_clears_previous_unavailable_trail() -> None:
+    item = _item(
+        taric_code="3901209000",
+        missing_information=["taric_duty"],
+        regulatory_warnings=["Retry TARIC/NTM enrichment"],
+    )
+    service = _FakeDutyService(
+        DutyResult(
+            rate=6.5,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION,
+        )
+    )
+
+    await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert item.duty_rate == 6.5
+    assert "taric_duty" not in item.missing_information
+    assert "Retry TARIC/NTM enrichment" not in item.regulatory_warnings
+
+
+@pytest.mark.asyncio
+async def test_atr_cu_measure_looks_up_dispatch_not_origin() -> None:
+    item = _item(taric_code="3901209000", origin_country="DE", proof_of_origin="A.TR")
+    service = _FakeDutyService(
+        DutyResult(
+            rate=0.0,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION,
+            selected_measure=TaricDutyMeasure(
+                measure_type_id=106,
+                description="Customs Union Duty",
+                duty_rate=0.0,
+                regulation_id="D0142/96",
+            ),
+        )
+    )
+
+    await refresh_line_duty_from_taric(
+        item,
+        duty_service=service,
+        dispatch_country="TR",
+        proof_types=["A.TR"],
+    )
+
+    assert service.calls == [("3901209000", "TR")]
+    assert item.origin_country == "DE"
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert item.duty_treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert item.duty_treatment_basis != EU_ORIGIN_NO_IMPORT_DUTY
+
+
+@pytest.mark.asyncio
+async def test_atr_without_dispatch_does_not_eu_exempt_or_invent_tr() -> None:
+    item = _item(taric_code="3901209000", origin_country="DE", proof_of_origin="A.TR")
+    service = _FakeDutyService(
+        DutyResult(
+            rate=None,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.NO_MEASURE,
+        )
+    )
+
+    await refresh_line_duty_from_taric(
+        item,
+        duty_service=service,
+        dispatch_country=None,
+        proof_types=["A.TR"],
+    )
+
+    assert service.calls == [("3901209000", "DE")]
+    assert item.duty_rate is None
+    assert item.duty_treatment_basis != EU_ORIGIN_NO_IMPORT_DUTY
+    assert item.duty_treatment_basis != EU_TR_CUSTOMS_UNION_ATR
+
+
+@pytest.mark.asyncio
+async def test_third_country_dispatch_does_not_eu_exempt_eu_origin() -> None:
+    item = _item(origin_country="DE")
+    service = _FakeDutyService(
+        DutyResult(
+            rate=None,
+            source="eu_taric_soap",
+            lookup_outcome=TaricDutyLookupOutcome.NO_MEASURE,
+        )
+    )
+
+    await refresh_line_duty_from_taric(
+        item,
+        duty_service=service,
+        dispatch_country="CN",
+        proof_types=[],
+    )
+
+    assert service.calls == [("3917219000", "DE")]
+    assert item.duty_rate is None
+    assert item.duty_treatment_basis != EU_ORIGIN_NO_IMPORT_DUTY
+
+
+@pytest.mark.asyncio
+async def test_eur1_looks_up_origin_not_dispatch() -> None:
+    item = _item(
+        taric_code="7318159500",
+        origin_country="GB",
+        proof_of_origin="EUR.1",
+        preference_eligible=True,
+        preference_agreement="EU-UK Trade and Cooperation Agreement",
+    )
+    service = _FakeDutyService(DutyResult(rate=6.5, source="taric"))
+
+    await refresh_line_duty_from_taric(
+        item,
+        duty_service=service,
+        dispatch_country="TR",
+        proof_types=["EUR.1"],
+    )
+
+    assert service.calls == [("7318159500", "GB")]
+    assert item.duty_rate == 0.0
+    assert item.duty_treatment_basis == PREFERENTIAL_AGREEMENT
+    assert item.duty_treatment_basis != EU_TR_CUSTOMS_UNION_ATR
+
+
+@pytest.mark.asyncio
+async def test_no_proof_mfn_looks_up_origin() -> None:
+    item = _item(taric_code="2809200010", origin_country="CN")
+    service = _FakeDutyService(DutyResult(rate=5.5, source="taric"))
+
+    await refresh_line_duty_from_taric(
+        item,
+        duty_service=service,
+        dispatch_country="CN",
+        proof_types=[],
+    )
+
+    assert service.calls == [("2809200010", "CN")]
+    assert item.duty_rate == 5.5
+    assert item.duty_treatment_basis not in {
+        EU_TR_CUSTOMS_UNION_ATR,
+        EU_ORIGIN_NO_IMPORT_DUTY,
+        PREFERENTIAL_AGREEMENT,
+    }
 
 
 @pytest.mark.asyncio

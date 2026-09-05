@@ -531,6 +531,7 @@ class Bg415AGoodsItem(Bg415ABaseModel):
     invoice_line: Bg415AInvoiceLine
     origin: Bg415AOrigin
     procedure: Bg415AProcedure
+    country_of_dispatch: str | None = None
     document_references: tuple[Bg415AItemDocumentReference, ...] = Field(default_factory=tuple)
     previous_documents: tuple[Bg415ADocumentGroup, ...] = Field(default_factory=tuple)
     supporting_documents: tuple[Bg415ADocumentGroup, ...] = Field(default_factory=tuple)
@@ -543,6 +544,14 @@ class Bg415AGoodsItem(Bg415ABaseModel):
     @classmethod
     def _required_text(cls, value: object) -> str:
         return _clean_required_string(value)
+
+    @field_validator("country_of_dispatch", mode="before")
+    @classmethod
+    def _optional_dispatch_country(cls, value: object) -> str | None:
+        text = _clean_optional_string(value)
+        if text is None:
+            return None
+        return text.upper()
 
 
 class Bg415AGoodsShipment(Bg415ABaseModel):

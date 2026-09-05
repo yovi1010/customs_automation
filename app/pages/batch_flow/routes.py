@@ -18,6 +18,7 @@ import uuid
 from typing import TYPE_CHECKING
 
 from fasthtml.common import Div, P
+from fasthtml.core import to_xml
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
@@ -39,6 +40,7 @@ from app.pages.batch_flow.diffs import (
     render_flow_diffs_page,
 )
 from app.pages.batch_flow.draft import (
+    packet_has_atr_evidence_from_job,
     render_closed_sheet,
     render_draft_save_status,
     render_flow_draft_body,
@@ -51,12 +53,14 @@ from app.pages.batch_flow.draft import (
 from app.pages.batch_flow.scan import (
     FLOW_SCAN_TYPE_VALUES,
     ScanView,
+    _filename_type_hint,
     build_scan_view,
     merge_filename_type_hints,
     render_document_preview,
     render_flow_scan_page,
     render_scan_list_panel,
     render_scan_log_panel,
+    scan_completed_files_have_types,
     source_filename,
 )
 from app.pages.batch_flow.upload import render_flow_file_list, render_flow_upload_page
@@ -92,6 +96,7 @@ if TYPE_CHECKING:
 _FLOW_JOB_SESSION_KEY = "flow_job_id"
 _FLOW_FLAGGED_SESSION_KEY = "flow_flagged_jobs"
 _FLOW_DIFFS_SEEN_KEY = "flow_diffs_jobs"
+_FLOW_SCAN_FILE_TYPES_KEY = "flow_scan_file_types"
 _LODGING_XML_PATH = "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode"
 _DRAFT_FREE_TEXT_KEYS: frozenset[str] = frozenset(
     {"flow.procedure", "flow.invoice_ref", "flow.declarant"}
@@ -149,17 +154,108 @@ def _effective_type_overlays(job: BatchJob) -> dict[str, str]:
     return merge_filename_type_hints(job.document_bundle, _type_overrides(job))
 
 
+def _hx_draft_after_proceed(appmain, session, job: BatchJob) -> Response:
+    """Return the draft screen as an HTMX swap so Diffs is never replaced with nothing.
+
+    A 204 plus HX-Redirect can leave #flow-diffs-body blank when the client
+    swaps before (or instead of) following the header. Retargeting #flow-root
+    paints the pending draft spinner in place and updates the URL.
+    """
+
+    page = render_flow_draft_page(
+        job.job_id,
+        _draft_body(session, job),
+        skip_diffs=job.job_id not in _diffs_seen_job_ids(session)
+        and job.job_id not in _flagged_job_ids(session),
+    )
+    return Response(
+        content=to_xml(page),
+        media_type="text/html",
+        headers={
+            "HX-Retarget": "#flow-root",
+            "HX-Reswap": "outerHTML",
+            "HX-Push-Url": f"/batch/flow/{job.job_id}/draft",
+        },
+    )
+
+
+def _htmx_redirect(url: str) -> Response:
+    """Return an HTMX redirect that does not swap the triggering target.
+
+    A 200 with an empty body plus ``HX-Redirect`` still lets HTMX swap
+    ``outerHTML`` to nothing when the client does not follow the header.
+    204 skips the swap and keeps the existing screen until navigation.
+    """
+
+    return Response(status_code=204, headers={"HX-Redirect": url})
+
+
+def _hx_diffs_error_response(content: object) -> Response:
+    """Keep proceed errors on Diffs when the To-draft button targets #flow-root."""
+
+    return Response(
+        content=to_xml(content),
+        media_type="text/html",
+        headers={
+            "HX-Retarget": "#flow-diffs-body",
+            "HX-Reswap": "outerHTML",
+            "HX-Push-Url": "false",
+        },
+    )
+
+
 def _scan_continue_redirect(job_id: str, next_step: str) -> Response:
     destination = (
         f"/batch/flow/{job_id}/draft"
         if next_step == "draft"
         else f"/batch/flow/{job_id}/diffs"
     )
-    return Response(
-        content="",
-        media_type="text/html",
-        headers={"HX-Redirect": destination},
-    )
+    return _htmx_redirect(destination)
+
+
+def _scan_file_types(session) -> dict[int, str]:
+    """Return reviewer-confirmed Scan types keyed by upload file id."""
+
+    raw = session.get(_FLOW_SCAN_FILE_TYPES_KEY) if session is not None else None
+    if not isinstance(raw, dict):
+        return {}
+    chosen: dict[int, str] = {}
+    for key, value in raw.items():
+        try:
+            file_id = int(key)
+        except (TypeError, ValueError):
+            continue
+        type_value = str(value or "").strip()
+        if type_value in FLOW_SCAN_TYPE_VALUES:
+            chosen[file_id] = type_value
+    return chosen
+
+
+def _store_scan_file_types(session, types: dict[int, str]) -> None:
+    session[_FLOW_SCAN_FILE_TYPES_KEY] = {
+        str(file_id): dtype for file_id, dtype in types.items()
+    }
+
+
+def _seed_scan_file_types(
+    session,
+    ocr_files: tuple[tuple[int | None, str, str, bool], ...],
+) -> dict[int, str]:
+    """Fill missing Scan types from filename hints once OCR completes."""
+
+    seeded = _scan_file_types(session)
+    changed = False
+    for file_id, name, status, _is_primary in ocr_files:
+        if file_id is None or status != "completed" or file_id in seeded:
+            continue
+        hinted = _filename_type_hint(name)
+        if not hinted:
+            continue
+        seeded[file_id] = hinted
+        changed = True
+    if changed:
+        _store_scan_file_types(session, seeded)
+    return seeded
 
 
 def _approve_flow_packet_for_draft(
@@ -380,11 +476,10 @@ def _agentic_finalization_form(
 def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) -> str | None:
     """Confirm every readable document and launch packet finalization.
 
-    The agentic flow has no per-page confirmation step: once OCR is terminal
-    and the primary invoice is readable, every completed document is marked
-    reviewer-confirmed in mode ``agentic_auto`` and the confirmed-packet
-    finalization worker is launched. Failed supporting documents stay
-    unconfirmed so validation can flag them.
+    Scan confirms document types first. After that step every completed
+    document is marked reviewer-confirmed in mode ``agentic_auto`` and the
+    confirmed-packet finalization worker is launched. Failed supporting
+    documents stay unconfirmed so validation can flag them.
 
     Returns:
         The reserved job id, or None when the packet cannot start.
@@ -426,6 +521,14 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         fallback=stored_regulatory if isinstance(stored_regulatory, dict) else None,
     )
     form_snapshot, ocr_text = _agentic_finalization_form(appmain, files, review_state)
+    file_types = _scan_file_types(session)
+    if file_types:
+        form_snapshot["flow_file_type_overrides"] = json.dumps(
+            {str(file_id): dtype for file_id, dtype in sorted(file_types.items())},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
     packet_input_hash = appmain._confirmed_packet_hash(files, form_snapshot, ocr_text)
     idempotency_key = appmain._confirmed_intake_idempotency_key(
         packet_input_hash=packet_input_hash,
@@ -458,6 +561,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         language=language,
         packet_input_hash=packet_input_hash,
         retention_epoch=appmain._retention_epoch_by_job.get(reservation.job_id, 0),
+        file_type_overrides=tuple(sorted(file_types.items())),
     )
     if reservation.created:
         appmain._launch_confirmed_batch_finalization(finalization_request)
@@ -483,28 +587,16 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
 
 
 def _scan_view(session, *, error_message: str = "") -> ScanView:
-    """Build the current scan projection, auto-starting finalization."""
+    """Build the current scan projection without starting finalization."""
 
     appmain = _appmain()
     session_id = _session_id(session)
     files = list(appmain.get_session_batch_files(session_id))
     ocr_files = _ocr_file_states(appmain, files)
-    ocr_terminal = bool(ocr_files) and all(
-        status in {"completed", "failed", "timed_out"}
-        for _file_id, _name, status, _is_primary in ocr_files
-    )
-    primary_failed = any(
-        is_primary and status in {"failed", "timed_out"}
-        for _file_id, _name, status, is_primary in ocr_files
-    )
+    file_type_overrides = _seed_scan_file_types(session, ocr_files)
 
     job_id = str(session.get(_FLOW_JOB_SESSION_KEY) or "")
     job = _flow_job(session, job_id) if job_id else None
-    if job is None and ocr_terminal and not primary_failed and files:
-        started_job_id = _auto_confirm_and_start(appmain, session, files)
-        if started_job_id:
-            session[_FLOW_JOB_SESSION_KEY] = started_job_id
-            job = _flow_job(session, started_job_id)
 
     matrix = None
     unknown_documents: tuple[str, ...] = ()
@@ -528,6 +620,7 @@ def _scan_view(session, *, error_message: str = "") -> ScanView:
         matrix=matrix,
         unknown_documents=unknown_documents,
         type_overrides=type_overrides,
+        file_type_overrides=file_type_overrides,
         reextracting=reextracting,
         error_message=error_message,
     )
@@ -666,16 +759,41 @@ def _draft_ready(job: BatchJob) -> bool:
     return bool(job.items) and status in {"complete", "awaiting_review"}
 
 
+def _draft_pipeline_waiting(job: BatchJob) -> bool:
+    """Return whether classification was started and the draft should keep polling."""
+
+    ledger = job.packet_snapshot_ledger
+    approved = ledger is not None and ledger.active_approval is not None
+    if not approved:
+        return False
+    status = getattr(getattr(job, "status", None), "value", "")
+    return status not in {"blocked_before_decision", "error"}
+
+
+def _draft_skip_diffs(session, job_id: str) -> bool:
+    return (
+        job_id not in _diffs_seen_job_ids(session)
+        and job_id not in _flagged_job_ids(session)
+    )
+
+
 def _draft_body(session, job: BatchJob) -> object:
     if not _draft_ready(job):
         raw_error = str(getattr(job, "error", "") or "")
-        ledger = job.packet_snapshot_ledger
-        approved = ledger is not None and ledger.active_approval is not None
-        blocked = _job_error_is_blocking(raw_error) and not approved
+        waiting = _draft_pipeline_waiting(job)
+        skip_diffs = _draft_skip_diffs(session, job.job_id)
+        if waiting:
+            return render_flow_draft_pending(
+                job.job_id,
+                error_message="",
+                blocked=False,
+                skip_diffs=skip_diffs,
+            )
         return render_flow_draft_pending(
             job.job_id,
-            error_message="" if approved else _localize_job_error(raw_error),
-            blocked=blocked,
+            error_message=_localize_job_error(raw_error) or t("flow.draft_blocked"),
+            blocked=True,
+            skip_diffs=skip_diffs,
         )
     from customs_assistant.misv.bg415a.job_adapter import bg415a_export_state_for_job
 
@@ -695,6 +813,7 @@ def _draft_body(session, job: BatchJob) -> object:
         lodging_office=lodging_office,
         reviewed_values=_reviewed_values_for_job(job),
         diffs_seen=diffs_seen,
+        show_atr_note=packet_has_atr_evidence_from_job(job),
     )
 
 
@@ -935,21 +1054,13 @@ def register_batch_flow_routes(rt) -> None:
             )
             if incoming_key is not None:
                 existing_upload_keys.add(incoming_key)
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": "/batch/flow"},
-        )
+        return _htmx_redirect("/batch/flow")
 
     @rt("/batch/flow/file/{file_id}/primary")
     async def post(file_id: int, session):
         appmain = _appmain()
         appmain._set_primary_batch_file(_session_id(session), file_id)
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": "/batch/flow"},
-        )
+        return _htmx_redirect("/batch/flow")
 
     @rt("/batch/flow/file/{file_id}/delete")
     async def post(file_id: int, session):
@@ -965,11 +1076,7 @@ def register_batch_flow_routes(rt) -> None:
         else:
             appmain.batch_files.delete_for_owner(session_id, file_id)
         appmain._clear_ocr_file_cache(file_id)
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": "/batch/flow"},
-        )
+        return _htmx_redirect("/batch/flow")
 
     @rt("/batch/flow/analyze")
     async def post(session):
@@ -988,11 +1095,7 @@ def register_batch_flow_routes(rt) -> None:
             job_id = _auto_confirm_and_start(appmain, session, files)
             if job_id:
                 session[_FLOW_JOB_SESSION_KEY] = job_id
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": "/batch/flow/scan"},
-        )
+        return _htmx_redirect("/batch/flow/scan")
 
     @rt("/batch/flow/scan")
     async def get(session):
@@ -1028,6 +1131,39 @@ def register_batch_flow_routes(rt) -> None:
                 return render_scan_list_panel(
                     _scan_view(session, error_message=t(error_key))
                 )
+        view = _scan_view(session)
+        return render_scan_list_panel(view)
+
+    @rt("/batch/flow/file/{file_id}/type")
+    async def post(request, file_id: int, session):
+        form = await request.form()
+        document_type = str(form.get("document_type") or "").strip()
+        if document_type not in FLOW_SCAN_TYPE_VALUES:
+            return _error_fragment(t("flow.error_invalid_document_type"))
+        types = _scan_file_types(session)
+        types[file_id] = document_type
+        _store_scan_file_types(session, types)
+        return render_scan_list_panel(_scan_view(session))
+
+    @rt("/batch/flow/scan/confirm")
+    async def post(session):
+        view = _scan_view(session)
+        if view.phase in {"ready_diffs", "ready_draft"} and view.job_id:
+            return _scan_continue_redirect(
+                view.job_id,
+                "draft" if view.phase == "ready_draft" else "diffs",
+            )
+        if view.phase != "ready_types":
+            return render_scan_list_panel(view)
+        if not scan_completed_files_have_types(view):
+            return render_scan_list_panel(
+                _scan_view(session, error_message=t("flow.error_types_unconfirmed"))
+            )
+        appmain = _appmain()
+        files = list(appmain.get_session_batch_files(_session_id(session)))
+        job_id = _auto_confirm_and_start(appmain, session, files)
+        if job_id:
+            session[_FLOW_JOB_SESSION_KEY] = job_id
         return render_scan_list_panel(_scan_view(session))
 
     @rt("/batch/flow/file/{file_id}/preview")
@@ -1320,7 +1456,7 @@ def register_batch_flow_routes(rt) -> None:
 
         ensure_job_packet_review_state(job)
         if job.packet_snapshot_ledger is None or not job.packet_snapshot_ledger.snapshots:
-            return _error_fragment(t("flow.error_review_pending"))
+            return _hx_diffs_error_response(_error_fragment(t("flow.error_review_pending")))
         appmain.batch_processor.save_authorized_job(job)
 
         if mode == "flag":
@@ -1371,8 +1507,10 @@ def register_batch_flow_routes(rt) -> None:
         reason = "flow_proceed_with_flags" if mode == "flag" else "flow_proceed"
         if not already_approved:
             if mode != "flag" and not flow_visible_diffs_resolved(job):
-                return _flow_diffs_error_body(
-                    job, job_id, t("flow.diffs_to_draft_blocked")
+                return _hx_diffs_error_response(
+                    _flow_diffs_error_body(
+                        job, job_id, t("flow.diffs_to_draft_blocked")
+                    )
                 )
             expected_revision = _log_revision(job)
             try:
@@ -1382,8 +1520,10 @@ def register_batch_flow_routes(rt) -> None:
                     reason=reason,
                 )
             except ValueError as exc:
-                return _flow_diffs_error_body(
-                    job, job_id, _flow_review_error_message(exc)
+                return _hx_diffs_error_response(
+                    _flow_diffs_error_body(
+                        job, job_id, _flow_review_error_message(exc)
+                    )
                 )
             if appended:
                 try:
@@ -1402,14 +1542,13 @@ def register_batch_flow_routes(rt) -> None:
             )
         except RuntimeError as exc:
             job = _flow_job(session, job_id) or job
-            return _flow_diffs_error_body(
-                job, job_id, _flow_review_error_message(exc)
+            return _hx_diffs_error_response(
+                _flow_diffs_error_body(
+                    job, job_id, _flow_review_error_message(exc)
+                )
             )
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": f"/batch/flow/{job_id}/draft"},
-        )
+        job = _flow_job(session, job_id) or job
+        return _hx_draft_after_proceed(appmain, session, job)
 
     @rt("/batch/flow/{job_id}/draft")
     async def get(job_id: str, session):
@@ -1456,7 +1595,7 @@ def register_batch_flow_routes(rt) -> None:
                 ) else next(iter(workbenches), None)
             return render_taric_sheet(job_id, item, workbench=workbench)
         if kind == "origin":
-            return render_origin_sheet(job_id, item)
+            return render_origin_sheet(job_id, item, job=job)
         return render_value_sheet(
             job_id, item, worksheet=job.declaration_valuation_worksheet
         )
@@ -1539,7 +1678,17 @@ def register_batch_flow_routes(rt) -> None:
             item.valuation_override_records.append(record)
         item.user_edited = True
         if refresh_duty:
-            await refresh_line_duty_from_taric(item)
+            from customs_assistant.batch.decision_pipeline import duty_lookup_context
+
+            dispatch_country, proof_types = duty_lookup_context(
+                bundle=job.document_bundle,
+                item=item,
+            )
+            await refresh_line_duty_from_taric(
+                item,
+                dispatch_country=dispatch_country,
+                proof_types=proof_types,
+            )
         item_index = job.items.index(item)
         appmain.batch_processor.save_authorized_item(job, item_index=item_index)
         if kind == "duty":

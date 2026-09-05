@@ -151,6 +151,7 @@ def _append_goods_item(parent: etree._Element, item: Bg415AGoodsItem) -> None:
     element = etree.SubElement(parent, "GOODITEM")
     _append_text(element, "GoodsItemNo", item.goods_item_no)
     _append_commodity(element, item)
+    _append_export_country(element, item)
     _append_procedure(element, item)
     _append_origin(element, item)
     for package in item.packages:
@@ -193,6 +194,14 @@ def _append_procedure(parent: etree._Element, item: Bg415AGoodsItem) -> None:
     for procedure in item.procedure.additional_procedures:
         additional = etree.SubElement(element, "AdditionalProcedure")
         _append_text(additional, "additionalProcedure", procedure.code)
+
+
+def _append_export_country(parent: etree._Element, item: Bg415AGoodsItem) -> None:
+    country = getattr(item, "country_of_dispatch", None)
+    if not country:
+        return
+    element = etree.SubElement(parent, "EXPORTCOUNTRY")
+    _append_text(element, "CountryOfDispatch", country)
 
 
 def _append_origin(parent: etree._Element, item: Bg415AGoodsItem) -> None:

@@ -391,6 +391,14 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
         issue_prefixes=("incoterm_mismatch",),
     ),
     _FieldSpec(
+        field_key="invoice.invoice_number",
+        label_en="Invoice number",
+        label_bg="Номер на фактурата",
+        source_keys=("invoice.invoice_number",),
+        normalizer=_normalize_text,
+        required=False,
+    ),
+    _FieldSpec(
         field_key="invoice.total_amount",
         label_en="Invoice value",
         label_bg="Стойност на фактурата",

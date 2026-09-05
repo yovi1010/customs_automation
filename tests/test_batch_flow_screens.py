@@ -22,9 +22,11 @@ from app.pages.batch_flow.diffs import (
     render_flow_diffs_page,
 )
 from app.pages.batch_flow.draft import (
+    packet_has_atr_evidence,
     render_flow_draft_body,
     render_flow_draft_page,
     render_flow_draft_pending,
+    render_origin_sheet,
 )
 from app.pages.batch_flow.routes import (
     _DRAFT_FREE_TEXT_KEYS,
@@ -32,8 +34,11 @@ from app.pages.batch_flow.routes import (
     _auto_confirm_and_start,
     _draft_body,
     _effective_type_overlays,
+    _htmx_redirect,
     _job_error_is_blocking,
     _localize_job_error,
+    _scan_continue_redirect,
+    _scan_view,
     _type_overrides,
     _unknown_document_cards,
 )
@@ -47,6 +52,7 @@ from app.pages.batch_flow.scan import (
     merge_filename_type_hints,
     render_flow_scan_page,
     render_scan_list_panel,
+    scan_completed_files_have_types,
     source_filename,
 )
 from app.pages.batch_flow.ui import FLOW_CSS, flow_busy_overlay, flow_stepper
@@ -80,7 +86,10 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
-from customs_assistant.batch.duty_treatment import EU_ORIGIN_NO_IMPORT_DUTY
+from customs_assistant.batch.duty_treatment import (
+    EU_ORIGIN_NO_IMPORT_DUTY,
+    EU_TR_CUSTOMS_UNION_ATR,
+)
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 from customs_assistant.misv.bg415a.field_catalog import get_bg415a_field_catalog
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
@@ -236,7 +245,13 @@ def test_scan_accepts_production_ocr_file_tuples() -> None:
     assert view.documents[0].status == "done"
     assert view.documents[1].status == "processing"
     assert "01_invoice.pdf" in html
-    assert "OCR and analysis" in html
+    invoice_block = html.split("01_invoice.pdf", 1)[1].split("02_cmr.pdf", 1)[0]
+    assert "flow-type-select" in invoice_block
+    assert "/batch/flow/file/135/type" in invoice_block
+    assert "Classifying" not in invoice_block
+    assert "OCR and analysis" not in invoice_block
+    cmr_block = html.split("02_cmr.pdf", 1)[1]
+    assert "OCR and analysis" in cmr_block
     assert "/batch/flow/file/135/preview" in html
 
 
@@ -727,6 +742,10 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
     assert 'id="flow-diffs-origin-status"' in html
     assert 'id="flow-diffs-footer"' in html
     assert 'hx-include="#flow-origin-country"' in html
+    to_draft = html.split("To the draft", 1)[0]
+    to_draft = to_draft[to_draft.rfind("<button") :]
+    assert 'hx-target="#flow-root"' in to_draft
+    assert 'hx-post="/batch/flow/job-9/proceed"' in to_draft
 
 
 def test_draft_pending_polls_until_decision_items_exist() -> None:
@@ -786,6 +805,157 @@ def test_draft_table_opens_taric_origin_and_value_sheets() -> None:
     assert "/batch/flow/job-draft/export/modal" in html
 
 
+def test_draft_seeds_invoice_ref_from_extracted_invoice_number() -> None:
+    """Shipment Фактура uses extracted invoice.invoice_number when the reviewer left it blank."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=25712.50,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    matrix = _matrix(
+        _field(
+            "invoice.invoice_number",
+            ComparisonFieldStatus.MATCH,
+            required=False,
+            agreed_value="PAT2024000000118",
+        ),
+        _field(
+            "invoice.total_amount",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="25712.50 EUR",
+        ),
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=matrix,
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+
+    assert "PAT2024000000118" in html
+    assert '"field_key": "flow.invoice_ref"' in html
+    assert "25712.50 EUR" in html
+
+
+def test_draft_reviewer_invoice_ref_overrides_extracted_number() -> None:
+    """A typed flow.invoice_ref snapshot value wins over the extracted invoice number."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=25712.50,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(
+                _field(
+                    "invoice.invoice_number",
+                    ComparisonFieldStatus.MATCH,
+                    required=False,
+                    agreed_value="PAT2024000000118",
+                )
+            ),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+            reviewed_values={"flow.invoice_ref": "MANUAL-INV-1"},
+        )
+    )
+
+    assert "MANUAL-INV-1" in html
+    assert "PAT2024000000118" not in html
+
+
+def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
+    """A skipped TARIC lookup is labeled as a timeout, not a missing rate."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=25712.50,
+        currency="EUR",
+        duty_rate=None,
+        missing_information=["taric_duty"],
+        regulatory_warnings=["Retry TARIC/NTM enrichment"],
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+
+    assert 'placeholder="to be checked"' in html
+    assert "TARIC timed out — retry the duty lookup" in html
+    set_lang("bg")
+    bg_html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    assert "TARIC не отговори — повторете проверката" in bg_html
+
+
+def test_draft_duty_cell_shows_stored_zero_percent() -> None:
+    """Official 0% is shown as 0, not the timeout placeholder."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Passenger car",
+        taric_code="8703809000",
+        origin_country="TR",
+        customs_value=10000.0,
+        currency="EUR",
+        duty_rate=0.0,
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+
+    assert 'value="0"' in html
+    assert "TARIC timed out — retry the duty lookup" not in html
+    set_lang("en")
+
+
 def test_draft_duty_cell_shows_eu_exempted_badge() -> None:
     """Completed TARIC no-measure for EU origin is labeled 0% exempted."""
 
@@ -813,6 +983,202 @@ def test_draft_duty_cell_shows_eu_exempted_badge() -> None:
     )
     assert "0% exempted" in html
     assert 'value="0"' in html
+
+
+def test_draft_duty_cell_shows_atr_hint_only_for_customs_union_basis() -> None:
+    """A.TR 0% uses the customs-union hint, not the intra-EU exempted badge."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        proof_of_origin="A.TR",
+        customs_value=100.0,
+        currency="EUR",
+        duty_rate=0.0,
+        duty_treatment_basis=EU_TR_CUSTOMS_UNION_ATR,
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    assert "0% with A.TR still needs a check" in html
+    assert "0% exempted" not in html
+
+
+def test_draft_duty_cell_does_not_show_atr_hint_for_preferential_zero() -> None:
+    """EUR.1 / preferential 0% must not reuse the A.TR duty hint."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Steel bolts",
+        taric_code="7318159500",
+        origin_country="GB",
+        proof_of_origin="EUR.1",
+        customs_value=100.0,
+        currency="EUR",
+        duty_rate=0.0,
+        duty_treatment_basis="PREFERENTIAL_AGREEMENT",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    assert "0% with A.TR still needs a check" not in html
+    assert "0% exempted" not in html
+
+
+def test_origin_sheet_shows_dispatch_without_atr_banner_on_eur1_packet() -> None:
+    """Dispatch is always shown; the A.TR warning only appears when A.TR is present."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Steel bolts",
+        origin_country="GB",
+        proof_of_origin="EUR.1",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(render_origin_sheet("job-draft", item, dispatch_country="NO"))
+    assert "Dispatch country" in html
+    assert "NO" in html
+    assert "A.TR does not prove origin" not in html
+
+
+def test_origin_sheet_shows_missing_dispatch_and_atr_warning() -> None:
+    """A.TR packets still show the free-circulation warning when dispatch is missing."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        origin_country="DE",
+        proof_of_origin="A.TR",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(render_origin_sheet("job-draft", item))
+    assert "A.TR does not prove origin" in html
+    assert "Not extracted" in html
+
+
+def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
+    """Packages, net, and gross are separate columns with source hints, not stacked badges."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE pipe",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=25712.5,
+        currency="EUR",
+        quantity=23375,
+        unit="KGS",
+        status=ItemStatus.SUCCESS,
+    )
+    matrix = _matrix(
+        _field("package.package_count", ComparisonFieldStatus.MATCH, agreed_value="935"),
+        _field("package.net_weight", ComparisonFieldStatus.MATCH, agreed_value="23375 KGS"),
+        _field("package.gross_weight", ComparisonFieldStatus.MATCH, agreed_value="23923 KGS"),
+        _field("party.seller", ComparisonFieldStatus.MATCH, agreed_value="PLASMAR"),
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=matrix,
+            worksheet=None,
+            flagged=False,
+            lodging_office="",
+            diffs_seen=True,
+        )
+    )
+
+    assert ">Packages</th>" in html or ">Packages<" in html
+    assert "Net (kg)" in html
+    assert "Gross (kg)" in html
+    assert ">Quantity</th>" not in html
+    assert "flow-qty-field" not in html
+    assert "flow-cell-plain" in html
+    assert "flow-source-hint" in html
+    assert "Extracted from the invoice" in html
+    assert "Extracted from the packing list" in html
+    assert "From A.TR" in html
+    assert "flow-kv-field" in html
+    assert "flow-num" in html
+    assert "flow-banner-icon" in html
+    assert "bi-check-circle-fill" in html
+    assert "bi-exclamation-triangle-fill" in html
+    assert "align-items: flex-start" in FLOW_CSS
+    assert "appearance: none" in FLOW_CSS
+    assert "flow-badge" in html.split("Exporter", 1)[-1].split("Importer", 1)[0]
+    assert "From the invoice" not in html.split("<table", 1)[-1]
+    assert "From packing list" not in html.split("<table", 1)[-1]
+    assert 'placeholder="Enter office..."' in html
+    assert "is-blocking" in html
+    assert "#flow-draft-body input.flow-text:hover" in FLOW_CSS
+    assert "#flow-draft-body input.flow-text:focus-visible" in FLOW_CSS
+
+
+def test_draft_atr_note_only_when_packet_has_atr() -> None:
+    """The free-circulation disclaimer is not a generic footer on every draft."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=100.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    hidden = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    assert "free circulation" not in hidden
+    shown = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+            show_atr_note=True,
+        )
+    )
+    assert "A.TR is separate evidence of free circulation" in shown
+    assert packet_has_atr_evidence(
+        items=(),
+        document_types=("atr_movement_certificate",),
+    )
+    assert packet_has_atr_evidence(filenames=("A_TR.pdf",))
+    assert not packet_has_atr_evidence(filenames=("packing_list.pdf",))
 
 
 def test_full_declaration_groups_catalog_and_marks_missing_required() -> None:
@@ -1063,10 +1429,58 @@ def test_scan_inspection_certificate_is_a_dropdown_type() -> None:
     assert document_type_label("inspection_certificate") == "Inspection certificate"
 
 
+def test_scan_other_type_lets_uncertain_files_continue() -> None:
+    """Other is a confirmed type; Undetermined is not."""
+
+    set_lang("en")
+    assert "other" in FLOW_SCAN_TYPE_VALUES
+    assert FLOW_SCAN_TYPE_VALUES[-2:] == ("other", "unknown")
+    assert document_type_label("other") == "Other"
+    set_lang("bg")
+    assert document_type_label("other") == "Друг"
+
+    invoice = ScanDocumentRow(
+        filename="commercial_invoice.pdf",
+        file_id=1,
+        status="done",
+        type_value="commercial_invoice",
+        type_label="Commercial invoice",
+    )
+    other = ScanDocumentRow(
+        filename="declaration_temp_storage.pdf",
+        file_id=2,
+        status="done",
+        type_value="other",
+        type_label="Other",
+    )
+    unknown = ScanDocumentRow(
+        filename="declaration_temp_storage.pdf",
+        file_id=2,
+        status="done",
+        type_value="unknown",
+        type_label="Undetermined",
+        is_unknown=True,
+    )
+    assert scan_completed_files_have_types(
+        ScanView(phase="ready_types", documents=(invoice, other), done_count=2, total_count=2)
+    )
+    assert not scan_completed_files_have_types(
+        ScanView(phase="ready_types", documents=(invoice, unknown), done_count=2, total_count=2)
+    )
+    html = to_xml(
+        render_scan_list_panel(
+            ScanView(phase="ready_types", documents=(invoice, other), done_count=2, total_count=2)
+        )
+    )
+    assert 'value="other"' in html
+    assert "Друг" in html
+    set_lang("en")
+
+
 def test_auto_confirm_posts_primary_document_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Scan auto-start must send the legacy identity fields reconciliation needs."""
+    """Scan confirm must send the legacy identity fields reconciliation needs."""
 
     import app.main as app_main
 
@@ -1096,7 +1510,17 @@ def test_auto_confirm_posts_primary_document_identity(
     monkeypatch.setattr(app_main, "_launch_confirmed_batch_finalization", launched.append)
     monkeypatch.setattr(app_main, "_retention_epoch_by_job", {})
 
-    job_id = _auto_confirm_and_start(app_main, {"session_id": "sess-1"}, files)
+    job_id = _auto_confirm_and_start(
+        app_main,
+        {
+            "session_id": "sess-1",
+            "flow_scan_file_types": {
+                "11": "commercial_invoice",
+                "12": "cmr",
+            },
+        },
+        files,
+    )
 
     assert job_id == "job-agentic"
     assert len(launched) == 1
@@ -1104,6 +1528,10 @@ def test_auto_confirm_posts_primary_document_identity(
     assert request.form["document_file_id"] == "11"
     assert request.form["document_filename"] == "commercial_invoice.pdf"
     assert request.ocr_text == "INVOICE OCR"
+    assert request.file_type_overrides == (
+        (11, "commercial_invoice"),
+        (12, "cmr"),
+    )
 
 
 def test_diffs_error_banner_keeps_body_wrapper() -> None:
@@ -1194,6 +1622,7 @@ def test_draft_banners_and_lodging_warn_when_office_empty() -> None:
     )
     assert "lodging customs office is missing" in empty_office.lower()
     assert "is-blocking" in empty_office
+    assert 'placeholder="Enter office..."' in empty_office
     resolved = to_xml(
         render_flow_draft_body(
             "job-draft",
@@ -1506,6 +1935,8 @@ def test_diffs_footer_has_two_actions_and_collapsed_matches() -> None:
     assert html.count('class="flow-btn flow-btn-secondary"') == 1
     assert "Continue with flagged differences" not in html
     assert 'id="flow-busy"' in html
+    assert 'hx-post="/batch/flow/job-9/proceed"' in html
+    assert 'hx-target="#flow-root"' in html
 
 
 def test_xml_export_modal_hides_schema_labels_under_technical_details() -> None:
@@ -1605,6 +2036,7 @@ def test_blocked_draft_pending_is_localized_without_poll() -> None:
     assert "highlighted packet inconsistency" in en_html
     assert "flow-spinner" not in en_html
     assert 'hx-get="/batch/flow/job-pending/draft/body"' not in en_html
+    assert "/batch/flow/job-pending/diffs" in en_html
 
     set_lang("bg")
     bg_html = to_xml(
@@ -1644,7 +2076,11 @@ def test_scan_finalizing_uses_extracting_copy() -> None:
         )
     )
     assert "Extracting facts and reconciling documents" in html
+    assert "OCR and analysis" not in html
     assert "The agent is working. You can watch each step." not in html
+    assert "flow-spinner" in html
+    assert "flow-doc-state is-processing" in html
+    assert "flow-progress" not in html
 
 
 def test_diffs_option_notes_are_localized() -> None:
@@ -1709,6 +2145,7 @@ def test_scan_filename_hints_avoid_default_invoice_dropdown() -> None:
             (3, "packing_list.pdf", "completed", False),
             (4, "scan-unknown.pdf", "completed", False),
             (5, "certificat_origin.pdf", "completed", False),
+            (6, "custom_import_inv.pdf", "completed", False),
         ),
         job=None,
         matrix=None,
@@ -1718,25 +2155,42 @@ def test_scan_filename_hints_avoid_default_invoice_dropdown() -> None:
     assert by_name["packing_list.pdf"].type_value == "packing_list"
     assert by_name["commercial_invoice.pdf"].type_value == "commercial_invoice"
     assert by_name["certificat_origin.pdf"].type_value == "certificate_of_origin"
-    assert by_name["scan-unknown.pdf"].type_value == ""
+    assert by_name["custom_import_inv.pdf"].type_value == "service_invoice"
+    assert by_name["scan-unknown.pdf"].type_value == "unknown"
+    assert view.phase == "ready_types"
     html = to_xml(render_flow_scan_page(view))
     cmr_block = html.split("CMR.pdf", 1)[1].split("packing_list.pdf", 1)[0]
     assert "flow-type-select" in cmr_block
     assert 'value="cmr" selected' in cmr_block or 'selected value="cmr"' in cmr_block
-    unknown_block = html.split("scan-unknown.pdf", 1)[1]
-    assert "flow-type-select" not in unknown_block.split("</div>", 2)[0] or "OCR and analysis" in unknown_block
-    assert "OCR and analysis" in unknown_block
+    assert "/batch/flow/file/2/type" in cmr_block
+    assert "disabled" not in cmr_block.split("<select", 1)[1].split(">", 1)[0]
+    helper_block = html.split("custom_import_inv.pdf", 1)[1]
+    assert "flow-type-select" in helper_block
+    helper_select = helper_block.split("<select", 1)[1].split("</select>", 1)[0]
+    assert (
+        'value="service_invoice" selected' in helper_select
+        or 'selected value="service_invoice"' in helper_select
+    )
+    unknown_block = html.split("scan-unknown.pdf", 1)[1].split("certificat_origin.pdf", 1)[0]
+    assert "flow-type-select" in unknown_block
+    unknown_select = unknown_block.split("<select", 1)[1].split("</select>", 1)[0]
+    assert 'value="unknown" selected' in unknown_select or 'selected value="unknown"' in unknown_select
+    assert "Classifying" not in unknown_block
+    assert "OCR and analysis" not in unknown_block
+    continue_btn = html.split("Continue", 1)[0]
+    continue_btn = continue_btn[continue_btn.rfind("<button") :]
+    assert " disabled" in continue_btn or 'disabled="True"' in continue_btn
 
 
 def test_scan_type_select_waits_for_classification() -> None:
-    """OCR-complete rows must not default the dropdown to commercial invoice."""
+    """OCR-complete rows show a type dropdown and do not default to commercial invoice."""
 
     set_lang("en")
     html = to_xml(
         render_scan_list_panel(
             ScanView(
                 phase="ocr",
-                job_id="scan-types",
+                job_id="",
                 documents=(
                     ScanDocumentRow(
                         filename="CMR.pdf",
@@ -1758,8 +2212,12 @@ def test_scan_type_select_waits_for_classification() -> None:
         )
     )
     cmr_block = html.split("CMR.pdf", 1)[1].split("packing_list.pdf", 1)[0]
-    assert "flow-type-select" not in cmr_block
-    assert "OCR and analysis" in cmr_block
+    assert "flow-type-select" in cmr_block
+    assert "/batch/flow/file/1/type" in cmr_block
+    assert "Classifying" not in cmr_block
+    assert "OCR and analysis" not in cmr_block
+    cmr_select = cmr_block.split("<select", 1)[1].split("</select>", 1)[0]
+    assert 'value="commercial_invoice" selected' not in cmr_select
     packing_block = html.split("packing_list.pdf", 1)[1]
     assert "flow-type-select" in packing_block
     packing_select = packing_block.split("<select", 1)[1].split("</select>", 1)[0]
@@ -1783,8 +2241,10 @@ def test_scan_type_select_waits_for_classification() -> None:
             )
         )
     )
-    assert "Търговска фактура" not in bg_html
-    assert "OCR и анализ" in bg_html
+    assert "Търговска фактура" not in bg_html.split("CMR.pdf", 1)[1].split("<select", 1)[0]
+    assert "flow-type-select" in bg_html
+    assert "Класифициране" not in bg_html
+    assert "OCR и анализ" not in bg_html
 
 
 def test_type_select_uses_one_custom_chevron_and_scan_does_not_stretch() -> None:
@@ -1795,8 +2255,11 @@ def test_type_select_uses_one_custom_chevron_and_scan_does_not_stretch() -> None
     assert FLOW_CSS.count("background-image: url(") == 1
     assert "padding-inline-end: 22px !important" in FLOW_CSS
     assert ".flow-footer-bar { position: static;" in FLOW_CSS
+    assert "html:has(#flow-root)" in FLOW_CSS
     assert "main:has(#flow-root)" in FLOW_CSS
     assert "min-height: 0 !important" in FLOW_CSS
+    assert ".flow-pending { min-height: 0;" in FLOW_CSS
+    assert "calc(100vh - 220px)" not in FLOW_CSS
 
 
 def test_unknown_certificate_of_origin_filename_is_not_left_undefined() -> None:
@@ -2052,4 +2515,340 @@ def test_flow_approve_after_diffs_despite_workbench_gate() -> None:
     assert "flow-spinner" in html
     assert 'hx-get="/batch/flow/flow-approve-1/draft/body"' in html
     assert "highlighted packet inconsistency" not in html
+
+
+def test_htmx_redirect_is_204_without_swap_body() -> None:
+    """Empty 200 + HX-Redirect wipes HTMX targets; 204 does not."""
+
+    response = _htmx_redirect("/batch/flow/job-1/draft")
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/batch/flow/job-1/draft"
+    assert not response.body
+    scan_redirect = _scan_continue_redirect("job-9", "diffs")
+    assert scan_redirect.status_code == 204
+    assert scan_redirect.headers["HX-Redirect"] == "/batch/flow/job-9/diffs"
+
+
+def test_scan_view_does_not_auto_start_finalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OCR completion must wait for type confirmation before extraction."""
+
+    import app.main as app_main
+
+    files = [
+        {"id": 11, "filename": "commercial_invoice.pdf", "is_primary": True},
+        {"id": 12, "filename": "CMR.pdf", "is_primary": False},
+    ]
+    launched: list[object] = []
+    completed = app_main.OcrExecutionStatus.COMPLETED
+    monkeypatch.setattr(
+        app_main,
+        "_ocr_execution_state",
+        {
+            11: SimpleNamespace(status=completed),
+            12: SimpleNamespace(status=completed),
+        },
+    )
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(app_main, "_launch_confirmed_batch_finalization", launched.append)
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._ocr_file_states",
+        lambda _appmain, _files: (
+            (11, "commercial_invoice.pdf", "completed", True),
+            (12, "CMR.pdf", "completed", False),
+        ),
+    )
+
+    view = _scan_view({"session_id": "sess-1"})
+
+    assert launched == []
+    assert view.phase == "ready_types"
+    assert scan_completed_files_have_types(view) is True
+
+
+def test_ready_types_enables_continue_when_every_file_has_a_type() -> None:
+    """Hinted OCR-complete packets can confirm types without waiting for extract."""
+
+    set_lang("en")
+    view = build_scan_view(
+        ocr_files=(
+            (1, "commercial_invoice.pdf", "completed", True),
+            (2, "CMR.pdf", "completed", False),
+        ),
+        job=None,
+        matrix=None,
+    )
+    assert view.phase == "ready_types"
+    assert scan_completed_files_have_types(view) is True
+    html = to_xml(render_flow_scan_page(view))
+    assert 'hx-post="/batch/flow/scan/confirm"' in html
+    continue_btn = html.split("Continue", 1)[0]
+    continue_btn = continue_btn[continue_btn.rfind("<button") :]
+    assert " disabled" not in continue_btn
+    assert 'disabled="True"' not in continue_btn
+    assert "/batch/flow/file/1/type" in html
+    assert "Extracting facts and reconciling documents" not in html
+
+
+def test_file_type_override_is_selected_before_job_exists() -> None:
+    """Reviewer type picks persist on Scan before packet finalization starts."""
+
+    set_lang("en")
+    view = build_scan_view(
+        ocr_files=((3, "misc.pdf", "completed", False),),
+        job=None,
+        matrix=None,
+        file_type_overrides={3: "inspection_certificate"},
+    )
+    assert view.phase == "ready_types"
+    assert view.documents[0].type_value == "inspection_certificate"
+    html = to_xml(render_flow_scan_page(view))
+    select = html.split("misc.pdf", 1)[1].split("</select>", 1)[0]
+    assert (
+        'value="inspection_certificate" selected' in select
+        or 'selected value="inspection_certificate"' in select
+    )
+    assert "/batch/flow/file/3/type" in html
+    assert 'hx-post="/batch/flow/scan/confirm"' in html
+
+
+def test_scan_confirm_starts_finalization(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Continue on ready_types launches packet finalization and shows the spinner."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    set_lang("en")
+    ready = ScanView(
+        phase="ready_types",
+        documents=(
+            ScanDocumentRow(
+                filename="commercial_invoice.pdf",
+                file_id=1,
+                status="done",
+                type_value="commercial_invoice",
+                type_label="Commercial invoice",
+            ),
+        ),
+        done_count=1,
+        total_count=1,
+    )
+    calls = {"n": 0}
+
+    def fake_scan_view(session, error_message: str = "") -> ScanView:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return ready
+        return ScanView(
+            phase="finalizing",
+            job_id="job-new",
+            documents=ready.documents,
+            done_count=1,
+            total_count=1,
+        )
+
+    started: list[str] = []
+
+    def fake_start(_appmain, session, _files):
+        started.append("job-new")
+        session["flow_job_id"] = "job-new"
+        return "job-new"
+
+    monkeypatch.setattr(flow_routes, "_scan_view", fake_scan_view)
+    monkeypatch.setattr(flow_routes, "_auto_confirm_and_start", fake_start)
+
+    with TestClient(app_main.app) as client:
+        response = client.post("/batch/flow/scan/confirm")
+
+    assert started == ["job-new"]
+    assert response.status_code == 200
+    assert 'id="flow-scan-panel"' in response.text
+    assert 'hx-get="/batch/flow/scan/list"' in response.text
+    assert "flow-spinner" in response.text
+
+
+@pytest.mark.parametrize(
+    ("phase", "next_step"),
+    (
+        ("ready_draft", "draft"),
+        ("ready_diffs", "diffs"),
+    ),
+)
+def test_scan_list_stays_on_scan_when_packet_is_ready(
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+    next_step: str,
+) -> None:
+    """Polling Scan must wait for Continue instead of opening Draft or Diffs."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    monkeypatch.setattr(
+        flow_routes,
+        "_scan_view",
+        lambda session, **_kwargs: ScanView(phase=phase, job_id="job-9"),
+    )
+    with TestClient(app_main.app) as client:
+        response = client.get("/batch/flow/scan/list")
+
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert 'id="flow-scan-panel"' in response.text
+    assert 'hx-post="/batch/flow/job-9/scan/continue"' in response.text
+    assert f'"next": "{next_step}"' in response.text
+    assert 'hx-get="/batch/flow/scan/list"' not in response.text
+
+
+def test_draft_body_parks_when_packet_was_never_approved() -> None:
+    """Landing on Draft without Continue must stop the spinner and offer a way back."""
+
+    set_lang("en")
+    job = BatchJob(
+        job_id="park-draft-1",
+        owner_id="owner-1",
+        status=JobStatus.AWAITING_REVIEW,
+    )
+    html = to_xml(_draft_body({}, job))
+    assert "flow-spinner" not in html
+    assert 'hx-get="/batch/flow/park-draft-1/draft/body"' not in html
+    assert "The packet needs review before classification can continue." in html
+    assert "Go back to analysis and continue when you are ready." in html
+    assert 'href="/batch/flow/scan"' in html
+    assert "Back to analysis" in html
+
+
+def test_scan_file_type_post_persists_in_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing a type before the job exists stores the pick for confirm."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    captured: dict[str, object] = {}
+
+    def fake_scan_view(session, error_message: str = "") -> ScanView:
+        captured["types"] = dict(session.get("flow_scan_file_types") or {})
+        overlay = str((session.get("flow_scan_file_types") or {}).get("4") or "")
+        return ScanView(
+            phase="ready_types",
+            documents=(
+                ScanDocumentRow(
+                    filename="misc.pdf",
+                    file_id=4,
+                    status="done",
+                    type_value=overlay or "unknown",
+                    type_label=overlay or "unknown",
+                ),
+            ),
+            done_count=1,
+            total_count=1,
+        )
+
+    monkeypatch.setattr(flow_routes, "_scan_view", fake_scan_view)
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/file/4/type",
+            data={"document_type": "inspection_certificate"},
+        )
+
+    assert captured["types"] == {"4": "inspection_certificate"}
+    assert response.status_code == 200
+    assert "inspection_certificate" in response.text
+
+
+def test_first_pass_extract_uses_reviewer_file_type() -> None:
+    """Confirmed Scan types select the extraction schema on the first pass."""
+
+    import app.main as app_main
+    from customs_assistant.batch.document_intelligence.models import DocumentType
+
+    assert (
+        app_main._flow_file_type_override(
+            9,
+            primary_file_id=1,
+            file_type_overrides={9: "inspection_certificate"},
+        )
+        is DocumentType.INSPECTION_CERTIFICATE
+    )
+    assert (
+        app_main._flow_file_type_override(
+            1,
+            primary_file_id=1,
+            file_type_overrides={},
+        )
+        is DocumentType.COMMERCIAL_INVOICE
+    )
+    assert (
+        app_main._flow_file_type_override(
+            9,
+            primary_file_id=1,
+            file_type_overrides={},
+        )
+        is None
+    )
+
+
+def test_proceed_swaps_draft_pending_into_flow_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """To-draft must paint the draft spinner instead of an empty Diffs swap."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    monkeypatch.setattr(flow_routes, "flow_visible_diffs_resolved", lambda _job: True)
+    monkeypatch.setattr(flow_routes, "approve_packet_after_flow_diffs", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(
+        processor,
+        "schedule_approved_job_resume",
+        lambda *_args, **_kwargs: None,
+    )
+    fixture = build_happy_path_golden_packet()
+    bundle = fixture.document_bundle
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="flow-proceed-draft",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    job = BatchJob(
+        job_id="flow-proceed-draft",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=bundle,
+        document_validation_report=fixture.validation_report,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        response = client.post(
+            f"/batch/flow/{job.job_id}/proceed",
+            data={"mode": "resolve"},
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["HX-Retarget"] == "#flow-root"
+    assert response.headers["HX-Reswap"] == "outerHTML"
+    assert response.headers["HX-Push-Url"] == f"/batch/flow/{job.job_id}/draft"
+    assert "HX-Redirect" not in response.headers
+    assert 'id="flow-root"' in response.text
+    assert 'id="flow-draft-body"' in response.text
+    assert "flow-spinner" in response.text
 
