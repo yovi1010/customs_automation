@@ -7,11 +7,15 @@ from fasthtml.common import (
     H2,
     A,
     Button,
+    Col,
+    Colgroup,
     Details,
     Div,
     Form,
     Input,
+    Li,
     P,
+    Script,
     Span,
     Summary,
     Table,
@@ -20,6 +24,7 @@ from fasthtml.common import (
     Th,
     Thead,
     Tr,
+    Ul,
 )
 
 from app.i18n import t
@@ -39,6 +44,7 @@ from customs_assistant.batch.duty_treatment import (
     EU_ORIGIN_NO_IMPORT_DUTY,
     EU_TR_CUSTOMS_UNION_ATR,
 )
+from customs_assistant.core.countries import normalize_country_code
 
 
 def _matrix_value(matrix: object, field_key: str) -> str:
@@ -65,6 +71,26 @@ def _usable_origin(raw: object) -> str:
     text = str(raw or "").strip()
     if not text or text in {"—", "=", "-"} or text.casefold() in {"n/a", "na"}:
         return ""
+    code = normalize_country_code(text)
+    if code:
+        return code
+    compact = "".join(ch for ch in text if ch.isalpha())
+    if len(compact) == 2:
+        return compact.upper()
+    return text
+
+
+def _amount_with_currency(currency: str, amount: str) -> str:
+    """Join currency and amount without repeating a code already in the amount."""
+
+    text = str(amount or "").strip()
+    code = str(currency or "").strip()
+    if not text:
+        return code
+    if code and code.casefold() in text.casefold():
+        return text
+    if code:
+        return f"{code} {text}".strip()
     return text
 
 
@@ -90,21 +116,29 @@ def _draft_input(
     *,
     extra_cls: str = "",
     placeholder: str = "",
+    input_id: str = "",
+    **attrs: object,
 ) -> object:
     """Plain text input that persists on blur without swapping the draft body."""
 
-    return Input(
-        cls=f"flow-text {extra_cls}".strip(),
-        name="value",
-        value=value or "",
-        placeholder=placeholder,
-        hx_post=f"/batch/flow/{job_id}/draft/field",
-        hx_trigger="change, blur",
-        hx_vals=f'{{"field_key": "{field_key}"}}',
-        hx_target="#flow-draft-save-status",
-        hx_swap="innerHTML",
-        hx_include="this",
-    )
+    kwargs: dict[str, object] = {
+        "cls": f"flow-text {extra_cls}".strip(),
+        "name": "value",
+        "value": value or "",
+        "placeholder": placeholder,
+        "hx_post": f"/batch/flow/{job_id}/draft/field",
+        "hx_trigger": "change, blur",
+        "hx_vals": f'{{"field_key": "{field_key}"}}',
+        "hx_target": "#flow-draft-save-status",
+        "hx_swap": "innerHTML",
+        "hx_include": "this",
+        "data_original": value or "",
+        "data_field_key": field_key,
+    }
+    if input_id:
+        kwargs["id"] = input_id
+    kwargs.update(attrs)
+    return Input(**kwargs)
 
 
 def _goods_input(
@@ -119,6 +153,7 @@ def _goods_input(
         cls=f"flow-text {extra_cls}".strip(),
         name="value",
         value=value or "",
+        data_original=value or "",
         hx_post=f"/batch/flow/{job_id}/line/{line_number}/goods",
         hx_trigger="change, blur",
         hx_vals=f'{{"field": "{field}"}}',
@@ -164,6 +199,345 @@ def _source_hint(message: str, *, warn: bool = False) -> object:
         tabindex="0",
         aria_label=message,
     )
+
+
+def _short_party(name: str, limit: int = 28) -> str:
+    text = " ".join(str(name or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _item_country_code(items: list[object], attr: str) -> str:
+    for item in items:
+        raw = str(getattr(item, attr, "") or "").strip().upper()
+        if raw and raw not in {"—", "-", "=", "N/A", "NA"}:
+            return raw
+    return ""
+
+
+def _join_dot(*parts: str) -> str:
+    return " · ".join(part for part in parts if str(part or "").strip())
+
+
+def _sheet_field(
+    label: str,
+    control: object,
+    *,
+    hint: str = "",
+    extra: object = None,
+) -> object:
+    label_el = (
+        Div(Span(label), extra, cls="flow-label")
+        if extra is not None
+        else Div(label, cls="flow-label")
+    )
+    return Div(
+        label_el,
+        control,
+        P(hint, cls="flow-muted", style="margin:4px 0 0;font-size:12px") if hint else None,
+        cls="flow-sheet-field flow-kv-field",
+    )
+
+
+def _readonly_field(label: str, value: str) -> object:
+    text = str(value or "").strip()
+    return Div(
+        Div(label, cls="flow-label"),
+        P(
+            text or t("flow.draft_not_found"),
+            cls="" if text else "flow-muted",
+            style="margin:4px 0 0",
+        ),
+        cls="flow-sheet-field",
+    )
+
+
+def _strip_tile(
+    *,
+    kind: str,
+    label: str,
+    line: str,
+    sub: object,
+    tile_id: str,
+    line_id: str,
+    sub_id: str,
+    extra_cls: str = "",
+    line_attrs: dict[str, str] | None = None,
+    sub_attrs: dict[str, str] | None = None,
+) -> object:
+    return Button(
+        Div(label, cls="flow-label"),
+        Div(line or "—", id=line_id, cls="flow-strip-line", **(line_attrs or {})),
+        Div(sub if sub is not None else "", id=sub_id, cls="flow-strip-sub", **(sub_attrs or {})),
+        type="button",
+        id=tile_id,
+        cls=f"flow-strip-col {extra_cls}".strip(),
+        data_open=kind,
+    )
+
+
+def _header_sheet(
+    *,
+    kind: str,
+    badge: str,
+    title: str,
+    preview: str,
+    body: list[object],
+    save_label: str,
+    stat: str = "",
+    stat_empty: str = "",
+) -> object:
+    return Div(
+        Div(
+            Div(
+                Div(badge, cls="flow-label"),
+                Button(
+                    "✕",
+                    type="button",
+                    cls="flow-btn flow-btn-ghost flow-header-close",
+                    title=t("flow.scan_preview_close"),
+                    style="margin-left:auto;padding:4px 8px",
+                ),
+                style="display:flex;align-items:center;gap:8px",
+            ),
+            H2(title, style="margin:4px 0 0"),
+            Div(
+                stat,
+                id=f"flow-header-{kind}-stat",
+                cls="flow-muted",
+                style="margin-top:4px",
+                data_empty=stat_empty,
+            )
+            if stat or stat_empty
+            else None,
+            cls="flow-sheet-h",
+        ),
+        Div(
+            P(preview, cls="flow-muted", style="margin:0 0 16px") if preview else None,
+            *body,
+            cls="flow-sheet-b",
+        ),
+        Div(
+            Button(
+                t("flow.sheet_cancel"),
+                type="button",
+                cls="flow-btn flow-btn-secondary flow-header-close",
+            ),
+            Button(
+                save_label,
+                type="button",
+                cls="flow-btn flow-btn-primary flow-header-save",
+                data_header_save=kind,
+            ),
+            cls="flow-sheet-f",
+        ),
+        id=f"flow-header-{kind}",
+        cls="flow-header-sheet",
+        data_header_kind=kind,
+    )
+
+
+def _why_bullets(text: str, limit: int = 3) -> list[str]:
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    parts = [
+        chunk.strip(" \t-•*")
+        for chunk in raw.replace("\r\n", "\n").split("\n")
+        if chunk.strip(" \t-•*")
+    ]
+    if len(parts) == 1:
+        sentences = [
+            piece.strip()
+            for piece in parts[0].replace("? ", "?\n").replace("! ", "!\n").replace(". ", ".\n").split("\n")
+            if piece.strip()
+        ]
+        if len(sentences) > 1:
+            parts = sentences
+    return parts[:limit]
+
+
+def _taric_digits(item: object) -> str:
+    return "".join(ch for ch in str(getattr(item, "taric_code", "") or "") if ch.isdigit())[:10]
+
+
+_FLOW_DRAFT_SCRIPT = """
+(function () {
+  if (window.__flowDraftBound) return;
+  window.__flowDraftBound = true;
+  var origin = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  function qs(sel, root) { return (root || document).querySelector(sel); }
+  function qsa(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function markDirtyInputs(root) {
+    qsa(".flow-cell-in", root).forEach(function (el) {
+      var orig = el.getAttribute("data-original") || "";
+      el.classList.toggle("is-dirty", el.value !== orig);
+    });
+  }
+  function closeHeaderSheets() {
+    qsa(".flow-header-sheet.is-open").forEach(function (el) { el.classList.remove("is-open"); });
+    qsa(".flow-strip-col.is-open").forEach(function (el) { el.classList.remove("is-open"); });
+  }
+  function reducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+  function animateFromClick(panel) {
+    if (!panel || reducedMotion() || !panel.animate) return;
+    var rect = panel.getBoundingClientRect();
+    var dx = origin.x - (rect.left + rect.width / 2);
+    var dy = origin.y - (rect.top + rect.height / 2);
+    panel.style.transform = "translate(-50%, -50%)";
+    var anim = panel.animate(
+      [
+        { transform: "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy + "px)) scale(0.08)", opacity: 0.4 },
+        { transform: "translate(-50%, -50%) scale(1)", opacity: 1 }
+      ],
+      { duration: 260, easing: "cubic-bezier(.2,.7,.2,1)", fill: "none" }
+    );
+    if (anim.playState === "paused") anim.finish();
+  }
+  function setOffice(code) {
+    var value = (code || "").trim();
+    var filled = value.length > 0;
+    var sheet = qs("#flow-office-sheet");
+    var tile = qs("#flow-tile-office");
+    var line = qs("#flow-sum-office-line");
+    var stat = qs("#flow-header-office-stat");
+    var exportBtn = qs("#flow-export-xml");
+    if (sheet && sheet.value !== value) sheet.value = value;
+    if (sheet) sheet.classList.toggle("is-blocking", !filled);
+    if (tile) tile.classList.toggle("is-missing", !filled);
+    if (line) {
+      line.textContent = filled ? value.toUpperCase() : (line.getAttribute("data-empty") || "");
+    }
+    if (stat) stat.textContent = filled ? value.toUpperCase() : (stat.getAttribute("data-empty") || "");
+    if (exportBtn) {
+      exportBtn.classList.toggle("flow-btn-primary", filled);
+      exportBtn.classList.toggle("flow-btn-secondary", !filled);
+      var ready = exportBtn.getAttribute("data-label-ready") || "";
+      var wait = exportBtn.getAttribute("data-label-wait") || "";
+      if (filled && ready) exportBtn.textContent = ready;
+      if (!filled && wait) exportBtn.textContent = wait;
+    }
+  }
+  document.addEventListener("click", function (e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+    var chip = target.closest(".flow-cell-chip, .flow-strip-col");
+    if (chip) origin = { x: e.clientX, y: e.clientY };
+    var tile = target.closest("#flow-draft-body .flow-strip-col");
+    if (tile) {
+      e.preventDefault();
+      var kind = tile.getAttribute("data-open");
+      var sheet = qs("#flow-header-" + kind);
+      var already = tile.classList.contains("is-open");
+      closeHeaderSheets();
+      if (!already && sheet) {
+        tile.classList.add("is-open");
+        sheet.classList.add("is-open");
+        if (kind === "office") {
+          var field = qs("#flow-office-sheet");
+          if (field) field.focus();
+        }
+        animateFromClick(sheet);
+      }
+      return;
+    }
+    if (target.closest(".flow-header-close")) {
+      closeHeaderSheets();
+      return;
+    }
+    if (target.id === "flow-scrim") closeHeaderSheets();
+  }, true);
+  document.addEventListener("input", function (e) {
+    var el = e.target;
+    if (!el || !el.classList) return;
+    if (el.classList.contains("flow-cell-in")) {
+      var orig = el.getAttribute("data-original") || "";
+      el.classList.toggle("is-dirty", el.value !== orig);
+    }
+    if (el.id === "flow-office-sheet") setOffice(el.value);
+  });
+  document.addEventListener("change", function (e) {
+    var el = e.target;
+    if (el && el.id === "flow-office-sheet") setOffice(el.value);
+  });
+  document.addEventListener("click", function (e) {
+    var btn = e.target && e.target.closest && e.target.closest(".flow-header-save");
+    if (!btn) return;
+    var kind = btn.getAttribute("data-header-save");
+    var tile = qs("#flow-tile-" + kind);
+    if (tile) tile.classList.add("is-dirty");
+    if (kind === "ship") {
+      var proc = qs("#flow-f-procedure");
+      var inc = qs("#flow-f-incoterm");
+      var inv = qs("#flow-f-invoice");
+      var cmr = qs("#flow-f-transport");
+      var line = qs("#flow-sum-ship-line");
+      var sub = qs("#flow-sum-ship-sub");
+      if (line) line.textContent = [proc && proc.value, inc && inc.value].filter(Boolean).join(" · ") || "—";
+      if (sub) sub.textContent = [inv && inv.value, cmr && cmr.value].filter(Boolean).join(" · ");
+    }
+    if (kind === "parties") {
+      var seller = qs("#flow-f-seller");
+      var buyer = qs("#flow-f-buyer");
+      var decl = qs("#flow-f-declarant");
+      var lineP = qs("#flow-sum-parties-line");
+      var subP = qs("#flow-sum-parties-sub");
+      function shortName(v) {
+        v = (v || "").replace(/\\s+/g, " ").trim();
+        return v.length > 28 ? v.slice(0, 27) + "…" : v;
+      }
+      if (lineP) lineP.textContent = [shortName(seller && seller.value), shortName(buyer && buyer.value)].filter(Boolean).join(" → ") || "—";
+      if (subP) {
+        var dir = subP.getAttribute("data-dir") || "";
+        var missing = subP.getAttribute("data-decl-missing") || "";
+        var d = decl && decl.value.trim();
+        subP.textContent = [dir, d || missing].filter(Boolean).join(" · ");
+      }
+    }
+    if (kind === "totals") {
+      var cur = qs("#flow-f-currency");
+      var amt = qs("#flow-f-amount");
+      var ins = qs("#flow-f-insurance");
+      var lineT = qs("#flow-sum-totals-line");
+      var subT = qs("#flow-sum-totals-sub");
+      if (lineT) {
+        var code = (cur && cur.value) || "";
+        var amount = (amt && amt.value) || "";
+        if (amount && code && amount.toUpperCase().indexOf(code.toUpperCase()) !== -1) {
+          lineT.textContent = amount;
+        } else {
+          lineT.textContent = [code, amount].filter(Boolean).join(" ") || "—";
+        }
+      }
+      if (subT) {
+        var missingI = subT.getAttribute("data-missing") || "";
+        subT.textContent = (ins && ins.value.trim()) ? ins.value : missingI;
+      }
+    }
+    if (kind === "office") {
+      var field = qs("#flow-office-sheet");
+      setOffice(field ? field.value : "");
+    }
+    closeHeaderSheets();
+  });
+  document.addEventListener("click", function (e) {
+    var toggle = e.target && e.target.closest && e.target.closest("#flow-taric-toggle");
+    if (!toggle) return;
+    var box = qs("#flow-taric-change");
+    if (box) box.classList.toggle("flow-hidden");
+  });
+  document.body.addEventListener("htmx:afterSwap", function (e) {
+    var tgt = e.detail && e.detail.target;
+    if (!tgt) return;
+    if (tgt.id === "flow-sheet" && tgt.classList.contains("is-open")) animateFromClick(tgt);
+    if (tgt.id === "flow-draft-body") markDirtyInputs(tgt);
+  });
+  markDirtyInputs(document);
+})();
+"""
 
 
 def render_flow_draft_pending(
@@ -260,19 +634,38 @@ def _duty_taric_lookup_failed(item: object) -> bool:
 
 def _duty_cell(job_id: str, item: object) -> object:
     line_number = int(getattr(item, "line_number", 0) or 0)
-    hint = None
+    meta: object | None = None
     basis = str(getattr(item, "duty_treatment_basis", "") or "")
+    percent = _duty_percent_display(item)
+    failed = not percent and _duty_taric_lookup_failed(item)
     if basis == EU_ORIGIN_NO_IMPORT_DUTY:
-        hint = flow_badge(t("flow.draft_duty_eu_exempt"), "ok")
+        meta = t("flow.draft_duty_eu_exempt")
     elif basis == EU_TR_CUSTOMS_UNION_ATR:
-        hint = Span(t("flow.draft_duty_atr_hint"), cls="flow-muted")
-    elif not _duty_percent_display(item) and _duty_taric_lookup_failed(item):
-        hint = Span(t("flow.draft_duty_taric_unavailable"), cls="flow-muted")
+        meta = t("flow.draft_duty_atr_hint")
+    elif failed:
+        meta = t("flow.draft_duty_taric_unavailable")
+    digits = _taric_digits(item)
+    retry = None
+    if len(digits) == 10 and (failed or not percent):
+        retry = Form(
+            Input(type="hidden", name="value", value=digits),
+            Input(type="hidden", name="kind", value="taric"),
+            Button(t("flow.draft_duty_retry"), type="submit", cls="flow-duty-retry"),
+            hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
+            hx_target="#flow-draft-body",
+            hx_swap="outerHTML",
+        )
+    warn = failed or not percent
+    meta_row = retry or Span(
+        meta or (t("flow.draft_duty_not_checked") if warn else t("flow.draft_duty_orientative")),
+        cls="flow-chip-meta",
+        title=str(meta or ""),
+    )
     return Div(
         Input(
-            cls="flow-text flow-mono",
+            cls="flow-mono flow-duty-rate",
             name="value",
-            value=_duty_percent_display(item),
+            value=percent,
             placeholder=t("flow.draft_duty_unknown"),
             inputmode="decimal",
             hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
@@ -281,10 +674,11 @@ def _duty_cell(job_id: str, item: object) -> object:
             hx_target="#flow-draft-save-status",
             hx_swap="innerHTML",
             hx_include="this",
+            title=str(meta or ""),
         ),
-        Span("%", cls="flow-duty-suffix"),
-        hint,
-        cls="flow-duty-edit",
+        meta_row,
+        cls="flow-cell-chip flow-duty-chip" + (" is-warn" if warn else ""),
+        title=str(meta or ""),
     )
 
 
@@ -311,10 +705,6 @@ def _line_row(
     packages = _display_value(matrix, reviewed_values, "package.package_count")
     net = _display_value(matrix, reviewed_values, "package.net_weight")
     gross = _display_value(matrix, reviewed_values, "package.gross_weight")
-    sheet_attrs = {
-        "hx_target": "#flow-sheet",
-        "hx_swap": "outerHTML",
-    }
     pkg_hint = None
     gross_hint = None
     if diffs_seen:
@@ -330,14 +720,18 @@ def _line_row(
             else t("flow.draft_hint_from_packing"),
             warn=flagged,
         )
+    confirmed = bool(getattr(item, "classification_candidate_confirmed", False))
+    taric_chip_cls = "flow-cell-chip" + (" is-seen" if confirmed else "")
+    description = str(getattr(item, "description", "") or "")
     return Tr(
-        Td(_goods_input(job_id, line_number, "line_number", str(line_number), extra_cls="flow-line-no")),
+        Td(str(line_number)),
         Td(
             _goods_input(
                 job_id,
                 line_number,
                 "description",
-                str(getattr(item, "description", "") or ""),
+                description,
+                extra_cls="flow-cell-in",
             )
         ),
         Td(
@@ -346,7 +740,7 @@ def _line_row(
                     job_id,
                     "package.package_count",
                     packages,
-                    extra_cls="flow-mono",
+                    extra_cls="flow-mono flow-cell-in flow-cell-in-num",
                     placeholder=t("flow.draft_packages"),
                 ),
                 pkg_hint,
@@ -360,7 +754,7 @@ def _line_row(
                     job_id,
                     "package.net_weight",
                     net or quantity_text,
-                    extra_cls="flow-mono",
+                    extra_cls="flow-mono flow-cell-in flow-cell-in-num",
                     placeholder=t("flow.draft_net"),
                 ),
                 cls="flow-cell-plain",
@@ -373,7 +767,7 @@ def _line_row(
                     job_id,
                     "package.gross_weight",
                     gross,
-                    extra_cls="flow-mono",
+                    extra_cls="flow-mono flow-cell-in flow-cell-in-num",
                     placeholder=t("flow.draft_gross"),
                 ),
                 gross_hint,
@@ -382,22 +776,42 @@ def _line_row(
             cls="flow-num",
         ),
         Td(
-            taric_code_html(getattr(item, "taric_code", None)),
-            cls="flow-click",
-            hx_get=f"/batch/flow/{job_id}/sheet/taric/{line_number}",
-            **sheet_attrs,
+            Button(
+                Span(taric_code_html(getattr(item, "taric_code", None)), cls="flow-chip-code"),
+                Span(
+                    t("flow.draft_chip_suggestion")
+                    if not confirmed
+                    else t("flow.draft_chip_accepted"),
+                    cls="flow-chip-meta",
+                ),
+                type="button",
+                cls=taric_chip_cls,
+                hx_target="#flow-sheet",
+                hx_swap="outerHTML",
+                hx_get=f"/batch/flow/{job_id}/sheet/taric/{line_number}",
+            )
         ),
         Td(
-            origin,
-            cls="flow-click",
-            hx_get=f"/batch/flow/{job_id}/sheet/origin/{line_number}",
-            **sheet_attrs,
+            Button(
+                Span(origin, cls="flow-chip-code"),
+                Span(t("flow.draft_chip_origin_meta"), cls="flow-chip-meta"),
+                type="button",
+                cls="flow-cell-chip",
+                hx_target="#flow-sheet",
+                hx_swap="outerHTML",
+                hx_get=f"/batch/flow/{job_id}/sheet/origin/{line_number}",
+            )
         ),
         Td(
-            f"{currency} {_money(customs_value)}",
-            cls="flow-click flow-num",
-            hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
-            **sheet_attrs,
+            Button(
+                Span(f"{currency} {_money(customs_value)}", cls="flow-chip-code"),
+                Span(t("flow.draft_chip_article_70"), cls="flow-chip-meta"),
+                type="button",
+                cls="flow-cell-chip",
+                hx_target="#flow-sheet",
+                hx_swap="outerHTML",
+                hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
+            )
         ),
         Td(_duty_cell(job_id, item), cls="flow-num"),
     )
@@ -471,7 +885,7 @@ def render_flow_draft_body(
         lodging_office: Currently configured lodging customs office.
         reviewed_values: Overlay of ``CORRECT_FACT`` values.
         diffs_seen: Whether the diffs screen ran for this job.
-        show_atr_note: Show the A.TR free-circulation disclaimer.
+        show_atr_note: Unused. A.TR copy stays on the origin sheet.
 
     Returns:
         FastHTML div with id ``flow-draft-body``.
@@ -484,10 +898,6 @@ def render_flow_draft_body(
         banners.append(flow_banner(t("flow.draft_banner_flagged"), "warn"))
     elif diffs_seen:
         banners.append(flow_banner(t("flow.draft_banner_resolved"), "ok"))
-    else:
-        banners.append(flow_banner(t("flow.draft_banner_info"), "info"))
-    if not office_filled:
-        banners.append(flow_banner(t("flow.draft_banner_lodging"), "warn"))
 
     shipment = getattr(worksheet, "shipment", None)
     freight = getattr(shipment, "freight_to_eu_border", None) if shipment else None
@@ -514,96 +924,288 @@ def render_flow_draft_body(
         matrix, values, "invoice.invoice_number"
     )
     declarant = _reviewed_value(values, "flow.declarant")
+    incoterm = _display_value(matrix, values, "incoterm.code")
+    transport = _display_value(matrix, values, "transport.vessel_or_vehicle") or _display_value(
+        matrix, values, "transport.mode"
+    )
+    seller = _display_value(matrix, values, "party.seller")
+    buyer = _display_value(matrix, values, "party.buyer")
+    dispatch = _item_country_code(items, "dispatch_country")
+    destination = _item_country_code(items, "destination_country")
+    if dispatch and destination:
+        direction = f"{dispatch} → {destination}"
+    elif dispatch:
+        direction = f"{dispatch} → —"
+    elif destination:
+        direction = f"— → {destination}"
+    else:
+        direction = ""
+    ship_line = _join_dot(procedure, incoterm) or "—"
+    ship_sub = _join_dot(invoice_ref, transport)
+    parties_line = " → ".join(
+        part for part in (_short_party(seller), _short_party(buyer)) if part
+    ) or "—"
+    parties_sub = _join_dot(
+        direction,
+        declarant or t("flow.draft_declarant_missing"),
+    )
+    totals_line = _amount_with_currency(currency, invoice_total) if invoice_total else currency
+    totals_sub = (
+        insurance_text
+        if insurance_text
+        else t("flow.draft_insurance_missing")
+    )
+    office_line = lodging_office.strip() if office_filled else t("flow.draft_office_missing")
 
-    cards = Div(
-        Div(
-            Div(t("flow.draft_card_shipment"), cls="flow-label"),
-            Div(
-                _kv_input(job_id, t("flow.draft_procedure"), "flow.procedure", procedure),
-                _kv_input(job_id, t("flow.draft_invoice_ref"), "flow.invoice_ref", invoice_ref),
-                _kv_input(
-                    job_id,
-                    t("flow.draft_incoterm"),
-                    "incoterm.code",
-                    _display_value(matrix, values, "incoterm.code"),
-                ),
-                _kv_input(
-                    job_id,
-                    t("flow.draft_transport"),
-                    "transport.vessel_or_vehicle",
-                    _display_value(matrix, values, "transport.vessel_or_vehicle")
-                    or _display_value(matrix, values, "transport.mode"),
-                ),
-                cls="flow-kv",
-                style="margin-top:8px",
-            ),
-            cls="flow-card flow-pad",
+    strip = Div(
+        _strip_tile(
+            kind="ship",
+            label=t("flow.draft_card_shipment"),
+            line=ship_line,
+            sub=ship_sub,
+            tile_id="flow-tile-ship",
+            line_id="flow-sum-ship-line",
+            sub_id="flow-sum-ship-sub",
         ),
-        Div(
-            Div(t("flow.draft_card_parties"), cls="flow-label"),
-            Div(
-                _kv_input(
-                    job_id,
-                    t("flow.draft_exporter"),
-                    "party.seller",
-                    _display_value(matrix, values, "party.seller"),
-                    seller_chip,
-                ),
-                _kv_input(
-                    job_id,
-                    t("flow.draft_importer"),
-                    "party.buyer",
-                    _display_value(matrix, values, "party.buyer"),
-                ),
-                _kv_input(job_id, t("flow.draft_declarant"), "flow.declarant", declarant),
-                cls="flow-kv",
-                style="margin-top:8px",
-            ),
-            cls="flow-card flow-pad",
+        _strip_tile(
+            kind="parties",
+            label=t("flow.draft_card_parties"),
+            line=parties_line,
+            sub=parties_sub,
+            tile_id="flow-tile-parties",
+            line_id="flow-sum-parties-line",
+            sub_id="flow-sum-parties-sub",
+            sub_attrs={
+                "data-dir": direction,
+                "data-decl-missing": t("flow.draft_declarant_missing"),
+            },
         ),
-        Div(
-            Div(t("flow.draft_card_values"), cls="flow-label"),
-            Div(
-                _kv_input(
-                    job_id,
-                    t("flow.draft_invoice_value"),
-                    "invoice.total_amount",
-                    invoice_total,
-                ),
-                _kv_input(
-                    job_id,
-                    t("flow.draft_freight"),
-                    "valuation.freight_amount",
-                    freight_text,
-                ),
-                _kv_input(
-                    job_id,
-                    t("flow.draft_insurance"),
-                    "valuation.insurance_amount",
-                    insurance_text,
-                    flow_badge(t("flow.draft_insurance_missing"), "warn")
-                    if insurance_missing
-                    else None,
-                ),
-                _kv_input(
-                    job_id,
-                    t("flow.draft_office"),
-                    "lodging_office",
-                    lodging_office,
-                    extra_cls="" if office_filled else "is-blocking",
-                    placeholder="" if office_filled else t("flow.draft_office_placeholder"),
-                ),
-                cls="flow-kv",
-                style="margin-top:8px",
-            ),
-            cls="flow-card flow-pad",
+        _strip_tile(
+            kind="totals",
+            label=t("flow.draft_card_values"),
+            line=totals_line,
+            sub=totals_sub,
+            tile_id="flow-tile-totals",
+            line_id="flow-sum-totals-line",
+            sub_id="flow-sum-totals-sub",
+            sub_attrs={"data-missing": t("flow.draft_insurance_missing")},
         ),
-        cls="flow-grid-3",
-        style="margin-bottom:16px",
+        _strip_tile(
+            kind="office",
+            label=t("flow.draft_office"),
+            line=office_line,
+            sub=t("flow.draft_office_xml_required"),
+            tile_id="flow-tile-office",
+            line_id="flow-sum-office-line",
+            sub_id="flow-sum-office-sub",
+            extra_cls="" if office_filled else "is-missing",
+            line_attrs={"data-empty": t("flow.draft_office_missing")},
+        ),
+        cls="flow-card flow-strip",
     )
 
+    header_sheets = [
+        _header_sheet(
+            kind="ship",
+            badge=t("flow.draft_sheet_from_packet"),
+            title=t("flow.draft_card_shipment"),
+            preview=t("flow.draft_ship_preview"),
+            stat=_join_dot(procedure, incoterm),
+            save_label=t("flow.draft_save_ship"),
+            body=[
+                _sheet_field(
+                    t("flow.draft_procedure"),
+                    _draft_input(
+                        job_id,
+                        "flow.procedure",
+                        procedure,
+                        extra_cls="flow-mono",
+                        input_id="flow-f-procedure",
+                    ),
+                ),
+                _sheet_field(
+                    t("flow.draft_incoterm"),
+                    _draft_input(
+                        job_id,
+                        "incoterm.code",
+                        incoterm,
+                        extra_cls="flow-mono",
+                        input_id="flow-f-incoterm",
+                    ),
+                    hint=t("flow.draft_incoterm_hint"),
+                ),
+                _sheet_field(
+                    t("flow.draft_invoice_ref"),
+                    _draft_input(
+                        job_id,
+                        "flow.invoice_ref",
+                        invoice_ref,
+                        extra_cls="flow-mono",
+                        input_id="flow-f-invoice",
+                    ),
+                ),
+                _sheet_field(
+                    t("flow.draft_transport"),
+                    _draft_input(
+                        job_id,
+                        "transport.vessel_or_vehicle",
+                        transport,
+                        extra_cls="flow-mono",
+                        input_id="flow-f-transport",
+                    ),
+                    hint=t("flow.draft_transport_hint"),
+                ),
+                Div(
+                    _readonly_field(t("flow.draft_dispatch"), dispatch),
+                    _readonly_field(t("flow.draft_destination"), destination),
+                    cls="flow-sheet-pair",
+                ),
+            ],
+        ),
+        _header_sheet(
+            kind="parties",
+            badge=t("flow.draft_sheet_parties_badge"),
+            title=t("flow.draft_card_parties"),
+            preview=t("flow.draft_parties_preview"),
+            stat=direction or "—",
+            save_label=t("flow.draft_save_parties"),
+            body=[
+                _sheet_field(
+                    t("flow.draft_exporter"),
+                    _draft_input(
+                        job_id,
+                        "party.seller",
+                        seller,
+                        input_id="flow-f-seller",
+                    ),
+                    extra=seller_chip,
+                    hint=t("flow.draft_hint_from_invoice"),
+                ),
+                _sheet_field(
+                    t("flow.draft_importer"),
+                    _draft_input(
+                        job_id,
+                        "party.buyer",
+                        buyer,
+                        input_id="flow-f-buyer",
+                    ),
+                ),
+                _sheet_field(
+                    t("flow.draft_declarant"),
+                    _draft_input(
+                        job_id,
+                        "flow.declarant",
+                        declarant,
+                        input_id="flow-f-declarant",
+                        placeholder=t("flow.draft_declarant_placeholder"),
+                    ),
+                    hint=t("flow.draft_declarant_hint"),
+                ),
+            ],
+        ),
+        _header_sheet(
+            kind="totals",
+            badge=t("flow.draft_sheet_totals_badge"),
+            title=t("flow.draft_sheet_totals_title"),
+            preview=t("flow.draft_totals_preview"),
+            stat=totals_line,
+            save_label=t("flow.draft_save_totals"),
+            body=[
+                Div(
+                    _sheet_field(
+                        t("flow.draft_currency"),
+                        _draft_input(
+                            job_id,
+                            "currency.transaction_currency",
+                            currency,
+                            extra_cls="flow-mono",
+                            input_id="flow-f-currency",
+                        ),
+                    ),
+                    _sheet_field(
+                        t("flow.draft_invoice_value"),
+                        _draft_input(
+                            job_id,
+                            "invoice.total_amount",
+                            invoice_total,
+                            extra_cls="flow-mono",
+                            input_id="flow-f-amount",
+                        ),
+                    ),
+                    cls="flow-sheet-pair",
+                ),
+                _sheet_field(
+                    t("flow.draft_freight"),
+                    _draft_input(
+                        job_id,
+                        "valuation.freight_amount",
+                        freight_text,
+                        extra_cls="flow-mono",
+                        input_id="flow-f-freight",
+                        placeholder=t("flow.draft_not_found"),
+                    ),
+                ),
+                _sheet_field(
+                    t("flow.draft_insurance"),
+                    _draft_input(
+                        job_id,
+                        "valuation.insurance_amount",
+                        insurance_text,
+                        extra_cls="flow-mono",
+                        input_id="flow-f-insurance",
+                        placeholder=t("flow.draft_insurance_missing"),
+                    ),
+                    extra=flow_badge(t("flow.draft_insurance_missing"), "warn")
+                    if insurance_missing
+                    else None,
+                    hint=t("flow.draft_insurance_hint"),
+                ),
+            ],
+        ),
+        _header_sheet(
+            kind="office",
+            badge=t("flow.draft_sheet_office_badge"),
+            title=t("flow.draft_office"),
+            preview=t("flow.draft_office_preview"),
+            stat=lodging_office.strip() if office_filled else t("flow.draft_office_missing"),
+            stat_empty=t("flow.draft_office_missing"),
+            save_label=t("flow.draft_save_office"),
+            body=[
+                _sheet_field(
+                    t("flow.draft_office"),
+                    _draft_input(
+                        job_id,
+                        "lodging_office",
+                        lodging_office,
+                        extra_cls="flow-mono" + ("" if office_filled else " is-blocking"),
+                        placeholder=t("flow.draft_office_placeholder"),
+                        input_id="flow-office-sheet",
+                    ),
+                    hint=t("flow.draft_office_hint"),
+                ),
+            ],
+        ),
+    ]
+
     table = Div(
+        Div(
+            Span(cls="bi bi-info-circle", aria_hidden="true"),
+            Span(t("flow.draft_table_hint")),
+            cls="flow-table-toolbar",
+            role="note",
+        ),
         Table(
+            Colgroup(
+                Col(cls="flow-col-row"),
+                Col(cls="flow-col-desc"),
+                Col(cls="flow-col-qty"),
+                Col(cls="flow-col-kg"),
+                Col(cls="flow-col-kg"),
+                Col(cls="flow-col-chip"),
+                Col(cls="flow-col-chip"),
+                Col(cls="flow-col-chip"),
+                Col(cls="flow-col-chip"),
+            ),
             Thead(
                 Tr(
                     Th(t("flow.draft_col_line")),
@@ -632,12 +1234,17 @@ def render_flow_draft_body(
             ),
             cls="flow-data",
         ),
-        cls="flow-card",
-        style="overflow:auto",
+        cls="flow-card flow-table-card",
     )
 
     back_href = f"/batch/flow/{job_id}/diffs" if diffs_seen else "/batch/flow/scan"
     back_label = t("flow.draft_back_diffs") if diffs_seen else t("flow.draft_back_scan")
+    export_label = (
+        t("flow.draft_export_xml") if office_filled else t("flow.export_fill_and_download")
+    )
+    export_cls = (
+        "flow-btn flow-btn-primary" if office_filled else "flow-btn flow-btn-secondary"
+    )
     footer = flow_footer(
         Span(t("flow.draft_footer_hint"), cls="flow-hint"),
         Span(id="flow-draft-save-status", cls="flow-hint"),
@@ -649,8 +1256,11 @@ def render_flow_draft_body(
             style="text-decoration:none",
         ),
         Button(
-            t("flow.draft_export_xml"),
-            cls="flow-btn flow-btn-primary",
+            export_label,
+            id="flow-export-xml",
+            cls=export_cls,
+            data_label_ready=t("flow.draft_export_xml"),
+            data_label_wait=t("flow.export_fill_and_download"),
             hx_get=f"/batch/flow/{job_id}/export/modal",
             hx_target="#flow-modal",
             hx_swap="innerHTML",
@@ -660,13 +1270,10 @@ def render_flow_draft_body(
     return Div(
         Div(
             H1(t("flow.draft_title")),
-            P(t("flow.draft_lead"), cls="flow-lead"),
             *banners,
-            cards,
+            strip,
+            *header_sheets,
             table,
-            P(t("flow.draft_atr_note"), cls="flow-muted", style="margin-top:12px")
-            if show_atr_note
-            else None,
             cls="flow-stage is-wide",
             style="padding-top:0",
         ),
@@ -685,9 +1292,17 @@ def render_flow_draft_page(
 
     return Div(
         flow_styles(),
+        Script(_FLOW_DRAFT_SCRIPT),
         flow_meta_bar(packet_label=flow_packet_label(job_id=job_id)),
         flow_stepper("draft", skip_diffs=skip_diffs),
         body,
+        Div(
+            id="flow-scrim",
+            cls="flow-scrim",
+            hx_get="/batch/flow/sheet/close",
+            hx_target="#flow-sheet",
+            hx_swap="outerHTML",
+        ),
         Div(id="flow-sheet", cls="flow-sheet"),
         Div(id="flow-modal"),
         flow_busy_overlay(),
@@ -741,24 +1356,44 @@ def _sheet_shell(
     stats: object,
     snippet: str,
     body: list[object],
-    form_id: str,
+    form_id: str | None = None,
+    footer: list[object] | None = None,
 ) -> object:
-    """Render the 420px side-sheet: badge, stats, snippet, accordions, one Save."""
+    """Render the centered decision sheet: badge, stats, snippet, accordions, actions."""
 
+    close_btn = Button(
+        "✕",
+        type="button",
+        cls="flow-btn flow-btn-ghost",
+        title=t("flow.scan_preview_close"),
+        hx_get="/batch/flow/sheet/close",
+        hx_target="#flow-sheet",
+        hx_swap="outerHTML",
+        style="margin-left:auto;padding:4px 8px",
+    )
+    footer_els = footer
+    if footer_els is None:
+        footer_els = [
+            Button(
+                t("flow.sheet_dismiss"),
+                type="button",
+                cls="flow-btn flow-btn-secondary",
+                hx_get="/batch/flow/sheet/close",
+                hx_target="#flow-sheet",
+                hx_swap="outerHTML",
+            ),
+            Button(
+                t("flow.sheet_close"),
+                type="submit",
+                form=form_id,
+                cls="flow-btn flow-btn-primary",
+            ),
+        ]
     return Div(
         Div(
             Div(
                 Div(badge, cls="flow-label"),
-                Button(
-                    "✕",
-                    type="button",
-                    cls="flow-btn flow-btn-ghost",
-                    title=t("flow.scan_preview_close"),
-                    hx_get="/batch/flow/sheet/close",
-                    hx_target="#flow-sheet",
-                    hx_swap="outerHTML",
-                    style="margin-left:auto;padding:4px 8px",
-                ),
+                close_btn,
                 style="display:flex;align-items:center;gap:8px",
             ),
             H2(title, style="margin:4px 0 0"),
@@ -770,17 +1405,9 @@ def _sheet_shell(
             *body,
             cls="flow-sheet-b",
         ),
-        Div(
-            Button(
-                t("flow.sheet_close"),
-                type="submit",
-                form=form_id,
-                cls="flow-btn flow-btn-primary",
-            ),
-            cls="flow-sheet-f",
-        ),
+        Div(*footer_els, cls="flow-sheet-f"),
         id="flow-sheet",
-        cls="flow-sheet is-open",
+        cls="flow-sheet is-open flow-sheet-centered",
     )
 
 
@@ -808,11 +1435,14 @@ def render_taric_sheet(
     """
 
     line_number = int(getattr(item, "line_number", 0) or 0)
-    form_id = f"flow-sheet-form-taric-{line_number}"
+    accept_form_id = f"flow-sheet-form-taric-accept-{line_number}"
+    change_form_id = f"flow-sheet-form-taric-{line_number}"
     description = str(getattr(item, "taric_description", "") or "")
     reasoning = str(getattr(item, "classification_reasoning", "") or "")
     alternatives = list(getattr(item, "alternatives", ()) or ())
     validator_notes = _workbench_validator_notes(workbench)
+    code = str(getattr(item, "taric_code", "") or "")
+    digits = _taric_digits(item)
 
     alt_blocks: list[object] = []
     for alternative in alternatives[:4]:
@@ -837,9 +1467,15 @@ def render_taric_sheet(
             )
         )
 
+    why_items = _why_bullets(reasoning)
     body: list[object] = []
-    if reasoning:
-        body.append(_sheet_accordion(t("flow.sheet_taric_why"), P(reasoning)))
+    if why_items:
+        body.append(
+            Div(
+                Div(t("flow.sheet_taric_why"), cls="flow-label", style="margin-bottom:8px"),
+                Ul(*(Li(item) for item in why_items), cls="flow-why"),
+            )
+        )
     if alt_blocks:
         body.append(_sheet_accordion(t("flow.sheet_taric_alternatives"), *alt_blocks))
     if validator_notes:
@@ -851,20 +1487,49 @@ def render_taric_sheet(
         )
     body.append(
         Form(
-            Div(t("flow.sheet_taric_yours"), cls="flow-label", style="margin:16px 0 8px"),
-            Input(
-                cls="flow-text flow-mono",
-                name="value",
-                value=str(getattr(item, "taric_code", "") or ""),
-            ),
+            Input(type="hidden", name="value", value=digits or code),
             Input(type="hidden", name="kind", value="taric"),
-            P(t("flow.sheet_taric_manual_note"), cls="flow-muted", style="margin-top:8px"),
-            id=form_id,
+            id=accept_form_id,
             hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
             hx_target="#flow-draft-body",
             hx_swap="outerHTML",
         )
     )
+    body.append(
+        Div(
+            Form(
+                Div(t("flow.sheet_taric_yours"), cls="flow-label", style="margin:0 0 8px"),
+                Input(
+                    cls="flow-text flow-mono",
+                    name="value",
+                    value=code,
+                ),
+                Input(type="hidden", name="kind", value="taric"),
+                P(t("flow.sheet_taric_manual_note"), cls="flow-muted", style="margin-top:8px"),
+                id=change_form_id,
+                hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
+                hx_target="#flow-draft-body",
+                hx_swap="outerHTML",
+            ),
+            id="flow-taric-change",
+            cls="flow-hidden",
+        )
+    )
+    grouped = " ".join((digits[0:4], digits[4:6], digits[6:8], digits[8:10])) if len(digits) == 10 else (code or "—")
+    footer = [
+        Button(
+            t("flow.sheet_taric_change"),
+            type="button",
+            id="flow-taric-toggle",
+            cls="flow-btn flow-btn-secondary",
+        ),
+        Button(
+            t("flow.sheet_apply_taric_accept").format(code=grouped),
+            type="submit",
+            form=accept_form_id,
+            cls="flow-btn flow-btn-primary",
+        ),
+    ]
     return _sheet_shell(
         badge=t("flow.sheet_taric_badge"),
         title=t("flow.sheet_taric_title"),
@@ -874,7 +1539,8 @@ def render_taric_sheet(
         ),
         snippet=_short_snippet(description),
         body=body,
-        form_id=form_id,
+        form_id=change_form_id,
+        footer=footer,
     )
 
 
@@ -914,15 +1580,24 @@ def render_origin_sheet(
         body.append(flow_banner(t("flow.sheet_origin_atr_warning"), "warn"))
     body.append(
         Div(
-            Div(t("flow.dispatch_country"), cls="flow-label"),
-            P(
-                resolved_dispatch or t("flow.sheet_origin_dispatch_missing"),
-                cls="" if resolved_dispatch else "flow-muted",
+            Div(
+                Div(t("flow.sheet_origin_country"), cls="flow-label"),
+                Span(origin, cls="flow-mono"),
+                cls="flow-fact",
             ),
+            Div(
+                Div(t("flow.dispatch_country"), cls="flow-label"),
+                Span(
+                    resolved_dispatch or t("flow.sheet_origin_dispatch_missing"),
+                    cls="flow-mono" if resolved_dispatch else "flow-muted",
+                ),
+                cls="flow-fact",
+            ),
+            cls="flow-facts",
         )
     )
     if details:
-        body.append(_sheet_accordion(t("flow.sheet_origin_country"), *details))
+        body.append(_sheet_accordion(t("flow.sheet_origin_evidence"), *details))
     body.append(
         Form(
             Div(t("flow.sheet_origin_change"), cls="flow-label", style="margin:16px 0 8px"),
@@ -934,6 +1609,23 @@ def render_origin_sheet(
             hx_swap="outerHTML",
         )
     )
+    origin_label = origin if origin != "—" else ""
+    footer = [
+        Button(
+            t("flow.sheet_dismiss"),
+            type="button",
+            cls="flow-btn flow-btn-secondary",
+            hx_get="/batch/flow/sheet/close",
+            hx_target="#flow-sheet",
+            hx_swap="outerHTML",
+        ),
+        Button(
+            t("flow.sheet_apply_origin_keep").format(country=origin_label or origin),
+            type="submit",
+            form=form_id,
+            cls="flow-btn flow-btn-primary",
+        ),
+    ]
     return _sheet_shell(
         badge=t("flow.sheet_origin_badge"),
         title=t("flow.sheet_origin_title"),
@@ -941,6 +1633,7 @@ def render_origin_sheet(
         snippet=_short_snippet(reasoning),
         body=body,
         form_id=form_id,
+        footer=footer,
     )
 
 
@@ -986,6 +1679,7 @@ def render_value_sheet(
     shipment = getattr(worksheet, "shipment", None)
     freight = getattr(shipment, "freight_to_eu_border", None) if shipment else None
     insurance = getattr(shipment, "insurance_cost", None) if shipment else None
+    incoterm = str(getattr(shipment, "incoterm", "") or "").strip().upper()
 
     def ledger_row(label: str, value: object, *, op: str = "", total: bool = False) -> object:
         return Div(
@@ -1006,20 +1700,45 @@ def render_value_sheet(
     if breakdown:
         extra.append(P(str(breakdown), cls="flow-muted", style="font-size:12px"))
 
+    method_text = incoterm or t("flow.sheet_value_method_transaction")
     body: list[object] = [
-        _sheet_accordion(t("flow.sheet_value_note"), ledger, *extra),
-        Form(
-            Div(t("flow.sheet_value_manual"), cls="flow-label", style="margin:16px 0 8px"),
-            Input(
-                cls="flow-text flow-mono",
-                name="value",
-                value=f"{customs_value:.2f}" if customs_value is not None else "",
+        Div(
+            Div(t("flow.sheet_value_method"), cls="flow-label"),
+            P(method_text, cls="flow-mono", style="margin:4px 0 12px"),
+        ),
+        ledger,
+        *extra,
+        _sheet_accordion(
+            t("flow.sheet_value_manual"),
+            Form(
+                Div(t("flow.sheet_value_manual"), cls="flow-label", style="margin:0 0 8px"),
+                Input(
+                    cls="flow-text flow-mono",
+                    name="value",
+                    value=f"{customs_value:.2f}" if customs_value is not None else "",
+                ),
+                Input(type="hidden", name="kind", value="value"),
+                id=form_id,
+                hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
+                hx_target="#flow-draft-body",
+                hx_swap="outerHTML",
             ),
-            Input(type="hidden", name="kind", value="value"),
-            id=form_id,
-            hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
-            hx_target="#flow-draft-body",
+        ),
+    ]
+    footer = [
+        Button(
+            t("flow.sheet_dismiss"),
+            type="button",
+            cls="flow-btn flow-btn-secondary",
+            hx_get="/batch/flow/sheet/close",
+            hx_target="#flow-sheet",
             hx_swap="outerHTML",
+        ),
+        Button(
+            t("flow.sheet_apply"),
+            type="submit",
+            form=form_id,
+            cls="flow-btn flow-btn-primary",
         ),
     ]
     return _sheet_shell(
@@ -1032,4 +1751,5 @@ def render_value_sheet(
         snippet=_short_snippet(t("flow.sheet_value_note")),
         body=body,
         form_id=form_id,
+        footer=footer,
     )

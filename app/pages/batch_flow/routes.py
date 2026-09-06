@@ -719,6 +719,7 @@ _PARTIAL_DECISION_ERROR = (
     "Some customs decision checks require review. Completed results are preserved."
 )
 _SNAPSHOT_UNAVAILABLE_ERROR = "Reviewed packet snapshot is not available."
+_IDEMPOTENCY_REUSE_ERROR = "idempotency key was reused with a different payload"
 
 _BLOCKING_JOB_ERRORS: frozenset[str] = frozenset(
     {
@@ -747,6 +748,7 @@ def _localize_job_error(message: str) -> str:
         _SNAPSHOT_UNAVAILABLE_ERROR: "flow.error_snapshot_unavailable",
         _NO_NORMALIZED_LINES_ERROR: "flow.error_no_lines",
         _PARTIAL_DECISION_ERROR: "flow.error_partial_decision",
+        _IDEMPOTENCY_REUSE_ERROR: "flow.error_review_conflict",
     }
     key = mapping.get(raw)
     if key:
@@ -1778,12 +1780,14 @@ def register_batch_flow_routes(rt) -> None:
                     field_key=field_key,
                     after_value=value,
                     reason="flow_draft_field_correction",
-                    idempotency_key=f"flow_draft_field:{field_key}:{digest}",
+                    idempotency_key=(
+                        f"flow_draft_field:{field_key}:{digest}:r{expected_revision}"
+                    ),
                 )
             else:
                 return _error_fragment(t("flow.error_field_not_editable"))
         except ValueError as exc:
-            return _error_fragment(str(exc))
+            return _error_fragment(_flow_review_error_message(exc))
         if appended:
             appmain.batch_processor.save_reviewed_job(
                 job, expected_revision=expected_revision
@@ -1850,10 +1854,11 @@ def register_batch_flow_routes(rt) -> None:
                 idempotency_key=(
                     f"flow_goods:{line_id}:{field}:"
                     f"{hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]}"
+                    f":r{expected_revision}"
                 ),
             )
         except ValueError as exc:
-            return _error_fragment(str(exc))
+            return _error_fragment(_flow_review_error_message(exc))
         if appended:
             appmain.batch_processor.save_reviewed_job(
                 job, expected_revision=expected_revision

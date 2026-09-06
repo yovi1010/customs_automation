@@ -27,6 +27,8 @@ from app.pages.batch_flow.draft import (
     render_flow_draft_page,
     render_flow_draft_pending,
     render_origin_sheet,
+    render_taric_sheet,
+    render_value_sheet,
 )
 from app.pages.batch_flow.routes import (
     _DRAFT_FREE_TEXT_KEYS,
@@ -859,6 +861,7 @@ def test_draft_seeds_invoice_ref_from_extracted_invoice_number() -> None:
     assert "PAT2024000000118" in html
     assert '"field_key": "flow.invoice_ref"' in html
     assert "25712.50 EUR" in html
+    assert "EUR · 25712.50 EUR" not in html
 
 
 def test_draft_reviewer_invoice_ref_overrides_extracted_number() -> None:
@@ -926,6 +929,9 @@ def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
 
     assert 'placeholder="to be checked"' in html
     assert "TARIC timed out — retry the duty lookup" in html
+    assert "flow-cell-chip flow-duty-chip is-warn" in html
+    assert "flow-text flow-mono flow-duty-rate" not in html
+    assert "flow-duty-rate" in html
     set_lang("bg")
     bg_html = to_xml(
         render_flow_draft_body(
@@ -938,6 +944,18 @@ def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
         )
     )
     assert "TARIC не отговори — повторете проверката" in bg_html
+
+
+def test_flow_localizes_idempotency_reuse_instead_of_raw_exception() -> None:
+    """Draft field collisions must not dump the review-log exception into the footer."""
+
+    set_lang("en")
+    message = _localize_job_error("idempotency key was reused with a different payload")
+    assert "idempotency key" not in message
+    assert "Reload the page" in message
+    set_lang("bg")
+    bg_message = _localize_job_error("idempotency key was reused with a different payload")
+    assert "Презаредете страницата" in bg_message
 
 
 def test_draft_duty_cell_shows_stored_zero_percent() -> None:
@@ -1139,7 +1157,7 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
     assert "flow-num" in html
     assert "flow-banner-icon" in html
     assert "bi-check-circle-fill" in html
-    assert "bi-exclamation-triangle-fill" in html
+    assert "is-missing" in html
     assert "align-items: flex-start" in FLOW_CSS
     assert "appearance: none" in FLOW_CSS
     assert "flow-badge" in html.split("Exporter", 1)[-1].split("Importer", 1)[0]
@@ -1152,7 +1170,7 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
 
 
 def test_draft_atr_note_only_when_packet_has_atr() -> None:
-    """The free-circulation disclaimer is not a generic footer on every draft."""
+    """A.TR copy lives on the origin sheet, not as a draft footer."""
 
     set_lang("en")
     item = ProcessedLineItem(
@@ -1174,7 +1192,7 @@ def test_draft_atr_note_only_when_packet_has_atr() -> None:
             lodging_office="BG003240",
         )
     )
-    assert "free circulation" not in hidden
+    assert "A.TR is separate evidence of free circulation" not in hidden
     shown = to_xml(
         render_flow_draft_body(
             "job-draft",
@@ -1186,7 +1204,23 @@ def test_draft_atr_note_only_when_packet_has_atr() -> None:
             show_atr_note=True,
         )
     )
-    assert "A.TR is separate evidence of free circulation" in shown
+    assert "A.TR is separate evidence of free circulation" not in shown
+    sheet = to_xml(
+        render_origin_sheet(
+            "job-draft",
+            ProcessedLineItem(
+                line_number=1,
+                description="HDPE",
+                taric_code="3901209000",
+                origin_country="DE",
+                proof_of_origin="A.TR",
+                customs_value=100.0,
+                currency="EUR",
+                status=ItemStatus.SUCCESS,
+            ),
+        )
+    )
+    assert "A.TR does not prove origin" in sheet
     assert packet_has_atr_evidence(
         items=(),
         document_types=("atr_movement_certificate",),
@@ -1672,9 +1706,11 @@ def test_draft_banners_and_lodging_warn_when_office_empty() -> None:
             lodging_office="",
         )
     )
-    assert "lodging customs office is missing" in empty_office.lower()
+    assert "is-missing" in empty_office
     assert "is-blocking" in empty_office
     assert 'placeholder="Enter office..."' in empty_office
+    assert "lodging customs office is missing" not in empty_office.lower()
+    assert "TARIC, origin and value suggestions are not a legal decision" not in empty_office
     resolved = to_xml(
         render_flow_draft_body(
             "job-draft",
@@ -2071,6 +2107,31 @@ def test_draft_origin_cell_overlays_reviewed_matrix_origin() -> None:
     origin_cell = html[origin_at : origin_at + 140]
     assert ">TR<" in origin_cell or ">TR</" in origin_cell
     assert ">=" not in origin_cell
+
+    named = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[
+                ProcessedLineItem(
+                    line_number=1,
+                    description="Resin",
+                    taric_code="3904100025",
+                    origin_country="Germany",
+                    customs_value=100.0,
+                    currency="EUR",
+                    status=ItemStatus.SUCCESS,
+                )
+            ],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    named_at = named.index('hx-get="/batch/flow/job-draft/sheet/origin/1"')
+    named_cell = named[named_at : named_at + 140]
+    assert ">DE<" in named_cell or ">DE</" in named_cell
+    assert "Germany" not in named_cell
 
 
 def test_blocked_draft_pending_is_localized_without_poll() -> None:
@@ -3512,4 +3573,129 @@ def test_proceed_swaps_draft_pending_into_flow_root(
     assert 'id="flow-root"' in response.text
     assert 'id="flow-draft-body"' in response.text
     assert "flow-spinner" in response.text
+
+
+def test_draft_body_uses_four_strip_tiles_not_kv_grid() -> None:
+    """The mockup strip replaces the three always-open kv cards."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=100.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(
+                _field(
+                    "currency.transaction_currency",
+                    ComparisonFieldStatus.MATCH,
+                    agreed_value="EUR",
+                )
+            ),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    assert "flow-strip" in html
+    assert "flow-tile-ship" in html
+    assert "flow-tile-parties" in html
+    assert "flow-tile-totals" in html
+    assert "flow-tile-office" in html
+    assert "flow-grid-3" not in html
+    assert '"field_key": "currency.transaction_currency"' in html
+    assert '"field_key": "lodging_office"' in html
+    assert 'hx-post="/batch/flow/job-draft/draft/field"' in html
+    assert "flow-header-sheet" in html
+    assert "flow-col-chip" in html
+    assert "flow-cell-chip" in html
+    assert "/batch/flow/job-draft/sheet/taric/1" in html
+    assert "/batch/flow/job-draft/sheet/origin/1" in html
+    assert "/batch/flow/job-draft/sheet/value/1" in html
+    assert 'hx-post="/batch/flow/job-draft/line/1/goods"' in html
+    assert '"field": "description"' in html
+    assert '"field_key": "package.package_count"' in html
+    assert '"field_key": "package.net_weight"' in html
+    assert '"field_key": "package.gross_weight"' in html
+    assert '"field_key": "country.dispatch_country"' not in html
+    assert "Click TARIC, origin, or value" in html
+    assert "flow-table-toolbar" in html
+    assert "bi-info-circle" in html
+    assert "flow-table-hint" not in html
+    assert "EUR · EUR" not in html
+    assert "EUR EUR" not in html
+
+
+def test_draft_page_centers_sheet_and_keeps_close_route() -> None:
+    """Draft chrome uses a centered sheet hook and the existing close endpoint."""
+
+    set_lang("en")
+    page = to_xml(render_flow_draft_page("job-draft", Div("body")))
+    assert 'id="flow-scrim"' in page
+    assert 'hx-get="/batch/flow/sheet/close"' in page
+    assert "translate(-50%, -50%)" in FLOW_CSS
+    assert "#flow-root .flow-sheet.is-open" in FLOW_CSS
+    assert ".flow-table-toolbar" in FLOW_CSS
+    assert "inset 3px 0 0 #D97706" in FLOW_CSS
+    assert "#flow-draft-body .flow-duty-chip.is-warn" in FLOW_CSS
+    assert "display: contents" in FLOW_CSS
+    assert "flow-nav-pill" not in page
+    assert "Assistant — you file" not in page
+    assert "job-draft ·" not in page
+
+
+def test_taric_sheet_accepts_current_code_and_lists_why_bullets() -> None:
+    """Accept posts the suggested 10-digit code; why-text is split into bullets."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        taric_description="Polymers of ethylene",
+        classification_reasoning="Granules not pipes. Heading 3901. Reject 3917.",
+        origin_country="DE",
+        customs_value=100.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(render_taric_sheet("job-draft", item))
+    assert "flow-sheet-centered" in html
+    assert 'hx-get="/batch/flow/sheet/close"' in html
+    assert "taric" in html
+    assert 'hx-post="/batch/flow/job-draft/line/1/override"' in html
+    assert "flow-why" in html
+    assert "Accept" in html
+    assert "Change the code" in html
+
+
+def test_origin_and_value_sheets_keep_override_kinds() -> None:
+    """Origin and value sheets still post the existing override kinds."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=2,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=25712.5,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    origin_html = to_xml(render_origin_sheet("job-draft", item, dispatch_country="TR"))
+    value_html = to_xml(render_value_sheet("job-draft", item))
+    assert "origin" in origin_html
+    assert 'hx-post="/batch/flow/job-draft/line/2/override"' in origin_html
+    assert "TR" in origin_html
+    assert "value" in value_html
+    assert 'hx-post="/batch/flow/job-draft/line/2/override"' in value_html
+    assert "Method" in value_html
+
 
