@@ -321,9 +321,10 @@ def test_scan_continue_without_changes_redirects_to_diffs(monkeypatch) -> None:
             data={"next": "diffs"},
         )
 
-    assert response.status_code == 204
-    assert response.headers.get("HX-Redirect") == f"/batch/flow/{job.job_id}/diffs"
-    assert not response.text
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert response.headers.get("HX-Retarget") == "#flow-root"
+    assert 'id="flow-diffs-body"' in response.text
 
 
 def test_scan_continue_filename_coo_hint_does_not_reextract(monkeypatch) -> None:
@@ -363,8 +364,9 @@ def test_scan_continue_filename_coo_hint_does_not_reextract(monkeypatch) -> None
             data={"next": "diffs"},
         )
 
-    assert response.status_code == 204
-    assert response.headers.get("HX-Redirect") == f"/batch/flow/{job.job_id}/diffs"
-    assert not response.text
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert response.headers.get("HX-Retarget") == "#flow-root"
+    assert 'id="flow-diffs-body"' in response.text
     assert "The agent is reading" not in response.text
     assert "Extracting facts" not in response.text

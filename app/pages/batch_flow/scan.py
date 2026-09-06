@@ -41,7 +41,10 @@ from app.pages.batch_flow.ui import (
     flow_footer,
     flow_meta_bar,
     flow_packet_label,
+    flow_click_only_attrs,
     flow_progress_bar,
+    flow_root_guard_attrs,
+    flow_scan_panel_swap_attrs,
     flow_scan_panel_sync_attrs,
     flow_step_request_attrs,
     flow_stepper,
@@ -1122,10 +1125,8 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
                 "hx_post": (
                     f"/batch/flow/{view.job_id}/document/{row.document_id}/type"
                 ),
-                "hx_target": "#flow-scan-panel",
-                "hx_select": "#flow-scan-panel",
-                "hx_swap": "outerHTML",
                 "hx_trigger": "change",
+                **flow_scan_panel_swap_attrs(),
                 **flow_scan_panel_sync_attrs(),
             }
         )
@@ -1133,10 +1134,8 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
         attrs.update(
             {
                 "hx_post": f"/batch/flow/file/{row.file_id}/type",
-                "hx_target": "#flow-scan-panel",
-                "hx_select": "#flow-scan-panel",
-                "hx_swap": "outerHTML",
                 "hx_trigger": "change",
+                **flow_scan_panel_swap_attrs(),
                 **flow_scan_panel_sync_attrs(),
             }
         )
@@ -1472,9 +1471,8 @@ def _scan_footer(view: ScanView) -> object:
                 cls="flow-btn flow-btn-primary",
                 type="button",
                 hx_post="/batch/flow/scan/confirm",
-                hx_target="#flow-scan-panel",
-                hx_select="#flow-scan-panel",
-                hx_swap="outerHTML",
+                **flow_click_only_attrs(),
+                **flow_scan_panel_swap_attrs(),
                 **flow_step_request_attrs(),
                 **flow_scan_panel_sync_attrs(),
             )
@@ -1513,9 +1511,11 @@ def _scan_footer(view: ScanView) -> object:
                 type="button",
                 hx_post=f"/batch/flow/{view.job_id}/scan/continue",
                 hx_vals='{"next": "diffs"}',
-                hx_target="#flow-scan-panel",
+                hx_target="#flow-root",
                 hx_swap="outerHTML",
+                **flow_click_only_attrs(),
                 **flow_step_request_attrs(),
+                **flow_scan_panel_sync_attrs(),
             )
         return flow_footer(
             Span(_scan_compared_hint(view), cls="flow-hint"),
@@ -1538,9 +1538,11 @@ def _scan_footer(view: ScanView) -> object:
                 type="button",
                 hx_post=f"/batch/flow/{view.job_id}/scan/continue",
                 hx_vals='{"next": "draft"}',
-                hx_target="#flow-scan-panel",
+                hx_target="#flow-root",
                 hx_swap="outerHTML",
+                **flow_click_only_attrs(),
                 **flow_step_request_attrs(),
+                **flow_scan_panel_sync_attrs(),
             )
         )
         return flow_footer(
@@ -1621,6 +1623,7 @@ def _render_ocr_blocked(view: ScanView) -> object:
             ),
         ),
         id="flow-scan-panel",
+        **flow_root_guard_attrs(),
     )
 
 
@@ -1631,6 +1634,22 @@ def _scan_list_poll_href(job_id: str = "") -> str:
     if not token:
         return "/batch/flow/scan/list"
     return f"/batch/flow/scan/list?job_id={quote(token, safe='')}"
+
+
+def _scan_poller(view: ScanView) -> object | None:
+    """Poll from a sibling with no buttons so Continue cannot inherit every 1.2s."""
+
+    if view.terminal:
+        return None
+    return Div(
+        id="flow-scan-poller",
+        style="display:none",
+        aria_hidden="true",
+        hx_get=_scan_list_poll_href(view.job_id),
+        hx_trigger="every 1.2s",
+        hx_sync="this:replace",
+        **flow_scan_panel_swap_attrs(),
+    )
 
 
 def render_scan_list_panel(view: ScanView) -> object:
@@ -1647,82 +1666,72 @@ def render_scan_list_panel(view: ScanView) -> object:
     if view.phase == "blocked_ocr":
         return _render_ocr_blocked(view)
 
-    attrs: dict[str, object] = {}
-    if not view.terminal:
-        attrs = {
-            "hx_get": _scan_list_poll_href(view.job_id),
-            "hx_trigger": "every 1.2s",
-            "hx_target": "#flow-scan-panel",
-            "hx_select": "#flow-scan-panel",
-            "hx_swap": "outerHTML",
-            "hx_sync": "this:replace",
-        }
-
+    panel_children: list[object]
     if _uses_wait_layout(view):
-        return Div(
-            _scan_wait_body(view),
-            _scan_footer(view),
-            id="flow-scan-panel",
-            **attrs,
-        )
-
-    header_meta: object
-    if view.phase in {"ready_diffs", "ready_draft"}:
-        header_meta = flow_badge(t("flow.scan_ready"), "ok")
+        panel_children = [_scan_wait_body(view), _scan_footer(view)]
     else:
-        header_meta = Span(
-            f"{view.done_count} / {view.total_count}",
-            cls="flow-muted",
-            style="font-size:12px;font-weight:500",
-        )
+        header_meta: object
+        if view.phase in {"ready_diffs", "ready_draft"}:
+            header_meta = flow_badge(t("flow.scan_ready"), "ok")
+        else:
+            header_meta = Span(
+                f"{view.done_count} / {view.total_count}",
+                cls="flow-muted",
+                style="font-size:12px;font-weight:500",
+            )
 
-    note = None
-    if view.error_message:
-        note = flow_banner(view.error_message, "err")
-    elif view.phase == "blocked":
-        note = _blocked_banner(view)
+        note = None
+        if view.error_message:
+            note = flow_banner(view.error_message, "err")
+        elif view.phase == "blocked":
+            note = _blocked_banner(view)
 
-    done = view.phase in {"ready_diffs", "ready_draft", "ready_types"}
-    title = t("flow.scan_title_done") if done else t("flow.scan_title")
-    if view.phase == "ready_types":
-        lead = t("flow.scan_lead_types")
-        progress = None
-    elif done:
-        lead = t("flow.scan_lead_done")
-        progress = None
-    elif not view.terminal:
-        lead = t("flow.scan_progress").format(
-            done=view.done_count, total=view.total_count
-        )
-        progress = flow_progress_bar(done=view.done_count, total=view.total_count)
-    else:
-        lead = t("flow.scan_lead")
-        progress = None
+        done = view.phase in {"ready_diffs", "ready_draft", "ready_types"}
+        title = t("flow.scan_title_done") if done else t("flow.scan_title")
+        if view.phase == "ready_types":
+            lead = t("flow.scan_lead_types")
+            progress = None
+        elif done:
+            lead = t("flow.scan_lead_done")
+            progress = None
+        elif not view.terminal:
+            lead = t("flow.scan_progress").format(
+                done=view.done_count, total=view.total_count
+            )
+            progress = flow_progress_bar(done=view.done_count, total=view.total_count)
+        else:
+            lead = t("flow.scan_lead")
+            progress = None
 
-    return Div(
-        Div(
-            H1(title),
-            P(lead, cls="flow-lead"),
-            progress,
-            note,
+        panel_children = [
             Div(
+                H1(title),
+                P(lead, cls="flow-lead"),
+                progress,
+                note,
                 Div(
                     Div(
-                        H3(t("flow.scan_list_title")),
-                        header_meta,
-                        cls="flow-card-h",
+                        Div(
+                            H3(t("flow.scan_list_title")),
+                            header_meta,
+                            cls="flow-card-h",
+                        ),
+                        Div(*(_doc_row(view, row) for row in view.documents)),
+                        cls="flow-card",
                     ),
-                    Div(*(_doc_row(view, row) for row in view.documents)),
-                    cls="flow-card",
+                    cls="flow-scan-wrap",
                 ),
-                cls="flow-scan-wrap",
+                cls="flow-stage",
+                style="padding-bottom:0",
             ),
-            cls="flow-stage",
-            style="padding-bottom:0",
-        ),
-        _scan_footer(view),
+            _scan_footer(view),
+        ]
+
+    return Div(
+        _scan_poller(view),
+        *panel_children,
         id="flow-scan-panel",
-        **attrs,
+        **flow_root_guard_attrs(),
     )
 
 
@@ -1843,4 +1852,5 @@ def render_flow_scan_page(view: ScanView) -> object:
         Div(id="flow-modal"),
         flow_busy_overlay(),
         id="flow-root",
+        **flow_root_guard_attrs(),
     )

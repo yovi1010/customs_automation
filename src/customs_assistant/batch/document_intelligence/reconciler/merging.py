@@ -25,6 +25,9 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
 )
 
 from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
+from customs_assistant.batch.document_intelligence.measurement_promotion import (
+    promote_measurement_families,
+)
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -1455,6 +1458,7 @@ class ReconcilerMergingMixin:
             ]
 
         self._attach_declaration_conflicts(merged, merged.conflicts)
+        promote_measurement_families(merged)
         return merged
 
     @staticmethod

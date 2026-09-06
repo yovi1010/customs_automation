@@ -390,7 +390,8 @@ def test_scan_routes_required_missing_and_mismatches_to_diffs() -> None:
     html = to_xml(render_flow_scan_page(view))
     assert "To differences" in html
     assert "To the draft" not in html
-    assert "/batch/flow/diffs-1/scan/continue" in html
+    assert 'hx-post="/batch/flow/diffs-1/scan/continue"' in html or "/batch/flow/diffs-1/scan/continue" in html
+    assert 'hx-target="#flow-root"' in html
     assert "next screen" not in html.lower()
     assert "flow-scan-summary is-warn" not in html
     assert "packing.pdf: 25680 kg" not in html
@@ -738,8 +739,9 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
     assert "<details" in html.lower()
     assert "Origin is saved for the draft." not in html
     assert 'hx-post="/batch/flow/job-9/diffs/pick"' in html
-    assert 'hx-select="#flow-diffs-body"' in html
-    assert 'hx-sync="#flow-diffs-body:abort"' in html
+    assert 'hx-swap="none"' in html
+    assert 'hx-target="#flow-diffs-body"' not in html
+    assert 'hx-select="#flow-diffs-body"' not in html
     assert "country.origin_country" in html
     assert "disabled" in html
     origin_start = html.rfind("<input", 0, html.find('placeholder="TR"'))
@@ -757,11 +759,20 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
     assert "ISO country" in html
     assert 'id="flow-diffs-origin-status"' in html
     assert 'id="flow-diffs-footer"' in html
+    assert 'id="flow-diffs-footer"' not in to_xml(
+        render_flow_diffs_body(
+            "job-9",
+            matrix,
+            (UnknownDocumentCard(document_id="doc-unk", filename="scan.pdf"),),
+        )
+    )
+    assert html.find('id="flow-diffs-body"') < html.find('id="flow-diffs-footer"')
     assert 'hx-include="#flow-origin-country"' in html
     to_draft = html.split("To the draft", 1)[0]
     to_draft = to_draft[to_draft.rfind("<button") :]
-    assert 'hx-target="#flow-root"' in to_draft
-    assert 'hx-post="/batch/flow/job-9/proceed"' in to_draft
+    assert " disabled" in to_draft or 'disabled="True"' in to_draft
+    assert 'hx-post="/batch/flow/job-9/proceed"' not in to_draft
+    assert 'hx-disinherit' in html
 
 
 def test_draft_pending_polls_until_decision_items_exist() -> None:
@@ -958,6 +969,26 @@ def test_flow_localizes_idempotency_reuse_instead_of_raw_exception() -> None:
     assert "Презаредете страницата" in bg_message
 
 
+def test_flow_localizes_resume_errors_instead_of_draft_blocked() -> None:
+    """Resume status failures must not look like a packet-review gate."""
+
+    set_lang("en")
+    resume_message = _localize_job_error(
+        "Only an awaiting-review packet can enter the approved decision stage."
+    )
+    assert "packet needs review" not in resume_message.casefold()
+    assert "cannot restart" in resume_message.casefold()
+    unknown = _localize_job_error("Some unknown English proceed failure.")
+    assert "packet needs review" not in unknown.casefold()
+    assert "could not be opened" in unknown.casefold()
+    storage = _localize_job_error("approved-stage resume requires durable batch storage")
+    assert "batch storage" in storage.casefold()
+    set_lang("bg")
+    bg_unknown = _localize_job_error("Some unknown English proceed failure.")
+    assert "Пакетът се нуждае от преглед" not in bg_unknown
+    assert "не можа да се отвори" in bg_unknown
+
+
 def test_draft_duty_cell_shows_stored_zero_percent() -> None:
     """Official 0% is shown as 0, not the timeout placeholder."""
 
@@ -1111,7 +1142,7 @@ def test_origin_sheet_shows_missing_dispatch_and_atr_warning() -> None:
 
 
 def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
-    """Packages, net, and gross are separate columns with source hints, not stacked badges."""
+    """Packages, net, and gross are separate chip columns with document source labels."""
 
     set_lang("en")
     item = ProcessedLineItem(
@@ -1126,9 +1157,40 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
         status=ItemStatus.SUCCESS,
     )
     matrix = _matrix(
-        _field("package.package_count", ComparisonFieldStatus.MATCH, agreed_value="935"),
-        _field("package.net_weight", ComparisonFieldStatus.MATCH, agreed_value="23375 KGS"),
-        _field("package.gross_weight", ComparisonFieldStatus.MATCH, agreed_value="23923 KGS"),
+        _field(
+            "package.package_count",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="935",
+            sources=[
+                ComparisonSourceValue(source_document="packing_list.pdf", value_text="935"),
+            ],
+        ),
+        _field(
+            "package.net_weight",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="23375 KGS",
+            sources=[
+                ComparisonSourceValue(source_document="invoice.pdf", value_text="23375 KGS"),
+            ],
+        ),
+        _field(
+            "package.gross_weight",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="23923 KGS",
+            sources=[
+                ComparisonSourceValue(
+                    source_document="packing_list.pdf", value_text="23923 KGS"
+                ),
+            ],
+        ),
+        _field(
+            "country.origin_country",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="DE",
+            sources=[
+                ComparisonSourceValue(source_document="invoice.pdf", value_text="DE"),
+            ],
+        ),
         _field("party.seller", ComparisonFieldStatus.MATCH, agreed_value="PLASMAR"),
     )
     html = to_xml(
@@ -1148,11 +1210,14 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
     assert "Gross (kg)" in html
     assert ">Quantity</th>" not in html
     assert "flow-qty-field" not in html
-    assert "flow-cell-plain" in html
-    assert "flow-source-hint" in html
-    assert "Extracted from the invoice" in html
-    assert "Extracted from the packing list" in html
+    assert "flow-measure-chip" in html
+    assert "flow-cell-plain" not in html
+    assert "flow-source-hint" not in html
+    assert "from invoice" in html
+    assert "from packing list" in html
     assert "From A.TR" in html
+    assert 'placeholder="Packages"' not in html
+    assert 'placeholder="Gross"' not in html
     assert "flow-kv-field" in html
     assert "flow-num" in html
     assert "flow-banner-icon" in html
@@ -1167,6 +1232,86 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
     assert "is-blocking" in html
     assert "#flow-draft-body input.flow-text:hover" in FLOW_CSS
     assert "#flow-draft-body input.flow-text:focus-visible" in FLOW_CSS
+
+
+def test_draft_origin_chip_says_typed_for_reviewer_overlay() -> None:
+    """Origin typed on diffs must not keep the invoice source label."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE pipe",
+        taric_code="3917290011",
+        origin_country="DE",
+        customs_value=25712.5,
+        currency="EUR",
+        quantity=23375,
+        unit="KGS",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MISSING,
+                    required=True,
+                ),
+            ),
+            worksheet=None,
+            flagged=False,
+            lodging_office="",
+            reviewed_values={"country.origin_country": "DE"},
+            diffs_seen=True,
+        )
+    )
+    origin_at = html.index('hx-get="/batch/flow/job-draft/sheet/origin/1"')
+    origin_cell = html[origin_at : origin_at + 500]
+    assert "typed" in origin_cell
+    assert "from invoice" not in origin_cell
+    assert "flow-measure-chip" in html
+    assert 'placeholder="Packages"' not in html
+    assert 'placeholder="Gross"' not in html
+
+
+def test_draft_origin_chip_uses_source_document_when_extracted() -> None:
+    """Extracted origin keeps a document label, not typed."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE pipe",
+        taric_code="3917290011",
+        origin_country="DE",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MATCH,
+                    agreed_value="DE",
+                    sources=[
+                        ComparisonSourceValue(
+                            source_document="PAT2024000000118.pdf",
+                            value_text="DE",
+                        ),
+                    ],
+                ),
+            ),
+            worksheet=None,
+            flagged=False,
+            lodging_office="",
+            diffs_seen=True,
+        )
+    )
+    assert "from PAT2024000000118.pdf" in html
+    assert "typed" not in html
 
 
 def test_draft_atr_note_only_when_packet_has_atr() -> None:
@@ -1522,6 +1667,7 @@ def test_scan_other_type_lets_uncertain_files_continue() -> None:
     )
     assert 'value="other"' in html
     assert "Друг" in html
+    assert 'hx-select="#flow-scan-panel"' not in html
     set_lang("en")
 
 
@@ -1596,6 +1742,7 @@ def test_diffs_error_banner_keeps_body_wrapper() -> None:
 
     assert 'id="flow-diffs-body"' in html
     assert "The reviewed packet snapshot is not available yet." in html
+    assert 'id="flow-diffs-footer"' not in html
 
 
 def test_diffs_get_initializes_snapshot_and_pick_keeps_body(monkeypatch) -> None:
@@ -1635,7 +1782,14 @@ def test_diffs_get_initializes_snapshot_and_pick_keeps_body(monkeypatch) -> None
         )
 
     assert pick.status_code == 200
-    assert 'id="flow-diffs-body"' in pick.text
+    assert "flow-stage" not in pick.text
+    assert pick.headers.get("HX-Reswap") == "none"
+    assert pick.headers.get("HX-Retarget") in (None, "")
+    assert pick.headers.get("HX-Push-Url") == "false"
+    assert 'id="flow-diffs-footer"' in pick.text
+    assert "hx-swap-oob" in pick.text
+    assert 'id="flow-diffs-body"' not in pick.text
+    assert "<html" not in pick.text.casefold()
     assert "Reviewed packet snapshot is not available." not in pick.text
     assert stored is not None
     assert stored.packet_snapshot_ledger is not None
@@ -1643,7 +1797,7 @@ def test_diffs_get_initializes_snapshot_and_pick_keeps_body(monkeypatch) -> None
 
 
 def test_diffs_empty_pick_rerenders_body_instead_of_204(monkeypatch) -> None:
-    """An empty radio value must not 204-swap #flow-diffs-body into a blank page."""
+    """An empty radio value must not swap Differences away; it only refreshes chrome."""
 
     import app.main as app_main
     from starlette.testclient import TestClient
@@ -1676,7 +1830,147 @@ def test_diffs_empty_pick_rerenders_body_instead_of_204(monkeypatch) -> None:
         )
 
     assert pick.status_code == 200
-    assert 'id="flow-diffs-body"' in pick.text
+    assert "flow-stage" not in pick.text
+    assert pick.headers.get("HX-Reswap") == "none"
+    assert pick.headers.get("HX-Retarget") in (None, "")
+    assert 'id="flow-diffs-footer"' in pick.text
+    assert "hx-swap-oob" in pick.text
+    assert 'id="flow-diffs-body"' not in pick.text
+    assert "<html" not in pick.text.casefold()
+
+
+def test_diffs_choice_with_braces_still_renders() -> None:
+    """A value that looks like a format dict must not crash the diffs cards."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_page(
+            "job-braces",
+            _matrix(
+                _field(
+                    "party.seller",
+                    ComparisonFieldStatus.MISMATCH,
+                    options=[
+                        ComparisonValueOption(
+                            option_id="invoice",
+                            value_text="{'name': 'Seller GmbH'}",
+                            source_documents=["invoice.pdf"],
+                        ),
+                        ComparisonValueOption(
+                            option_id="cmr",
+                            value_text="Seller GmbH",
+                            source_documents=["CMR"],
+                        ),
+                    ],
+                ),
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MISSING,
+                    required=True,
+                ),
+            ),
+        )
+    )
+    assert "Seller GmbH" in html
+    assert "was not extracted" in html
+    assert 'id="flow-diffs-body"' in html
+
+
+def test_diffs_pick_last_option_keeps_other_questions(monkeypatch) -> None:
+    """Choosing one radio must not replace the Differences questions."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    set_lang("en")
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    job = BatchJob(
+        job_id="flow-diffs-last-pick",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        document_validation_report=fixture.validation_report,
+    )
+
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        page = client.get(
+            f"/batch/flow/{job.job_id}/diffs",
+            headers={"HX-Request": "true"},
+        )
+        pick = client.post(
+            f"/batch/flow/{job.job_id}/diffs/pick",
+            data={"field_key": "party.seller", "value": "Synthetic Seller GmbH"},
+            headers={"HX-Request": "true"},
+        )
+
+    assert page.status_code == 200
+    assert "flow-stage" in page.text
+    assert "origin" in page.text.casefold()
+    assert pick.status_code == 200
+    assert pick.headers.get("HX-Push-Url") == "false"
+    assert pick.headers.get("HX-Retarget") in (None, "")
+    assert pick.headers.get("HX-Reswap") == "none"
+    assert "flow-stage" not in pick.text
+    assert 'id="flow-diffs-footer"' in pick.text
+    assert "hx-swap-oob" in pick.text
+    assert 'hx-select="#flow-diffs-body"' not in pick.text
+    assert 'id="flow-diffs-body"' not in pick.text
+    assert "<html" not in pick.text.casefold()
+
+
+def test_diffs_pick_unexpected_error_keeps_body(monkeypatch) -> None:
+    """A crashed pick must leave the questions in place and only refresh chrome."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    set_lang("en")
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("pick boom")
+
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes.apply_diff_value_pick",
+        _boom,
+    )
+    fixture = build_happy_path_golden_packet()
+    job = BatchJob(
+        job_id="flow-diffs-pick-crash",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        document_validation_report=fixture.validation_report,
+    )
+
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        pick = client.post(
+            f"/batch/flow/{job.job_id}/diffs/pick",
+            data={"field_key": "party.seller", "value": "Synthetic Seller GmbH"},
+            headers={"HX-Request": "true"},
+        )
+
+    assert pick.status_code == 200
+    assert "flow-stage" not in pick.text
+    assert pick.headers.get("HX-Reswap") == "none"
+    assert pick.headers.get("HX-Retarget") in (None, "")
+    assert pick.headers.get("HX-Push-Url") == "false"
+    assert 'id="flow-diffs-footer"' in pick.text
+    assert "hx-swap-oob" in pick.text
+    assert 'id="flow-diffs-body"' not in pick.text
     assert "<html" not in pick.text.casefold()
 
 
@@ -2544,9 +2838,13 @@ def test_scan_ready_diffs_reveals_continue() -> None:
     )
     assert "To differences" in html
     assert 'hx-post="/batch/flow/scan-ready/scan/continue"' in html
+    assert 'hx-target="#flow-root"' in html
     continue_btn = html.split("To differences", 1)[0]
     continue_btn = continue_btn[continue_btn.rfind("<button") :]
     assert " disabled" not in continue_btn
+    assert 'hx-trigger="click"' in continue_btn
+    assert 'hx-sync="#flow-scan-panel:abort"' in continue_btn
+    assert 'id="flow-scan-poller"' not in html
     assert "Documents classified" in html
     assert "flow-extracted-card" in html
     assert "flow-tip" not in html
@@ -2929,6 +3227,7 @@ def test_diffs_to_draft_waits_for_required_origin() -> None:
     waiting_button = html.split("To the draft", 1)[0]
     waiting_button = waiting_button[waiting_button.rfind("<button") :]
     assert " disabled" in waiting_button or 'disabled="True"' in waiting_button
+    assert 'hx-post="/batch/flow/job-origin/proceed"' not in waiting_button
 
     filled = _matrix(
         _field(
@@ -2948,7 +3247,99 @@ def test_diffs_to_draft_waits_for_required_origin() -> None:
     ready_button = ready_button[ready_button.rfind("<button") :]
     assert " disabled" not in ready_button
     assert 'disabled="True"' not in ready_button
+    assert 'hx-post="/batch/flow/job-origin/proceed"' in ready_button
+    assert 'hx-trigger="click"' in ready_button
     assert "Origin is saved for the draft." in ready
+
+
+def test_diffs_to_draft_waits_for_unknown_document_role() -> None:
+    """To-draft stays disabled until ignore/support is chosen for unknown files."""
+
+    set_lang("en")
+    matrix = _matrix(
+        _field(
+            "country.origin_country",
+            ComparisonFieldStatus.MATCH,
+            agreed_value="DE",
+        ),
+    )
+    pending = to_xml(
+        render_flow_diffs_page(
+            "job-unknown-role",
+            matrix,
+            (UnknownDocumentCard(document_id="doc-unk", filename="scan.pdf"),),
+        )
+    )
+    waiting_button = pending.split("To the draft", 1)[0]
+    waiting_button = waiting_button[waiting_button.rfind("<button") :]
+    assert " disabled" in waiting_button or 'disabled="True"' in waiting_button
+    assert 'hx-post="/batch/flow/job-unknown-role/proceed"' not in waiting_button
+    first_unknown_input = pending.split('name="unknown-doc-unk"', 1)[1]
+    first_unknown_input = first_unknown_input[: first_unknown_input.find(">")]
+    assert "checked" not in first_unknown_input.casefold()
+
+    chosen = to_xml(
+        render_flow_diffs_page(
+            "job-unknown-role",
+            matrix,
+            (
+                UnknownDocumentCard(
+                    document_id="doc-unk",
+                    filename="scan.pdf",
+                    chosen_role="ignore",
+                ),
+            ),
+        )
+    )
+    ready_button = chosen.split("To the draft", 1)[0]
+    ready_button = ready_button[ready_button.rfind("<button") :]
+    assert " disabled" not in ready_button
+    assert 'disabled="True"' not in ready_button
+    assert 'hx-post="/batch/flow/job-unknown-role/proceed"' in ready_button
+    assert 'hx-trigger="click"' in ready_button
+
+
+def test_diffs_optional_missing_weights_do_not_block_draft() -> None:
+    """Optional kg/colli cards stay off diffs when they are not required."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_page(
+            "job-pcs",
+            _matrix(
+                _field(
+                    "package.gross_weight",
+                    ComparisonFieldStatus.MISSING,
+                    required=False,
+                ),
+                _field(
+                    "package.net_weight",
+                    ComparisonFieldStatus.MISSING,
+                    required=False,
+                ),
+                _field(
+                    "package.package_count",
+                    ComparisonFieldStatus.MISSING,
+                    required=False,
+                ),
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MATCH,
+                    agreed_value="DE",
+                ),
+            ),
+        )
+    )
+
+    assert "Gross weight was not extracted" not in html
+    assert "Packages was not extracted" not in html
+    assert "Net weight was not extracted" not in html
+    assert "was not extracted" not in html
+    to_draft = html.split("To the draft", 1)[0]
+    to_draft = to_draft[to_draft.rfind("<button") :]
+    assert " disabled" not in to_draft
+    assert 'disabled="True"' not in to_draft
+    assert "continue with flags" not in html.lower()
 
 
 def test_origin_pick_status_refreshes_footer_without_replacing_body() -> None:
@@ -3069,9 +3460,136 @@ def test_htmx_redirect_is_204_without_swap_body() -> None:
     assert response.status_code == 204
     assert response.headers["HX-Redirect"] == "/batch/flow/job-1/draft"
     assert not response.body
-    scan_redirect = _scan_continue_redirect("job-9", "diffs")
+    scan_redirect = _scan_continue_redirect({}, "job-9", "diffs")
     assert scan_redirect.status_code == 204
     assert scan_redirect.headers["HX-Redirect"] == "/batch/flow/job-9/diffs"
+
+
+def test_scan_continue_paints_diffs_root_instead_of_204(monkeypatch) -> None:
+    """Leaving Analysis must swap Diffs into #flow-root, not blank the panel."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    set_lang("en")
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    job = BatchJob(
+        job_id="flow-scan-to-diffs",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        document_validation_report=fixture.validation_report,
+    )
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        response = client.post(
+            f"/batch/flow/{job.job_id}/scan/continue",
+            data={"next": "diffs"},
+        )
+        full_page = client.get(f"/batch/flow/{job.job_id}/diffs")
+
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert response.headers["HX-Retarget"] == "#flow-root"
+    assert response.headers["HX-Reswap"] == "outerHTML"
+    assert response.headers["HX-Reselect"] == "unset"
+    assert response.headers["HX-Push-Url"] == f"/batch/flow/{job.job_id}/diffs"
+    assert 'id="flow-root"' in response.text
+    assert 'id="flow-diffs-body"' in response.text
+    assert 'id="flow-diffs-footer"' in response.text
+    assert "flow-btn-primary" in response.text
+    assert full_page.status_code == 200
+    assert 'id="flow-diffs-body"' in full_page.text
+    assert 'id="flow-diffs-footer"' in full_page.text
+
+
+def test_scan_continue_missing_job_does_not_swap_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A leftover Continue for an unknown job must 204 instead of wiping Diffs."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+
+    monkeypatch.setattr(app_main, "batch_processor", BatchProcessor())
+    set_lang("en")
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/a0b397cf-bc36-58bd-94c0-1ffe77cb64fe/scan/continue",
+            data={"next": "diffs"},
+        )
+
+    assert response.status_code == 204
+    assert not (response.text or "").strip()
+    assert "Job not found" not in (response.text or "")
+
+
+def test_scan_continue_ignored_when_browser_is_already_on_diffs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Answering a Diffs radio must not let a queued Analysis Continue navigate."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    set_lang("en")
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    job = BatchJob(
+        job_id="flow-stay-on-diffs",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        document_validation_report=fixture.validation_report,
+    )
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        response = client.post(
+            f"/batch/flow/{job.job_id}/scan/continue",
+            data={"next": "diffs"},
+            headers={
+                "HX-Current-URL": f"http://testserver/batch/flow/{job.job_id}/diffs",
+            },
+        )
+
+    assert response.status_code == 204
+    assert "flow-root" not in (response.text or "")
+    assert "Job not found" not in (response.text or "")
+
+
+def test_proceed_missing_job_does_not_swap_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disabled-then-stale To-the-draft must not replace Diffs with 404 text."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+
+    monkeypatch.setattr(app_main, "batch_processor", BatchProcessor())
+    set_lang("en")
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/missing-job/proceed",
+            data={"mode": "resolve"},
+        )
+
+    assert response.status_code == 204
+    assert not (response.text or "").strip()
 
 
 def test_scan_view_does_not_auto_start_finalization(
@@ -3244,7 +3762,9 @@ def test_scan_confirm_button_aborts_in_flight_panel_poll() -> None:
     end = html.find(">", idx)
     confirm = html[start:end]
     assert 'hx-sync="#flow-scan-panel:abort"' in confirm
-    assert 'hx-select="#flow-scan-panel"' in confirm
+    assert 'hx-select="#flow-scan-panel"' not in confirm
+    assert 'hx-target="#flow-scan-panel"' in confirm
+    assert 'hx-select="#flow-scan-panel"' not in html
 
 
 def test_scan_poll_replaces_overlapping_list_requests() -> None:
@@ -3285,10 +3805,23 @@ def test_scan_poll_replaces_overlapping_list_requests() -> None:
             )
         )
     )
-    assert 'hx-get="/batch/flow/scan/list"' in ocr_html
-    assert 'hx-sync="this:replace"' in ocr_html
+    assert 'id="flow-scan-poller"' in ocr_html
+    poller_idx = ocr_html.find('id="flow-scan-poller"')
+    poller_open = ocr_html[
+        ocr_html.rfind("<", 0, poller_idx) : ocr_html.find(">", poller_idx) + 1
+    ]
+    assert 'hx-get="/batch/flow/scan/list"' in poller_open
+    assert 'hx-trigger="every 1.2s"' in poller_open
+    assert 'hx-sync="this:replace"' in poller_open
+    panel_idx = ocr_html.find('id="flow-scan-panel"')
+    panel_open = ocr_html[
+        ocr_html.rfind("<", 0, panel_idx) : ocr_html.find(">", panel_idx) + 1
+    ]
+    assert 'hx-trigger="every 1.2s"' not in panel_open
+    assert "hx-disinherit" in panel_open
     assert 'hx-get="/batch/flow/scan/list?job_id=job-wait"' in wait_html
     assert 'hx-sync="this:replace"' in wait_html
+    assert 'id="flow-scan-poller"' in wait_html
 
 
 def test_reserved_job_id_stays_on_wait_when_job_object_is_missing() -> None:
@@ -3425,6 +3958,66 @@ def test_scan_list_stays_on_scan_when_packet_is_ready(
     assert 'hx-post="/batch/flow/job-9/scan/continue"' in response.text
     assert f'"next": "{next_step}"' in response.text
     assert 'hx-get="/batch/flow/scan/list"' not in response.text
+    assert 'id="flow-diffs-body"' not in response.text
+    assert response.headers.get("HX-Push-Url") == "false"
+
+
+def test_scan_list_reextract_done_stays_on_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finishing a type re-extract must not open Diffs until Continue is clicked."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    monkeypatch.setattr(
+        flow_routes,
+        "_scan_view",
+        lambda session, **_kwargs: ScanView(phase="ready_diffs", job_id="job-9"),
+    )
+    flow_routes._scan_reextract_state["job-9"] = {"status": "done", "next": "diffs"}
+    try:
+        with TestClient(app_main.app) as client:
+            response = client.get("/batch/flow/scan/list?job_id=job-9")
+    finally:
+        flow_routes._scan_reextract_state.pop("job-9", None)
+
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert response.headers.get("HX-Push-Url") == "false"
+    assert response.headers.get("HX-Retarget") == "#flow-scan-panel"
+    assert 'id="flow-scan-panel"' in response.text
+    assert 'id="flow-diffs-body"' not in response.text
+    assert 'hx-post="/batch/flow/job-9/scan/continue"' in response.text
+    assert "job-9" not in flow_routes._scan_reextract_state
+
+
+def test_scan_confirm_ready_packet_stays_on_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirm after analysis is done must not jump to Diffs or Draft."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    monkeypatch.setattr(
+        flow_routes,
+        "_scan_view",
+        lambda session, **_kwargs: ScanView(phase="ready_diffs", job_id="job-9"),
+    )
+    with TestClient(app_main.app) as client:
+        response = client.post("/batch/flow/scan/confirm")
+
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert response.headers.get("HX-Push-Url") == "false"
+    assert 'id="flow-scan-panel"' in response.text
+    assert 'id="flow-diffs-body"' not in response.text
+    assert 'hx-post="/batch/flow/job-9/scan/continue"' in response.text
 
 
 def test_draft_body_parks_when_packet_was_never_approved() -> None:
@@ -3485,6 +4078,53 @@ def test_scan_file_type_post_persists_in_session(
     assert captured["types"] == {"4": "inspection_certificate"}
     assert response.status_code == 200
     assert "inspection_certificate" in response.text
+    assert 'id="flow-diffs-body"' not in response.text
+    assert response.headers.get("HX-Push-Url") == "false"
+    assert response.headers.get("HX-Retarget") == "#flow-scan-panel"
+
+
+def test_scan_last_type_option_does_not_open_diffs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Picking Unknown on Analysis must stay on the type list until Continue."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    def fake_scan_view(session, error_message: str = "") -> ScanView:
+        overlay = str((session.get("flow_scan_file_types") or {}).get("4") or "")
+        return ScanView(
+            phase="ready_types",
+            documents=(
+                ScanDocumentRow(
+                    filename="misc.pdf",
+                    file_id=4,
+                    status="done",
+                    type_value=overlay or "unknown",
+                    type_label=overlay or "unknown",
+                ),
+            ),
+            done_count=1,
+            total_count=1,
+        )
+
+    monkeypatch.setattr(flow_routes, "_scan_view", fake_scan_view)
+    set_lang("en")
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/file/4/type",
+            data={"document_type": "unknown"},
+        )
+
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert response.headers.get("HX-Push-Url") == "false"
+    assert response.headers.get("HX-Retarget") == "#flow-scan-panel"
+    assert 'id="flow-scan-panel"' in response.text
+    assert 'id="flow-diffs-body"' not in response.text
+    assert 'hx-post="/batch/flow/job-9/scan/continue"' not in response.text
 
 
 def test_first_pass_extract_uses_reviewer_file_type() -> None:
@@ -3519,10 +4159,15 @@ def test_first_pass_extract_uses_reviewer_file_type() -> None:
     )
 
 
-def test_proceed_swaps_draft_pending_into_flow_root(
+def _post_flow_proceed(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """To-draft must paint the draft spinner instead of an empty Diffs swap."""
+    *,
+    job_id: str,
+    status: JobStatus,
+    items: list[ProcessedLineItem] | None = None,
+    origin_country: str = "",
+) -> tuple[object, list[object], list[tuple[str, str]]]:
+    """POST diffs proceed and record whether classification resume was scheduled."""
 
     import app.main as app_main
     from starlette.testclient import TestClient
@@ -3531,44 +4176,151 @@ def test_proceed_swaps_draft_pending_into_flow_root(
     from customs_assistant.batch.processor import BatchProcessor
     from tests.batch_session_scope import bind_job_to_client
 
+    resume_calls: list[object] = []
+    duty_calls: list[tuple[str, str]] = []
     processor = BatchProcessor()
     monkeypatch.setattr(app_main, "batch_processor", processor)
     monkeypatch.setattr(flow_routes, "flow_visible_diffs_resolved", lambda _job: True)
+    monkeypatch.setattr(flow_routes, "_flow_ready_for_draft", lambda _job: True)
     monkeypatch.setattr(flow_routes, "approve_packet_after_flow_diffs", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
         processor,
         "schedule_approved_job_resume",
-        lambda *_args, **_kwargs: None,
+        lambda *_args, **_kwargs: resume_calls.append(True),
     )
+
+    async def fake_refresh(item, *, duty_service=None, **_kwargs):
+        duty_calls.append((str(item.taric_code), str(item.origin_country)))
+        if str(item.origin_country or "").strip():
+            item.duty_rate = 6.5
+            item.duty_amount = 1671.31
+
+    monkeypatch.setattr(flow_routes, "refresh_line_duty_from_taric", fake_refresh)
     fixture = build_happy_path_golden_packet()
     bundle = fixture.document_bundle
     ledger, command_log = initialize_packet_review_state(
-        packet_id="flow-proceed-draft",
+        packet_id=job_id,
         owner_id="owner-1",
         bundle=bundle,
     )
     job = BatchJob(
-        job_id="flow-proceed-draft",
+        job_id=job_id,
         owner_id="owner-1",
-        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        status=status,
         document_bundle=bundle,
         document_validation_report=fixture.validation_report,
         packet_snapshot_ledger=ledger,
         packet_review_command_log=command_log,
+        items=list(items or []),
     )
+    if origin_country:
+        apply_diff_value_pick(
+            job,
+            field_key="country.origin_country",
+            value=origin_country,
+            actor_id="owner-1",
+        )
     with TestClient(app_main.app) as client:
         job = bind_job_to_client(client, job)
         processor.jobs[job.job_id] = job
         response = client.post(
             f"/batch/flow/{job.job_id}/proceed",
-            data={"mode": "resolve"},
+            data={"mode": "resolve", "origin_country": origin_country},
             headers={"HX-Request": "true"},
         )
+        stored = processor.get_job(
+            job.job_id, owner_id=job.owner_id, tenant_id="default"
+        )
+        if stored is not None:
+            job.items[:] = list(stored.items)
+    return response, resume_calls, duty_calls
 
+
+def test_proceed_skips_resume_when_complete_job_already_has_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft computed during analysis must open without restarting classification."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE pipe",
+        taric_code="3917211090",
+        origin_country=None,
+        customs_value=25712.5,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    response, resume_calls, duty_calls = _post_flow_proceed(
+        monkeypatch,
+        job_id="flow-proceed-complete",
+        status=JobStatus.COMPLETE,
+        items=[item],
+        origin_country="DE",
+    )
+
+    assert resume_calls == []
+    assert duty_calls == [("3917211090", "DE")]
+    assert response.status_code == 200
+    assert response.headers["HX-Retarget"] == "#flow-root"
+    assert response.headers["HX-Push-Url"] == "/batch/flow/flow-proceed-complete/draft"
+    assert 'id="flow-draft-body"' in response.text
+    assert "is-wide flow-pending" not in response.text
+    assert "packet needs review" not in response.text.casefold()
+    assert ">DE<" in response.text or ">DE</" in response.text
+    assert "6.5" in response.text
+
+
+def test_proceed_skips_resume_when_awaiting_review_job_already_has_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial decision results are already a draft; do not resume classification.
+
+    The golden packet already has origin DE in reviewed values, so proceed
+    still looks up TARIC duty for that origin without restarting the pipeline.
+    """
+
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE pipe",
+        taric_code="3917211090",
+        origin_country="TR",
+        customs_value=25712.5,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    response, resume_calls, duty_calls = _post_flow_proceed(
+        monkeypatch,
+        job_id="flow-proceed-awaiting",
+        status=JobStatus.AWAITING_REVIEW,
+        items=[item],
+    )
+
+    assert resume_calls == []
+    assert duty_calls == [("3917211090", "DE")]
+    assert response.status_code == 200
+    assert response.headers["HX-Retarget"] == "#flow-root"
+    assert 'id="flow-draft-body"' in response.text
+    assert "is-wide flow-pending" not in response.text
+
+
+def test_proceed_swaps_draft_pending_into_flow_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """To-draft must paint the draft spinner instead of an empty Diffs swap."""
+
+    response, resume_calls, duty_calls = _post_flow_proceed(
+        monkeypatch,
+        job_id="flow-proceed-draft",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+    )
+
+    assert resume_calls == [True]
+    assert duty_calls == []
     assert response.status_code == 200
     assert response.headers["HX-Retarget"] == "#flow-root"
     assert response.headers["HX-Reswap"] == "outerHTML"
-    assert response.headers["HX-Push-Url"] == f"/batch/flow/{job.job_id}/draft"
+    assert response.headers["HX-Push-Url"] == "/batch/flow/flow-proceed-draft/draft"
     assert "HX-Redirect" not in response.headers
     assert 'id="flow-root"' in response.text
     assert 'id="flow-draft-body"' in response.text
@@ -3646,6 +4398,10 @@ def test_draft_page_centers_sheet_and_keeps_close_route() -> None:
     assert "inset 3px 0 0 #D97706" in FLOW_CSS
     assert "#flow-draft-body .flow-duty-chip.is-warn" in FLOW_CSS
     assert "display: contents" in FLOW_CSS
+    assert "#flow-root > #flow-diffs-footer" in FLOW_CSS
+    assert "#flow-draft-body table.flow-data tbody tr { height: 1px; }" in FLOW_CSS
+    assert "min-height: 52px;" in FLOW_CSS
+    assert "#flow-draft-body .flow-chip-meta" in FLOW_CSS
     assert "flow-nav-pill" not in page
     assert "Assistant — you file" not in page
     assert "job-draft ·" not in page

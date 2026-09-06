@@ -97,6 +97,9 @@ from customs_assistant.batch.document_intelligence.reconciler.extractors.transpo
 from customs_assistant.batch.document_intelligence.reconciler.extractors.valuation import (
     ValuationExtractorMixin,
 )
+from customs_assistant.batch.document_intelligence.measurement_promotion import (
+    promote_measurement_families,
+)
 from customs_assistant.batch.document_intelligence.reconciler.merging import (
     ReconcilerMergingMixin,
 )
@@ -1066,6 +1069,7 @@ class DocumentReconciler(
             fusion=candidate_layer_fusion,
         )
         bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(bundle.goods_candidates)
+        promote_measurement_families(bundle.declaration_facts)
 
     def _align_layout_candidate_source_aliases(
         self,

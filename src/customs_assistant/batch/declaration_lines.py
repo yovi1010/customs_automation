@@ -38,6 +38,7 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.measurement_units import format_kg, to_kg
 from customs_assistant.core.log_safety import safe_document_log_id
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
 from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
@@ -1848,7 +1849,11 @@ def _normalize_goods_line(
         exact_quantity=_exact_fact_number(goods_line.quantity),
         unit=_fact_text(goods_line.unit) or (match.unit if match else None),
         exact_unit_price=_exact_fact_number(unit_price_fact, currency=line_currency),
-        net_mass=_fact_text(fact_bundle.packages.net_weight) or _inline_mass_text(raw_description, "net"),
+        net_mass=(
+            _fact_text(fact_bundle.packages.net_weight)
+            or _inline_mass_text(raw_description, "net")
+            or _mass_from_goods_quantity(goods_line)
+        ),
         gross_mass=_fact_text(fact_bundle.packages.gross_weight) or _inline_mass_text(raw_description, "gross"),
         package_count=(
             _fact_text(goods_line.package_count)
@@ -2146,6 +2151,19 @@ def _inline_mass_text(
     amount = " ".join(match.group(1).split())
     unit = match.group(2).upper()
     return f"{amount} {unit}"
+
+
+def _mass_from_goods_quantity(goods_line: DeclarationGoodsLine) -> str | None:
+    """Return kilogram net mass when the goods-line unit is a mass family."""
+
+    quantity = goods_line.quantity
+    if quantity is None:
+        return None
+    unit_text = _fact_text(goods_line.unit) or _fact_text(quantity)
+    kilograms = to_kg(quantity.value, unit_text)
+    if kilograms is None:
+        return None
+    return format_kg(kilograms)
 
 
 _PRIMARY_FORM_PATTERN = re.compile(

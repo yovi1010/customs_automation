@@ -161,11 +161,13 @@ def ensure_job_packet_review_state(job: BatchJob) -> None:
 
 
 def flow_visible_diffs_resolved(job: BatchJob) -> bool:
-    """Return whether every diffs-screen action has a reviewer value.
+    """Return whether every diffs-screen field action has a reviewer value.
 
-    Mismatches need a picked value. Required missing fields (origin) need a
-    typed value. Unknown-document role cards are optional; the default is to
-    leave them out of the draft.
+    Mismatches need a picked value. Required missing fields (origin, or
+    logistics mass/packages when the packet has no commercial quantity) need a
+    typed value. Optional missing logistics cards are informational. Unknown
+    document role cards are gated separately until the reviewer picks ignore
+    or support.
     """
 
     matrix = comparison_matrix_for_job(job)

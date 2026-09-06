@@ -35,6 +35,14 @@ html:has(#flow-root) body {
   flex-direction: column;
   flex: 1 1 auto;
 }
+#flow-diffs-body {
+  min-height: 12rem;
+  overflow: auto;
+}
+#flow-root > #flow-diffs-footer {
+  flex: 0 0 auto;
+  width: 100%;
+}
 main:has(#flow-root) {
   max-width: none !important;
   width: 100% !important;
@@ -57,6 +65,8 @@ main:has(#flow-root) > #main-content {
 #flow-scan-panel > .flow-stage,
 #flow-diffs-body > .flow-stage,
 #flow-draft-body > .flow-stage { flex: 1 1 auto; width: 100%; box-sizing: border-box; padding-bottom: 72px; }
+#flow-diffs-body > .flow-stage { padding-bottom: 32px; }
+.flow-card, .flow-choice { scroll-margin-bottom: 24px; }
 .flow-stage.is-wide { max-width: none !important; width: 100%; }
 .flow-stage h1 { font-size: 24px; line-height: 1.2; font-weight: 700; color: #0F172A; margin: 0 0 8px; letter-spacing: -0.02em; }
 .flow-stage h2 { font-size: 16px; font-weight: 600; color: #0F172A; margin: 0 0 8px; }
@@ -146,7 +156,8 @@ main:has(#flow-root) > #main-content {
 .flow-src-card .quote { font-size: 12px; font-style: italic; color: #334155; }
 .flow-choice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; border-top: 1px solid #E2E8F0; cursor: pointer; margin: 0; }
 .flow-choice:hover { background: #F8FAFC; }
-.flow-choice.is-picked { background: #EFF6FF; }
+.flow-choice.is-picked,
+.flow-choice:has(:checked) { background: #EFF6FF; }
 .flow-conflict-h { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
 table.flow-data { width: 100%; border-collapse: collapse; }
 table.flow-data th { text-align: left; font-size: 12px; font-weight: 600; color: #64748B; background: #F8FAFC; padding: 10px 12px; border-bottom: 1px solid #E2E8F0; }
@@ -172,6 +183,9 @@ table.flow-data td.flow-click:hover { background: #EFF6FF; }
 .flow-ledger-row .op { color: #64748B; margin-right: 8px; font-weight: 500; }
 .flow-ledger-row.is-total { border-top: 1px solid #E2E8F0; margin-top: 4px; padding-top: 10px; font-weight: 600; color: #0F172A; }
 .flow-footer-bar { position: sticky; bottom: 0; flex: 0 0 auto; margin-top: auto; align-self: stretch; height: auto; min-height: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 12px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
+#flow-root > #flow-diffs-footer .flow-footer-bar { position: static; z-index: 1; }
+.flow-btn:disabled,
+.flow-btn[disabled] { pointer-events: none; }
 .flow-hint { font-size: 12px; color: #64748B; }
 .flow-spacer { flex: 1; }
 .flow-sheet { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; background: #FFFFFF; border-left: 1px solid #E2E8F0; display: none; flex-direction: column; z-index: 1050; box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08); }
@@ -602,7 +616,12 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
   padding-right: 10px;
   min-width: 0;
 }
-#flow-draft-body table.flow-data td { height: 64px; }
+#flow-draft-body table.flow-data tbody tr { height: 1px; }
+#flow-draft-body table.flow-data td {
+  height: 100%;
+  min-height: 64px;
+  vertical-align: top;
+}
 #flow-draft-body table.flow-data input.flow-cell-in {
   width: 100%;
   max-width: 100%;
@@ -631,15 +650,17 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
-  gap: 1px;
+  gap: 2px;
   width: 100%;
+  height: 100%;
   max-width: 100%;
   min-width: 0;
+  min-height: 52px;
   box-sizing: border-box;
   border: 1px solid #E2E8F0;
   background: #fff;
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: 8px 10px;
   cursor: pointer;
   color: #0F172A;
   font: inherit;
@@ -652,12 +673,17 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
   font-family: "JetBrains Mono", "SF Mono", monospace;
   font-weight: 700;
   font-size: 13px;
+  line-height: 20px;
+  min-height: 20px;
   color: #2563EB;
   white-space: nowrap;
   max-width: 100%;
 }
 #flow-draft-body .flow-chip-meta {
   font-size: 11px;
+  line-height: 16px;
+  min-height: 16px;
+  height: 16px;
   color: #64748B;
   font-weight: 500;
   overflow: hidden;
@@ -701,6 +727,9 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
   padding: 0;
   appearance: none;
   -webkit-appearance: none;
+  line-height: 20px;
+  min-height: 20px;
+  height: 20px;
   font-family: "JetBrains Mono", "SF Mono", monospace;
   font-weight: 700;
   font-size: 13px;
@@ -723,6 +752,46 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 #flow-draft-body .flow-duty-chip.is-warn input.flow-duty-rate::placeholder {
   color: #92400E;
   opacity: 1;
+}
+#flow-draft-body .flow-measure-chip {
+  cursor: default;
+  align-items: flex-end;
+  text-align: right;
+}
+#flow-draft-body .flow-measure-chip:hover {
+  border-color: #93C5FD;
+  background: #EFF6FF;
+}
+#flow-draft-body .flow-measure-chip input.flow-measure-value {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: "JetBrains Mono", "SF Mono", monospace;
+  font-weight: 700;
+  font-size: 13px;
+  color: #2563EB;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  min-height: 20px;
+  height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+#flow-draft-body .flow-measure-chip input.flow-measure-value:focus-visible {
+  outline: 2px solid #2563EB;
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 #flow-draft-body .flow-duty-retry {
   appearance: none;
@@ -980,14 +1049,44 @@ def flow_scan_panel_sync_attrs() -> dict[str, str]:
     return {"hx_sync": "#flow-scan-panel:abort"}
 
 
-def flow_diffs_body_swap_attrs() -> dict[str, str]:
-    """Swap only #flow-diffs-body so a FastHTML page wrapper cannot wipe Diffs."""
+def flow_root_guard_attrs() -> dict[str, str]:
+    """Stop HTMX attributes on a parent from leaking onto buttons and radios."""
+
+    return {"hx_disinherit": "*"}
+
+
+def flow_click_only_attrs() -> dict[str, str]:
+    """Buttons fire only on click, never on an inherited polling trigger."""
+
+    return {"hx_trigger": "click"}
+
+
+def flow_scan_panel_swap_attrs() -> dict[str, str]:
+    """Replace the Scan panel with the full fragment; do not hx-select.
+
+    HTMX 2 ``hx-select`` on an unwrapped ``#flow-scan-panel`` root can match
+    nothing and delete the panel. ``HX-Reselect: unset`` on the response
+    disables any leftover select.
+    """
 
     return {
-        "hx_target": "#flow-diffs-body",
-        "hx_select": "#flow-diffs-body",
+        "hx_target": "#flow-scan-panel",
         "hx_swap": "outerHTML",
-        "hx_sync": "#flow-diffs-body:abort",
+        "hx_push_url": "false",
+    }
+
+
+def flow_diffs_body_swap_attrs() -> dict[str, str]:
+    """Save a Diffs choice without replacing the questions.
+
+    Response headers must not send ``HX-Reswap``/``HX-Retarget``; those
+    override this and can blank ``#flow-diffs-body``. The footer refreshes
+    out-of-band.
+    """
+
+    return {
+        "hx_swap": "none",
+        "hx_push_url": "false",
     }
 
 

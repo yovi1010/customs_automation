@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from fasthtml.common import (
     H1,
     H2,
@@ -28,6 +30,7 @@ from fasthtml.common import (
 )
 
 from app.i18n import t
+from app.pages.batch_flow.scan import source_filename
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_banner,
@@ -46,21 +49,35 @@ from customs_assistant.batch.duty_treatment import (
 )
 from customs_assistant.core.countries import normalize_country_code
 
+_TYPED_ORIGIN_REASONS = frozenset(
+    {
+        "diff_resolution_value_pick",
+        "flow_draft_manual_override",
+    }
+)
+_LOOKUP_MISSING_NEEDLE = "did not return an ad valorem"
+
+
+def _matrix_field(matrix: object, field_key: str) -> object | None:
+    for field_item in getattr(matrix, "fields", ()) or ():
+        if getattr(field_item, "field_key", "") == field_key:
+            return field_item
+    return None
+
 
 def _matrix_value(matrix: object, field_key: str) -> str:
-    for field_item in getattr(matrix, "fields", ()) or ():
-        if getattr(field_item, "field_key", "") != field_key:
-            continue
-        return str(
-            getattr(field_item, "selected_value", "")
-            or getattr(field_item, "agreed_value", "")
-            or (
-                getattr(field_item, "sources")[0].value_text
-                if getattr(field_item, "sources", None)
-                else ""
-            )
+    field_item = _matrix_field(matrix, field_key)
+    if field_item is None:
+        return ""
+    return str(
+        getattr(field_item, "selected_value", "")
+        or getattr(field_item, "agreed_value", "")
+        or (
+            getattr(field_item, "sources")[0].value_text
+            if getattr(field_item, "sources", None)
+            else ""
         )
-    return ""
+    )
 
 
 def _reviewed_value(reviewed_values: dict[str, str], field_key: str) -> str:
@@ -102,6 +119,148 @@ def _display_value(
     return _reviewed_value(reviewed_values, field_key) or _matrix_value(matrix, field_key)
 
 
+def _normalize_compare(text: str, *, origin: bool) -> str:
+    if origin:
+        return _usable_origin(text)
+    return " ".join(str(text or "").casefold().split())
+
+
+def _matching_sources(
+    field_item: object | None,
+    displayed: str,
+    *,
+    origin: bool,
+) -> list[object]:
+    if field_item is None or not str(displayed or "").strip():
+        return []
+    target = _normalize_compare(displayed, origin=origin)
+    if not target:
+        return []
+    matched: list[object] = []
+    for source in getattr(field_item, "sources", None) or ():
+        value = str(getattr(source, "value_text", "") or "")
+        compared = _normalize_compare(value, origin=origin)
+        if not compared:
+            continue
+        if origin:
+            if compared == target:
+                matched.append(source)
+            continue
+        if target in compared or compared in target:
+            matched.append(source)
+    return matched
+
+
+def _document_chip_meta(filename: str) -> str:
+    """Return a short chip label for the document a value was extracted from."""
+
+    short = source_filename(filename).replace("\\", "/").rsplit("/", 1)[-1].strip()
+    folded = short.casefold()
+    tokens = {part for part in re.split(r"[^a-z0-9а-я]+", folded) if part}
+    if tokens & {"pack", "packing", "colli"} or "packing" in folded or "опаков" in folded:
+        return t("flow.draft_chip_packing_meta")
+    if tokens & {"cmr", "waybill"}:
+        return t("flow.draft_chip_from_cmr")
+    if tokens & {"invoice", "faktura", "facture", "fakt"} or "invoice" in folded:
+        return t("flow.draft_chip_origin_meta")
+    if short:
+        return t("flow.draft_chip_from_document").format(source=short)
+    return t("flow.draft_chip_origin_meta")
+
+
+def _command_targets_origin(command: object) -> bool:
+    target = str(
+        getattr(command, "target_id", "") or getattr(command, "field_key", "") or ""
+    )
+    return target == "country.origin_country" or target.endswith(".origin_country")
+
+
+def _origin_is_user_typed(
+    *,
+    job: object | None,
+    item: object,
+    matrix: object,
+    reviewed_values: dict[str, str],
+    displayed: str,
+) -> bool:
+    displayed_origin = _usable_origin(displayed)
+    if not displayed_origin:
+        return False
+    for record in getattr(item, "origin_override_records", ()) or ():
+        if str(getattr(record, "reason", "") or "") in _TYPED_ORIGIN_REASONS:
+            return True
+    field = _matrix_field(matrix, "country.origin_country")
+    if _matching_sources(field, displayed, origin=True):
+        return False
+    if job is not None:
+        state = getattr(job, "review_state", None)
+        log = getattr(state, "command_log", None) or ()
+        for command in log:
+            reason = str(getattr(command, "reason", "") or "")
+            if reason not in _TYPED_ORIGIN_REASONS or not _command_targets_origin(command):
+                continue
+            after = str(getattr(command, "after_value", "") or "")
+            if not after or _usable_origin(after) == displayed_origin:
+                return True
+    reviewed = _usable_origin(reviewed_values.get("country.origin_country", ""))
+    if reviewed != displayed_origin:
+        return False
+    status = str(getattr(field, "status", "") or "") if field is not None else ""
+    return status != "match"
+
+
+def _field_chip_meta(
+    *,
+    field_key: str,
+    displayed: str,
+    matrix: object,
+    reviewed_values: dict[str, str],
+    job: object | None,
+    item: object,
+    fallback_extracted: bool = False,
+) -> str:
+    text = str(displayed or "").strip()
+    if not text or text == "—":
+        return ""
+    origin = field_key == "country.origin_country"
+    if origin and _origin_is_user_typed(
+        job=job,
+        item=item,
+        matrix=matrix,
+        reviewed_values=reviewed_values,
+        displayed=text,
+    ):
+        return t("flow.draft_chip_origin_typed")
+    field = _matrix_field(matrix, field_key)
+    matching = _matching_sources(field, text, origin=origin)
+    if matching:
+        return _document_chip_meta(str(getattr(matching[0], "source_document", "") or ""))
+    sources = list(getattr(field, "sources", None) or []) if field is not None else []
+    if sources:
+        return _document_chip_meta(str(getattr(sources[0], "source_document", "") or ""))
+    if origin or fallback_extracted:
+        return t("flow.draft_chip_origin_meta")
+    return ""
+
+
+def _measure_chip(
+    job_id: str,
+    field_key: str,
+    value: str,
+    meta: str,
+) -> object:
+    return Div(
+        _draft_input(
+            job_id,
+            field_key,
+            value,
+            extra_cls="flow-mono flow-measure-value",
+        ),
+        Span(meta or "\u00a0", cls="flow-chip-meta"),
+        cls="flow-cell-chip flow-measure-chip",
+    )
+
+
 def _money(value: object) -> str:
     try:
         return f"{float(value):,.2f}".replace(",", " ")
@@ -125,7 +284,6 @@ def _draft_input(
         "cls": f"flow-text {extra_cls}".strip(),
         "name": "value",
         "value": value or "",
-        "placeholder": placeholder,
         "hx_post": f"/batch/flow/{job_id}/draft/field",
         "hx_trigger": "change, blur",
         "hx_vals": f'{{"field_key": "{field_key}"}}',
@@ -135,6 +293,8 @@ def _draft_input(
         "data_original": value or "",
         "data_field_key": field_key,
     }
+    if placeholder:
+        kwargs["placeholder"] = placeholder
     if input_id:
         kwargs["id"] = input_id
     kwargs.update(attrs)
@@ -186,18 +346,6 @@ def _kv_input(
             placeholder=placeholder,
         ),
         cls="flow-kv-field",
-    )
-
-
-def _source_hint(message: str, *, warn: bool = False) -> object:
-    """Small source marker beside a table cell; tooltip explains the origin."""
-
-    return Span(
-        "i",
-        cls="flow-source-hint is-warn" if warn else "flow-source-hint",
-        data_tip=message,
-        tabindex="0",
-        aria_label=message,
     )
 
 
@@ -638,12 +786,15 @@ def _duty_cell(job_id: str, item: object) -> object:
     basis = str(getattr(item, "duty_treatment_basis", "") or "")
     percent = _duty_percent_display(item)
     failed = not percent and _duty_taric_lookup_failed(item)
+    breakdown = str(getattr(item, "duty_breakdown", "") or "")
     if basis == EU_ORIGIN_NO_IMPORT_DUTY:
         meta = t("flow.draft_duty_eu_exempt")
     elif basis == EU_TR_CUSTOMS_UNION_ATR:
         meta = t("flow.draft_duty_atr_hint")
     elif failed:
         meta = t("flow.draft_duty_taric_unavailable")
+    elif not percent and _LOOKUP_MISSING_NEEDLE in breakdown.casefold():
+        meta = t("flow.draft_duty_no_rate")
     digits = _taric_digits(item)
     retry = None
     if len(digits) == 10 and (failed or not percent):
@@ -688,8 +839,7 @@ def _line_row(
     *,
     matrix: object,
     reviewed_values: dict[str, str],
-    flagged: bool,
-    diffs_seen: bool,
+    job: object | None = None,
 ) -> object:
     line_number = int(getattr(item, "line_number", 0) or 0)
     quantity = getattr(item, "quantity", None)
@@ -704,22 +854,41 @@ def _line_row(
     currency = str(getattr(item, "currency", "") or "EUR")
     packages = _display_value(matrix, reviewed_values, "package.package_count")
     net = _display_value(matrix, reviewed_values, "package.net_weight")
+    net_display = net or quantity_text
     gross = _display_value(matrix, reviewed_values, "package.gross_weight")
-    pkg_hint = None
-    gross_hint = None
-    if diffs_seen:
-        pkg_hint = _source_hint(
-            t("flow.draft_hint_unconfirmed_packages")
-            if flagged
-            else t("flow.draft_hint_from_invoice"),
-            warn=flagged,
-        )
-        gross_hint = _source_hint(
-            t("flow.draft_hint_unconfirmed_gross")
-            if flagged
-            else t("flow.draft_hint_from_packing"),
-            warn=flagged,
-        )
+    origin_meta = _field_chip_meta(
+        field_key="country.origin_country",
+        displayed=origin,
+        matrix=matrix,
+        reviewed_values=reviewed_values,
+        job=job,
+        item=item,
+    )
+    packages_meta = _field_chip_meta(
+        field_key="package.package_count",
+        displayed=packages,
+        matrix=matrix,
+        reviewed_values=reviewed_values,
+        job=job,
+        item=item,
+    )
+    net_meta = _field_chip_meta(
+        field_key="package.net_weight",
+        displayed=net_display,
+        matrix=matrix,
+        reviewed_values=reviewed_values,
+        job=job,
+        item=item,
+        fallback_extracted=bool(net_display) and not net,
+    )
+    gross_meta = _field_chip_meta(
+        field_key="package.gross_weight",
+        displayed=gross,
+        matrix=matrix,
+        reviewed_values=reviewed_values,
+        job=job,
+        item=item,
+    )
     confirmed = bool(getattr(item, "classification_candidate_confirmed", False))
     taric_chip_cls = "flow-cell-chip" + (" is-seen" if confirmed else "")
     description = str(getattr(item, "description", "") or "")
@@ -735,44 +904,15 @@ def _line_row(
             )
         ),
         Td(
-            Div(
-                _draft_input(
-                    job_id,
-                    "package.package_count",
-                    packages,
-                    extra_cls="flow-mono flow-cell-in flow-cell-in-num",
-                    placeholder=t("flow.draft_packages"),
-                ),
-                pkg_hint,
-                cls="flow-cell-plain",
-            ),
+            _measure_chip(job_id, "package.package_count", packages, packages_meta),
             cls="flow-num",
         ),
         Td(
-            Div(
-                _draft_input(
-                    job_id,
-                    "package.net_weight",
-                    net or quantity_text,
-                    extra_cls="flow-mono flow-cell-in flow-cell-in-num",
-                    placeholder=t("flow.draft_net"),
-                ),
-                cls="flow-cell-plain",
-            ),
+            _measure_chip(job_id, "package.net_weight", net_display, net_meta),
             cls="flow-num",
         ),
         Td(
-            Div(
-                _draft_input(
-                    job_id,
-                    "package.gross_weight",
-                    gross,
-                    extra_cls="flow-mono flow-cell-in flow-cell-in-num",
-                    placeholder=t("flow.draft_gross"),
-                ),
-                gross_hint,
-                cls="flow-cell-plain",
-            ),
+            _measure_chip(job_id, "package.gross_weight", gross, gross_meta),
             cls="flow-num",
         ),
         Td(
@@ -794,7 +934,7 @@ def _line_row(
         Td(
             Button(
                 Span(origin, cls="flow-chip-code"),
-                Span(t("flow.draft_chip_origin_meta"), cls="flow-chip-meta"),
+                Span(origin_meta or "\u00a0", cls="flow-chip-meta"),
                 type="button",
                 cls="flow-cell-chip",
                 hx_target="#flow-sheet",
@@ -873,6 +1013,7 @@ def render_flow_draft_body(
     reviewed_values: dict[str, str] | None = None,
     diffs_seen: bool = False,
     show_atr_note: bool = False,
+    job: object | None = None,
 ) -> object:
     """Render the draft body: summary cards, line table, footer.
 
@@ -886,6 +1027,7 @@ def render_flow_draft_body(
         reviewed_values: Overlay of ``CORRECT_FACT`` values.
         diffs_seen: Whether the diffs screen ran for this job.
         show_atr_note: Unused. A.TR copy stays on the origin sheet.
+        job: Batch job when origin provenance should inspect the command log.
 
     Returns:
         FastHTML div with id ``flow-draft-body``.
@@ -1226,8 +1368,7 @@ def render_flow_draft_body(
                         item,
                         matrix=matrix,
                         reviewed_values=values,
-                        flagged=flagged,
-                        diffs_seen=diffs_seen,
+                        job=job,
                     )
                     for item in items
                 )

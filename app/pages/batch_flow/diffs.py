@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 
@@ -13,10 +14,12 @@ from app.pages.batch_flow.scan import humanize_fact_value, source_filename
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_busy_overlay,
+    flow_click_only_attrs,
     flow_diffs_body_swap_attrs,
     flow_footer,
     flow_meta_bar,
     flow_packet_label,
+    flow_root_guard_attrs,
     flow_step_request_attrs,
     flow_stepper,
     flow_styles,
@@ -29,7 +32,21 @@ class UnknownDocumentCard:
 
     document_id: str
     filename: str
-    chosen_role: str = "ignore"
+    chosen_role: str = ""
+
+
+def _fill_flow_template(key: str, **kwargs: object) -> str:
+    """Fill a locale template without crashing on braces inside values."""
+
+    text = t(key)
+    values = {name: str(value) for name, value in kwargs.items()}
+    try:
+        return text.format(**values)
+    except (KeyError, IndexError, ValueError):
+        filled = text
+        for name, value in values.items():
+            filled = filled.replace("{" + name + "}", value)
+        return filled
 
 
 def _field_label(field_item: object) -> str:
@@ -69,23 +86,23 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
     if suggested:
         source_line = f"{source_docs} · {t('flow.diffs_suggested')}"
     option_note = _localize_option_note(str(getattr(option, "note", "") or ""))
+    input_attrs: dict[str, object] = {
+        "type": "radio",
+        "name": f"pick-{field_key}",
+        "cls": "flow-radio",
+        "hx_post": f"/batch/flow/{job_id}/diffs/pick",
+        "hx_trigger": "change",
+        "hx_vals": json.dumps({"field_key": field_key, "value": value_text}),
+        "hx_include": "#flow-origin-country",
+        **flow_diffs_body_swap_attrs(),
+    }
+    if selected:
+        input_attrs["checked"] = True
     return Label(
-        Input(
-            type="radio",
-            name=f"pick-{field_key}",
-            cls="flow-radio",
-            checked=selected,
-            hx_post=f"/batch/flow/{job_id}/diffs/pick",
-            hx_vals=(
-                '{"field_key": "' + field_key.replace('"', "") + '", '
-                '"value": "' + value_text.replace('"', "'") + '"}'
-            ),
-            hx_include="#flow-origin-country",
-            **flow_diffs_body_swap_attrs(),
-        ),
+        Input(**input_attrs),
         Div(
             Div(
-                t("flow.diffs_use_value").format(value=value_text),
+                _fill_flow_template("flow.diffs_use_value", value=value_text),
                 style="font-weight:600;color:#0F172A",
             ),
             Div(source_line, cls="flow-muted", style="font-size:12px"),
@@ -119,7 +136,7 @@ def _conflict_card(job_id: str, field_item: object) -> object:
     return Div(
         Div(
             flow_badge(label, "warn"),
-            Strong(t(title_key).format(field=label)),
+            Strong(_fill_flow_template(title_key, field=label)),
             cls="flow-conflict-h",
         ),
         note,
@@ -144,7 +161,9 @@ def _matched_source_label(field_item: object) -> str:
         documents.append(document)
     if not documents:
         return ""
-    return t("flow.diffs_match_source").format(source=", ".join(documents))
+    return _fill_flow_template(
+        "flow.diffs_match_source", source=", ".join(documents)
+    )
 
 
 def _matched_row(field_item: object) -> object:
@@ -226,7 +245,7 @@ def _missing_card(job_id: str, field_item: object) -> object:
     return Div(
         Div(
             flow_badge(f"{t('flow.diffs_missing_badge')} · {label}", "err"),
-            Strong(t("flow.diffs_missing_title").format(field=label)),
+            Strong(_fill_flow_template("flow.diffs_missing_title", field=label)),
             cls="flow-conflict-h",
         ),
         P(
@@ -254,16 +273,19 @@ def _missing_note_key(field_item: object) -> str:
 def _unknown_document_card(job_id: str, card: UnknownDocumentCard) -> object:
     def role_choice(role: str, title_key: str, note_key: str) -> object:
         checked = card.chosen_role == role
+        input_attrs: dict[str, object] = {
+            "type": "radio",
+            "name": f"unknown-{card.document_id}",
+            "cls": "flow-radio",
+            "hx_post": f"/batch/flow/{job_id}/document/{card.document_id}/role",
+            "hx_trigger": "change",
+            "hx_vals": json.dumps({"role": role}),
+            **flow_diffs_body_swap_attrs(),
+        }
+        if checked:
+            input_attrs["checked"] = True
         return Label(
-            Input(
-                type="radio",
-                name=f"unknown-{card.document_id}",
-                cls="flow-radio",
-                checked=checked,
-                hx_post=f"/batch/flow/{job_id}/document/{card.document_id}/role",
-                hx_vals='{"role": "' + role + '"}',
-                **flow_diffs_body_swap_attrs(),
-            ),
+            Input(**input_attrs),
             Div(
                 Div(t(title_key), style="font-weight:600;color:#0F172A"),
                 Div(t(note_key), cls="flow-muted", style="font-size:12px"),
@@ -274,7 +296,11 @@ def _unknown_document_card(job_id: str, card: UnknownDocumentCard) -> object:
     return Div(
         Div(
             flow_badge(t("flow.diffs_document_badge"), "warn"),
-            Strong(t("flow.diffs_unknown_title").format(filename=card.filename)),
+            Strong(
+                _fill_flow_template(
+                    "flow.diffs_unknown_title", filename=card.filename
+                )
+            ),
             cls="flow-conflict-h",
         ),
         Div(
@@ -297,8 +323,25 @@ def _unknown_document_card(job_id: str, card: UnknownDocumentCard) -> object:
     )
 
 
-def _unresolved_diff_fields(matrix: object) -> list[object]:
-    """Return mismatch/missing fields that still need a reviewer value."""
+def _is_displayed_missing(field_item: object) -> bool:
+    """Return whether a missing field should appear as a diffs card.
+
+    Optional logistics (gross/net/packages) stay off the diffs list when the
+    packet already has another commercial measurement. They remain editable on
+    the draft.
+    """
+
+    status = str(getattr(field_item, "status", "") or "")
+    if status != "missing":
+        return False
+    return bool(getattr(field_item, "required", True))
+
+
+def _unresolved_diff_fields(
+    matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+) -> list[object]:
+    """Return mismatch/missing/unknown items that still need a reviewer choice."""
 
     fields = list(getattr(matrix, "fields", ()) or ())
     mismatches = [f for f in fields if getattr(f, "status", "") == "mismatch"]
@@ -306,6 +349,11 @@ def _unresolved_diff_fields(matrix: object) -> list[object]:
         f
         for f in fields
         if getattr(f, "status", "") == "missing" and getattr(f, "required", True)
+    ]
+    pending_unknown = [
+        card
+        for card in unknown_documents
+        if str(getattr(card, "chosen_role", "") or "") not in {"ignore", "support"}
     ]
     return [
         f
@@ -316,12 +364,31 @@ def _unresolved_diff_fields(matrix: object) -> list[object]:
         for f in missing
         if not str(getattr(f, "selected_value", "") or "").strip()
         and not str(getattr(f, "agreed_value", "") or "").strip()
-    ]
+    ] + pending_unknown
 
 
 def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:
     """Sticky diffs footer with the To-draft control."""
 
+    button_attrs: dict[str, object] = {
+        "type": "button",
+        "cls": "flow-btn flow-btn-primary",
+    }
+    if unresolved:
+        button_attrs["disabled"] = True
+        button_attrs["title"] = t("flow.diffs_to_draft_blocked")
+    else:
+        button_attrs.update(
+            {
+                "hx_post": f"/batch/flow/{job_id}/proceed",
+                "hx_vals": '{"mode": "resolve"}',
+                "hx_include": "#flow-origin-country",
+                "hx_target": "#flow-root",
+                "hx_swap": "outerHTML",
+                **flow_click_only_attrs(),
+                **flow_step_request_attrs(),
+            }
+        )
     return flow_footer(
         Span(t("flow.diffs_footer_hint"), cls="flow-hint"),
         Div(cls="flow-spacer"),
@@ -331,24 +398,14 @@ def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:
             cls="flow-btn flow-btn-secondary",
             style="text-decoration:none",
         ),
-        Button(
-            t("flow.diffs_to_draft"),
-            cls="flow-btn flow-btn-primary",
-            disabled=bool(unresolved),
-            title=t("flow.diffs_to_draft_blocked") if unresolved else "",
-            hx_post=f"/batch/flow/{job_id}/proceed",
-            hx_vals='{"mode": "resolve"}',
-            hx_include="#flow-origin-country",
-            hx_target="#flow-root",
-            hx_swap="outerHTML",
-            **flow_step_request_attrs(),
-        ),
+        Button(t("flow.diffs_to_draft"), **button_attrs),
     )
 
 
 def origin_pick_status_partial(
     job_id: str,
     matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
     message: str | None = None,
 ) -> str:
@@ -361,7 +418,9 @@ def origin_pick_status_partial(
     """
 
     footer = Div(
-        _diffs_footer_bar(job_id, _unresolved_diff_fields(matrix)),
+        _diffs_footer_bar(
+            job_id, _unresolved_diff_fields(matrix, unknown_documents)
+        ),
         id="flow-diffs-footer",
         hx_swap_oob="outerHTML",
     )
@@ -381,7 +440,7 @@ def render_flow_diffs_body(
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     error_message: str = "",
 ) -> object:
-    """Render the diffs body partial (conflict cards, matched list, footer).
+    """Render the diffs questions partial (conflict cards, matched list).
 
     Args:
         job_id: Batch job identifier.
@@ -390,34 +449,32 @@ def render_flow_diffs_body(
         error_message: Optional reviewer-facing error kept inside the body.
 
     Returns:
-        FastHTML div with id ``flow-diffs-body`` for HTMX swaps.
+        FastHTML div with id ``flow-diffs-body`` for HTMX innerHTML swaps.
+        The footer is a sibling on the page so a bad pick cannot remove it.
     """
 
     fields = list(getattr(matrix, "fields", ()) or ())
     mismatches = [f for f in fields if getattr(f, "status", "") == "mismatch"]
-    missing = [
-        f
-        for f in fields
-        if getattr(f, "status", "") == "missing" and getattr(f, "required", True)
-    ]
+    missing = [f for f in fields if _is_displayed_missing(f)]
     matched = [f for f in fields if getattr(f, "status", "") == "match"]
-    unresolved = _unresolved_diff_fields(matrix)
 
     summary_badges = Div(
         flow_badge(
-            t("flow.diffs_count_diffs").format(count=len(mismatches)),
+            _fill_flow_template("flow.diffs_count_diffs", count=len(mismatches)),
             "warn",
         ),
         flow_badge(
-            t("flow.diffs_count_missing").format(count=len(missing)),
+            _fill_flow_template("flow.diffs_count_missing", count=len(missing)),
             "err",
         ),
         flow_badge(
-            t("flow.diffs_count_matched").format(count=len(matched)),
+            _fill_flow_template("flow.diffs_count_matched", count=len(matched)),
             "ok",
         ),
         flow_badge(
-            t("flow.diffs_count_unknown").format(count=len(unknown_documents)),
+            _fill_flow_template(
+                "flow.diffs_count_unknown", count=len(unknown_documents)
+            ),
             "warn",
         )
         if unknown_documents
@@ -435,41 +492,78 @@ def render_flow_diffs_body(
         else None
     )
 
-    footer = Div(
-        _diffs_footer_bar(job_id, unresolved),
-        id="flow-diffs-footer",
-    )
-
-    return Div(
-        Div(
-            H1(
-                t("flow.diffs_title").format(
-                    diffs=len(mismatches), missing=len(missing)
-                )
-            ),
-            P(t("flow.diffs_lead"), cls="flow-lead"),
-            summary_badges,
-            Div(
-                *(
-                    _unknown_document_card(job_id, card)
-                    for card in unknown_documents
-                ),
-                *(_conflict_card(job_id, field_item) for field_item in mismatches),
-                *(_missing_card(job_id, field_item) for field_item in missing),
-                matched_section,
-                cls="flow-stack",
-            ),
-            Div(
-                Div(P(error_message), cls="flow-banner flow-banner-err")
-                if error_message
-                else None,
-                id="flow-diffs-error",
-            ),
-            cls="flow-stage",
+    stage = Div(
+        H1(
+            _fill_flow_template(
+                "flow.diffs_title",
+                diffs=len(mismatches),
+                missing=len(missing),
+            )
         ),
-        footer,
-        id="flow-diffs-body",
+        P(t("flow.diffs_lead"), cls="flow-lead"),
+        summary_badges,
+        Div(
+            *(
+                _unknown_document_card(job_id, card)
+                for card in unknown_documents
+            ),
+            *(_conflict_card(job_id, field_item) for field_item in mismatches),
+            *(_missing_card(job_id, field_item) for field_item in missing),
+            matched_section,
+            cls="flow-stack",
+        ),
+        Div(
+            Div(P(error_message), cls="flow-banner flow-banner-err")
+            if error_message
+            else None,
+            id="flow-diffs-error",
+        ),
+        cls="flow-stage",
     )
+    return Div(stage, id="flow-diffs-body", **flow_root_guard_attrs())
+
+
+def render_flow_diffs_footer(
+    job_id: str,
+    matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+    *,
+    oob: bool = False,
+) -> object:
+    """Render the Diffs footer as a sibling of ``#flow-diffs-body``."""
+
+    unresolved = _unresolved_diff_fields(matrix, unknown_documents)
+    attrs: dict[str, object] = {"id": "flow-diffs-footer"}
+    if oob:
+        attrs["hx_swap_oob"] = "outerHTML"
+    return Div(_diffs_footer_bar(job_id, unresolved), **attrs)
+
+
+def render_flow_diffs_pick_html(
+    job_id: str,
+    matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+    *,
+    error_message: str = "",
+) -> str:
+    """Return OOB footer and error nodes; leave the questions in the browser.
+
+    HTMX ``hx-swap="none"`` still applies out-of-band swaps. Replacing
+    ``#flow-diffs-body`` is how the screen went blank after a radio click.
+    """
+
+    error = Div(
+        Div(P(error_message), cls="flow-banner flow-banner-err")
+        if error_message
+        else None,
+        id="flow-diffs-error",
+        hx_swap_oob="innerHTML",
+    )
+    return to_xml(
+        render_flow_diffs_footer(
+            job_id, matrix, unknown_documents, oob=True
+        )
+    ) + to_xml(error)
 
 
 def render_flow_diffs_page(
@@ -493,6 +587,8 @@ def render_flow_diffs_page(
         flow_meta_bar(packet_label=flow_packet_label(job_id=job_id)),
         flow_stepper("diffs"),
         render_flow_diffs_body(job_id, matrix, unknown_documents),
+        render_flow_diffs_footer(job_id, matrix, unknown_documents),
         flow_busy_overlay(),
         id="flow-root",
+        **flow_root_guard_attrs(),
     )

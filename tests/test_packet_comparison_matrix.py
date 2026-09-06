@@ -761,3 +761,88 @@ def test_matrix_shipper_seal_is_not_a_seller_option() -> None:
     assert "9816009" not in (field.agreed_value or "")
     assert all("9816009" not in option.value_text for option in field.options)
 
+
+_LOGISTICS_KEYS = {
+    "package.gross_weight",
+    "package.net_weight",
+    "package.package_count",
+}
+
+
+def _clear_package_slots(bundle: DocumentBundle) -> None:
+    packages = bundle.declaration_facts.packages
+    packages.net_weight = None
+    packages.gross_weight = None
+    packages.package_count = None
+    for record in bundle.documents:
+        record.facts = [
+            fact
+            for fact in record.facts
+            if getattr(fact, "key", "") not in _LOGISTICS_KEYS
+        ]
+    bundle.declaration_facts.alternatives = [
+        fact
+        for fact in bundle.declaration_facts.alternatives
+        if fact.key not in _LOGISTICS_KEYS
+    ]
+
+
+def test_matrix_promoted_mt_quantity_is_net_weight_match() -> None:
+    """Invoice MT quantity fills net weight so the checklist is not missing mass."""
+
+    from customs_assistant.batch.document_intelligence.measurement_promotion import (
+        promote_measurement_families,
+    )
+
+    bundle = _happy_bundle()
+    _clear_package_slots(bundle)
+    line = bundle.declaration_facts.goods.lines[0]
+    line.quantity.value = "23.375"
+    line.unit.value = "MT"
+    for extra in bundle.declaration_facts.goods.lines[1:]:
+        extra.quantity = None
+        extra.unit = None
+    promote_measurement_families(bundle.declaration_facts)
+
+    field = _field(build_packet_comparison_matrix(bundle), "package.net_weight")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.required is False
+    assert "23375" in (field.agreed_value or "").replace(" ", "").replace(",", "")
+
+
+def test_matrix_pcs_quantity_makes_missing_logistics_optional() -> None:
+    """A piece quantity is a commercial measurement; missing kg/colli are not blockers."""
+
+    bundle = _happy_bundle()
+    _clear_package_slots(bundle)
+    for line in bundle.declaration_facts.goods.lines:
+        if line.quantity is not None:
+            line.quantity.value = "100"
+        if line.unit is not None:
+            line.unit.value = "PCS"
+
+    matrix = build_packet_comparison_matrix(bundle)
+
+    for key in _LOGISTICS_KEYS:
+        field = _field(matrix, key)
+        assert field.status == ComparisonFieldStatus.MISSING
+        assert field.required is False
+
+
+def test_matrix_empty_measurements_keep_logistics_required() -> None:
+    """With no quantity or package mass, kg/colli remain required missing fields."""
+
+    bundle = _happy_bundle()
+    _clear_package_slots(bundle)
+    for line in bundle.declaration_facts.goods.lines:
+        line.quantity = None
+        line.unit = None
+
+    matrix = build_packet_comparison_matrix(bundle)
+
+    for key in _LOGISTICS_KEYS:
+        field = _field(matrix, key)
+        assert field.status == ComparisonFieldStatus.MISSING
+        assert field.required is True
+

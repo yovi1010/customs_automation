@@ -12,6 +12,9 @@ from decimal import Decimal
 
 from customs_assistant.batch.document_intelligence.reconciler.calibration import reconciler_confidence
 from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
+from customs_assistant.batch.document_intelligence.measurement_promotion import (
+    promote_measurement_families,
+)
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -370,6 +373,7 @@ class ShipmentFactExtractorMixin:
             normalized_text=normalized_text,
         )
         self._sanitize_certificate_counterparty_facts(bundle, document_record)
+        promote_measurement_families(bundle)
         return bundle
 
     def _is_instruction_only_certificate_page(

@@ -27,6 +27,9 @@ from customs_assistant.batch.document_intelligence.checklist_field_sources impor
 from customs_assistant.batch.document_intelligence.conflicts import (
     party_identities_match,
 )
+from customs_assistant.batch.document_intelligence.measurement_promotion import (
+    has_commercial_measurement,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentRole,
@@ -218,6 +221,13 @@ _CONSIGNMENT_WEIGHT_TYPES = frozenset(
         DocumentType.BILL_OF_LADING,
         DocumentType.AIR_WAYBILL,
         DocumentType.TRANSPORT_DOCUMENT,
+    }
+)
+_LOGISTICS_FIELD_KEYS = frozenset(
+    {
+        "package.gross_weight",
+        "package.net_weight",
+        "package.package_count",
     }
 )
 
@@ -546,9 +556,15 @@ def build_packet_comparison_matrix(
     }
     source_linkages = source_shipment_linkages(bundle)
     selected_values = selected_values or {}
+    logistics_required = not has_commercial_measurement(bundle.declaration_facts)
 
     fields: list[PacketComparisonField] = []
     for spec in _FIELD_SPECS:
+        required = (
+            logistics_required
+            if spec.field_key in _LOGISTICS_FIELD_KEYS
+            else spec.required
+        )
         fields.append(
             _build_field(
                 spec,
@@ -557,6 +573,7 @@ def build_packet_comparison_matrix(
                 primary_documents=primary_documents,
                 selected_value=selected_values.get(spec.field_key, ""),
                 source_linkages=source_linkages,
+                required=required,
             )
         )
 
@@ -582,9 +599,11 @@ def _build_field(
     primary_documents: set[str],
     selected_value: str,
     source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
+    required: bool | None = None,
 ) -> PacketComparisonField:
     """Build one checklist field comparison from packet observations."""
 
+    field_required = spec.required if required is None else required
     candidates = [
         observation
         for observation in observations
@@ -618,7 +637,7 @@ def _build_field(
             label_en=spec.label_en,
             label_bg=spec.label_bg,
             status=ComparisonFieldStatus.MISSING,
-            required=spec.required,
+            required=field_required,
             issue_ids=related_issue_ids,
             selected_value=selected_value,
         )
@@ -656,7 +675,7 @@ def _build_field(
             if is_mismatch
             else ComparisonFieldStatus.MATCH
         ),
-        required=spec.required,
+        required=field_required,
         issue_ids=related_issue_ids,
         sources=sources,
         selected_value=selected_value,
