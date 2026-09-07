@@ -446,6 +446,8 @@ def test_rowspan_commercial_invoice_keeps_description_for_split_price_rows() -> 
     invoice_date = bundle.declaration_facts.invoice.invoice_date
     assert invoice_date is not None
     assert invoice_date.value["parsed_date"] == "2020-08-10"
+    assert bundle.declaration_facts.parties.buyer is not None
+    assert str(bundle.declaration_facts.parties.buyer.value).startswith("Buyer Ltd")
 
 
 def test_net_weight_column_beats_package_count_for_customs_quantity() -> None:

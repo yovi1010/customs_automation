@@ -972,8 +972,11 @@ def test_freight_invoice_supports_only_freight_specific_fields() -> None:
         (
             DocumentType.OTHER,
             DocumentRole.SUPPORTING_PACKING,
-            "notification_audit",
-            [DocumentEvidenceUse.REVIEW_ONLY],
+            "reviewer_other_goods_context",
+            [
+                DocumentEvidenceUse.CLASSIFICATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ],
         ),
         (
             DocumentType.UNKNOWN,
@@ -1107,9 +1110,15 @@ def test_supporting_extractors_expose_only_legal_function_fields() -> None:
         ),
         (
             DocumentType.OTHER,
-            DocumentRole.IGNORE,
-            "document.legal_function",
-            SupportingFactReliability.AUDIT_ONLY,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "goods.description",
+            SupportingFactReliability.CORROBORATING,
+        ),
+        (
+            DocumentType.OTHER,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "invoice.total_amount",
+            SupportingFactReliability.REVIEW_ONLY,
         ),
         (
             DocumentType.CUSTOMS_DECLARATION,

@@ -1233,6 +1233,15 @@ def _append_profile_facts(
             value=evidence.summary,
             shipment_match_status=evidence.shipment_match_status,
         )
+    for note in evidence.other_document_notes:
+        _append_dossier_fact(
+            facts,
+            seen,
+            fact_type="other_document",
+            value=note,
+            evidence_strength="corroborating",
+            usable_for=["classification"],
+        )
     for fact_type, value in (
         ("trade_name", evidence.trade_name),
         ("material_family", evidence.material_family),

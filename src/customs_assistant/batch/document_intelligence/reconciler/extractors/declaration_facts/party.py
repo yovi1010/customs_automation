@@ -190,6 +190,37 @@ class PartyFactExtractorMixin:
         r")\b",
         re.IGNORECASE,
     )
+    _FROM_TO_PARTY_RE = re.compile(
+        r"^\s*(?P<label>from|to)\s*[:\-]\s*(?P<value>.+)$",
+        re.IGNORECASE,
+    )
+    _FROM_TO_PLACE_PREFIX_RE = re.compile(
+        r"^(?:cif|fob|cfr|cip|dap|ddp|exw|fca|via|port of|place of)\b",
+        re.IGNORECASE,
+    )
+    _COMPANY_PARTY_HINT_RE = re.compile(
+        r"\b(?:ltd|limited|gmbh|inc|llc|corp|company|co\.?|"
+        r"s\.?a\.?|a\.?\s*s\.?|s\.?r\.?l\.?|"
+        r"eood|ood|sti|şti|tic|san|ith|ihr|plc)\b",
+        re.IGNORECASE,
+    )
+    _COUNTRY_NAME_HINT_RE = re.compile(
+        r"\b(?:bulgaria|turkey|germany|france|italy|spain|romania|greece|"
+        r"poland|hungary|austria|china|india|netherlands)\b",
+        re.IGNORECASE,
+    )
+    _LEGAL_SUFFIX_ONLY_RE = re.compile(
+        r"^(?:ltd|limited|gmbh|eood|ood|inc|llc|corp|plc|s\.?a\.?|a\.?\s*s\.?)\.?$",
+        re.IGNORECASE,
+    )
+    _HTML_TABLE_RE = re.compile(r"<table\b[^>]*>(.*?)</table>", re.IGNORECASE | re.DOTALL)
+    _HTML_TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
+    _HTML_CELL_RE = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.IGNORECASE | re.DOTALL)
+    _TWO_COLUMN_SPLIT_RE = re.compile(r"\s{2,}|\s*\|\s*")
+    _GOODS_TABLE_HEADER_RE = re.compile(
+        r"description of goods|commodity description|unit price|\bquantity\b|\bamount\b",
+        re.IGNORECASE,
+    )
 
     def _extract_bulgarian_customs_party_table_facts(
         self,
@@ -628,6 +659,269 @@ class PartyFactExtractorMixin:
 
         return role.replace("_", " ").title()
 
+    def _extract_two_column_party_header_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        language_codes: list[str],
+        raw_text: str = "",
+    ) -> None:
+        """Extract seller/buyer from two-column party header tables.
+
+        HTML and wide space-aligned columns are collapsed by OCR normalization,
+        so this reads the original OCR text when it is still available.
+        """
+
+        layout_text = raw_text or normalized_text
+        for left_value, right_value, left_family, right_family, excerpt, line_number in (
+            *self._two_column_parties_from_html_tables(layout_text, language_codes),
+            *self._two_column_parties_from_aligned_lines(layout_text, language_codes),
+        ):
+            self._assign_two_column_party_value(
+                bundle,
+                family=left_family,
+                value=left_value,
+                filename=filename,
+                source_type=source_type,
+                excerpt=excerpt,
+                line_number=line_number,
+                language_codes=language_codes,
+            )
+            self._assign_two_column_party_value(
+                bundle,
+                family=right_family,
+                value=right_value,
+                filename=filename,
+                source_type=source_type,
+                excerpt=excerpt,
+                line_number=line_number,
+                language_codes=language_codes,
+            )
+
+    def _two_column_parties_from_html_tables(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> list[tuple[str, str, str, str, str, int]]:
+        """Return seller/buyer pairs from 2-column HTML party tables."""
+
+        found: list[tuple[str, str, str, str, str, int]] = []
+        for table_match in self._HTML_TABLE_RE.finditer(normalized_text):
+            rows = self._html_table_rows(table_match.group(1))
+            if len(rows) < 2:
+                continue
+            header = rows[0]
+            if len(header) != 2 or self._GOODS_TABLE_HEADER_RE.search(" ".join(header)):
+                continue
+            left_family = self._party_family_for_header_text(header[0], language_codes)
+            right_family = self._party_family_for_header_text(header[1], language_codes)
+            if (
+                left_family is None
+                or right_family is None
+                or left_family == right_family
+            ):
+                continue
+            left_parts: list[str] = []
+            right_parts: list[str] = []
+            for row in rows[1:]:
+                if self._GOODS_TABLE_HEADER_RE.search(" ".join(row)):
+                    break
+                padded = row + [""] * (2 - len(row))
+                left_cell, right_cell = padded[0], padded[1]
+                if not left_cell and not right_cell:
+                    break
+                if left_cell:
+                    left_parts.append(left_cell)
+                if right_cell:
+                    right_parts.append(right_cell)
+            left_value = " ".join(left_parts).strip()
+            right_value = " ".join(right_parts).strip()
+            if not left_value or not right_value:
+                continue
+            line_number = normalized_text[: table_match.start()].count("\n") + 1
+            excerpt = f"{header[0]} | {header[1]}"
+            found.append(
+                (left_value, right_value, left_family, right_family, excerpt, line_number)
+            )
+        return found
+
+    def _html_table_rows(self, table_html: str) -> list[list[str]]:
+        """Return cleaned HTML table rows from a table inner HTML fragment."""
+
+        rows: list[list[str]] = []
+        for row_match in self._HTML_TR_RE.finditer(table_html):
+            cells = [
+                self._clean_table_cell(cell)
+                for cell in self._HTML_CELL_RE.findall(row_match.group(1))
+            ]
+            if any(cells):
+                rows.append(cells)
+        return rows
+
+    def _two_column_parties_from_aligned_lines(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> list[tuple[str, str, str, str, str, int]]:
+        """Return seller/buyer pairs from space- or pipe-aligned party headers."""
+
+        found: list[tuple[str, str, str, str, str, int]] = []
+        lines = [line.rstrip() for line in normalized_text.splitlines()]
+        index = 0
+        while index < len(lines):
+            split_header = self._split_two_column_line(lines[index])
+            if split_header is None:
+                index += 1
+                continue
+            left_family = self._party_family_for_header_text(split_header[0], language_codes)
+            right_family = self._party_family_for_header_text(split_header[1], language_codes)
+            if (
+                left_family is None
+                or right_family is None
+                or left_family == right_family
+            ):
+                index += 1
+                continue
+            left_parts: list[str] = []
+            right_parts: list[str] = []
+            cursor = index + 1
+            while cursor < len(lines):
+                stripped = lines[cursor].strip()
+                if not stripped:
+                    break
+                if self._GOODS_TABLE_HEADER_RE.search(stripped):
+                    break
+                if self._party_block_should_stop(stripped, language_codes) and (
+                    self._split_two_column_line(stripped) is None
+                ):
+                    break
+                split_row = self._split_two_column_line(stripped)
+                if split_row is None:
+                    break
+                left_parts.append(split_row[0])
+                right_parts.append(split_row[1])
+                cursor += 1
+            left_value = " ".join(left_parts).strip()
+            right_value = " ".join(right_parts).strip()
+            if left_value and right_value:
+                found.append(
+                    (
+                        left_value,
+                        right_value,
+                        left_family,
+                        right_family,
+                        lines[index].strip(),
+                        index + 1,
+                    )
+                )
+            index = max(cursor, index + 1)
+        return found
+
+    def _split_two_column_line(self, line: str) -> tuple[str, str] | None:
+        """Split a line into two columns using pipes or wide spacing."""
+
+        stripped = line.strip().strip("|")
+        if not stripped or re.fullmatch(r"[:\-| ]+", stripped):
+            return None
+        parts = [part.strip() for part in self._TWO_COLUMN_SPLIT_RE.split(stripped) if part.strip()]
+        if len(parts) != 2:
+            return None
+        return parts[0], parts[1]
+
+    def _party_family_for_header_text(
+        self,
+        text: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return seller/buyer family for a two-column header cell, if unambiguous."""
+
+        has_seller = self._line_has_any_label(text, self._seller_family_labels(language_codes))
+        has_buyer = self._line_has_any_label(text, self._buyer_family_labels(language_codes))
+        if has_seller and has_buyer:
+            return None
+        if has_seller:
+            return "seller"
+        if has_buyer:
+            return "buyer"
+        return None
+
+    def _seller_family_labels(self, language_codes: list[str]) -> list[str]:
+        """Return labels that identify the consignor/seller column."""
+
+        return [
+            *party_aliases(language_codes, "seller"),
+            *party_aliases(language_codes, "exporter"),
+            *party_aliases(language_codes, "shipper"),
+            *self._CMR_PARTY_ALIASES.get("shipper", ()),
+        ]
+
+    def _buyer_family_labels(self, language_codes: list[str]) -> list[str]:
+        """Return labels that identify the consignee/buyer column."""
+
+        return [
+            *party_aliases(language_codes, "buyer"),
+            *party_aliases(language_codes, "importer"),
+            *party_aliases(language_codes, "consignee"),
+            *self._CMR_PARTY_ALIASES.get("consignee", ()),
+        ]
+
+    def _line_has_both_party_families(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether a line labels both counterparty families."""
+
+        return self._line_has_any_label(
+            line, self._seller_family_labels(language_codes)
+        ) and self._line_has_any_label(line, self._buyer_family_labels(language_codes))
+
+    def _assign_two_column_party_value(
+        self,
+        bundle: DeclarationFactBundle,
+        *,
+        family: str,
+        value: str,
+        filename: str,
+        source_type: str,
+        excerpt: str,
+        line_number: int,
+        language_codes: list[str],
+    ) -> None:
+        """Set seller or buyer from a two-column party table when empty."""
+
+        cleaned = re.sub(r"\s+", " ", value).strip(" ,.;:-")
+        if not cleaned or self._is_party_label_fragment(cleaned, language_codes):
+            return
+        if self._PARTY_VALUE_REJECT_RE.search(cleaned):
+            return
+        role: PartyRoleName = "seller" if family == "seller" else "buyer"
+        existing = getattr(bundle.parties, role)
+        if existing is not None and not self._party_fact_needs_block_value(existing):
+            return
+        display_label = "Seller" if role == "seller" else "Buyer"
+        setattr(
+            bundle.parties,
+            role,
+            self._make_declaration_fact(
+                key=f"party.{role}",
+                category=DeclarationFactCategory.PARTY,
+                value=cleaned[:220],
+                label=display_label,
+                filename=filename,
+                source_type=source_type,
+                line=excerpt,
+                line_number=line_number,
+                confidence=min(reconciler_confidence("party_fact"), 0.8),
+                material=True,
+                requires_confirmation=True,
+                notes="Extracted from a two-column party header; review before declaration use.",
+            ),
+        )
+
     def _extract_multiline_party_declaration_facts(
         self,
         bundle: DeclarationFactBundle,
@@ -651,6 +945,8 @@ class PartyFactExtractorMixin:
         )
         for index, line in enumerate(lines):
             if not line:
+                continue
+            if self._line_has_both_party_families(line, language_codes):
                 continue
             for attr, display_label in party_labels:
                 existing = getattr(bundle.parties, attr)
@@ -687,11 +983,12 @@ class PartyFactExtractorMixin:
         """Return whether a party fact is only a section-word artifact."""
 
         value = str(fact.value or "").strip().casefold()
+        compact = re.sub(r"\s+", " ", str(fact.value or "")).strip(" .,")
         return value in {"", "party", "to party", "bill to party", "ship to party"} or (
             self._is_party_label_fragment(value, ["en"])
         ) or bool(self._PARTY_VALUE_REJECT_RE.search(str(fact.value or ""))) or bool(
             self._PARTY_VAT_ONLY_RE.fullmatch(str(fact.value or "").strip())
-        )
+        ) or bool(self._LEGAL_SUFFIX_ONLY_RE.fullmatch(compact))
 
     def _party_fact_needs_counterparty_replacement(self, fact: DeclarationFact | None) -> bool:
         """Return whether an invoice seller/buyer fact should yield to a stronger alias."""
@@ -1349,6 +1646,14 @@ class PartyFactExtractorMixin:
     ) -> None:
         """Extract party facts from labelled lines."""
 
+        self._extract_addressed_from_to_party_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+            language_codes=language_codes,
+        )
         party_labels: tuple[tuple[PartyRoleName, str], ...] = (
             ("seller", "Seller"),
             ("buyer", "Buyer"),
@@ -1393,6 +1698,78 @@ class PartyFactExtractorMixin:
                     requires_confirmation=True,
                 ),
             )
+
+    def _extract_addressed_from_to_party_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        line: str,
+        *,
+        filename: str,
+        source_type: str,
+        line_number: int,
+        language_codes: list[str],
+    ) -> None:
+        """Extract seller/buyer from invoice FROM:/TO: address lines."""
+
+        match = self._FROM_TO_PARTY_RE.match(line)
+        if match is None:
+            return
+        role: PartyRoleName = "seller" if match.group("label").casefold() == "from" else "buyer"
+        value = re.sub(r"\s+", " ", match.group("value")).strip(" ,.;:-")
+        value = self._strip_party_caption_prefix(value)
+        if not self._from_to_party_value_is_usable(value, language_codes):
+            return
+        existing = getattr(bundle.parties, role)
+        if existing is not None and not self._party_fact_needs_block_value(existing):
+            return
+        display_label = "Seller" if role == "seller" else "Buyer"
+        setattr(
+            bundle.parties,
+            role,
+            self._make_declaration_fact(
+                key=f"party.{role}",
+                category=DeclarationFactCategory.PARTY,
+                value=value,
+                label=display_label,
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=min(reconciler_confidence("party_fact"), 0.78),
+                material=True,
+                requires_confirmation=True,
+                notes="Extracted from a FROM:/TO: address line; review before declaration use.",
+            ),
+        )
+
+    def _from_to_party_value_is_usable(
+        self,
+        value: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether a FROM:/TO: tail looks like a company, not a place."""
+
+        if not value:
+            return False
+        if self._is_party_label_fragment(value, language_codes):
+            return False
+        if self._PARTY_VALUE_REJECT_RE.search(value):
+            return False
+        if self._PARTY_VAT_ONLY_RE.fullmatch(value):
+            return False
+        if self._LEGAL_SUFFIX_ONLY_RE.fullmatch(value.strip(" .,")):
+            return False
+        if self._FROM_TO_PLACE_PREFIX_RE.search(value):
+            return False
+        if self._CERTIFICATE_INSTRUCTION_CELL_RE.search(value):
+            return False
+        words = [token for token in re.split(r"[\s,;/]+", value) if token]
+        if len(words) < 2:
+            return False
+        has_company_hint = bool(self._COMPANY_PARTY_HINT_RE.search(value))
+        if self._COUNTRY_NAME_HINT_RE.search(value) and not has_company_hint:
+            return False
+        return has_company_hint or self._looks_like_party_address_text(value)
 
     def _is_party_label_fragment(
         self,

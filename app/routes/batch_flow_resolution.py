@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from app.pages.batch_flow.diffs import DRAFT_DEFERRED_MISSING_FIELD_KEYS
 from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     _FIELD_SPECS,
@@ -165,9 +166,9 @@ def flow_visible_diffs_resolved(job: BatchJob) -> bool:
 
     Mismatches need a picked value. Required missing fields (origin, or
     logistics mass/packages when the packet has no commercial quantity) need a
-    typed value. Optional missing logistics cards are informational. Unknown
-    document role cards are gated separately until the reviewer picks ignore
-    or support.
+    typed value. Missing seller/buyer can be typed on the draft. Optional
+    missing logistics cards are informational. Unknown document role cards are
+    gated separately until the reviewer picks ignore or support.
     """
 
     matrix = comparison_matrix_for_job(job)
@@ -175,9 +176,12 @@ def flow_visible_diffs_resolved(job: BatchJob) -> bool:
         status = str(getattr(getattr(field, "status", None), "value", "") or getattr(field, "status", "") or "")
         selected = str(getattr(field, "selected_value", "") or "").strip()
         required = bool(getattr(field, "required", True))
+        field_key = str(getattr(field, "field_key", "") or "")
         if status == "mismatch" and not selected:
             return False
         if status == "missing" and required and not selected:
+            if field_key in DRAFT_DEFERRED_MISSING_FIELD_KEYS:
+                continue
             return False
     return True
 

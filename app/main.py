@@ -1997,6 +1997,33 @@ def _publish_scan_fact_preview(job_id: str, bundle: DocumentBundle) -> None:
         _packet_fact_preview[token] = bundle.model_copy(deep=True)
 
 
+def cached_scan_triage_types(
+    file_ids: tuple[int, ...] | list[int],
+) -> dict[int, str]:
+    """Return majority OCR-triage types for Scan confirm, keyed by file id."""
+
+    chosen: dict[int, str] = {}
+    for raw_id in file_ids:
+        try:
+            file_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        triage = _triage_cache.get(file_id)
+        if triage is None:
+            continue
+        types = [
+            str(getattr(getattr(decision, "document_type", None), "value", "") or "")
+            for decision in (getattr(triage, "groups", None) or getattr(triage, "page_decisions", None) or ())
+        ]
+        types = [value for value in types if value]
+        if not types:
+            continue
+        majority = Counter(types).most_common(1)[0][0]
+        if majority and majority != "unknown":
+            chosen[file_id] = majority
+    return chosen
+
+
 def cached_scan_preview_bundles(
     file_ids: tuple[int, ...] | list[int],
     job_id: str = "",

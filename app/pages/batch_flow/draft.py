@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 
 from fasthtml.common import (
     H1,
@@ -261,11 +262,91 @@ def _measure_chip(
     )
 
 
+def _line_measure_chip(
+    job_id: str,
+    line_number: int,
+    field: str,
+    value: str,
+    meta: str,
+) -> object:
+    return Div(
+        _goods_input(
+            job_id,
+            line_number,
+            field,
+            value,
+            extra_cls="flow-mono flow-measure-value",
+        ),
+        Span(meta or "\u00a0", cls="flow-chip-meta"),
+        cls="flow-cell-chip flow-measure-chip",
+    )
+
+
+def _line_measure_meta(item: object, displayed: str) -> str:
+    if not str(displayed or "").strip():
+        return ""
+    refs = list(getattr(item, "source_provenance", None) or [])
+    if refs:
+        source = str(getattr(refs[0], "source_document", "") or "")
+        if source:
+            return _document_chip_meta(source)
+    return t("flow.draft_chip_origin_meta")
+
+
 def _money(value: object) -> str:
     try:
         return f"{float(value):,.2f}".replace(",", " ")
     except (TypeError, ValueError):
         return "—"
+
+
+def _as_decimal(value: object) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, Decimal):
+        return value
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _rate_text(rate: object) -> str:
+    amount = _as_decimal(rate)
+    if amount is None:
+        return ""
+    text = format(amount.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _line_valuation_worksheet(item: object, worksheet: object | None) -> object | None:
+    line_ws = getattr(item, "declaration_valuation_worksheet", None)
+    if line_ws is not None:
+        return line_ws
+    lines = list(getattr(worksheet, "lines", None) or ())
+    line_id = str(getattr(item, "line_id", "") or "")
+    if line_id:
+        for candidate in lines:
+            if str(getattr(candidate, "line_id", "") or "") == line_id:
+                return candidate
+    if len(lines) == 1:
+        return lines[0]
+    return None
+
+
+def _customs_display_currency(item: object, *, worksheet: object | None = None) -> str:
+    line_ws = _line_valuation_worksheet(item, worksheet)
+    result = getattr(line_ws, "valuation_result", None)
+    currency = str(getattr(result, "currency", "") or "").strip().upper()
+    if currency:
+        return currency
+    conversion = getattr(line_ws, "currency_conversion", None)
+    target = str(getattr(conversion, "target_currency", "") or "").strip().upper()
+    if target:
+        return target
+    return str(getattr(item, "currency", "") or "EUR").strip().upper() or "EUR"
 
 
 def _draft_input(
@@ -840,6 +921,7 @@ def _line_row(
     matrix: object,
     reviewed_values: dict[str, str],
     job: object | None = None,
+    worksheet: object | None = None,
 ) -> object:
     line_number = int(getattr(item, "line_number", 0) or 0)
     quantity = getattr(item, "quantity", None)
@@ -851,11 +933,11 @@ def _line_row(
         or "—"
     )
     customs_value = getattr(item, "customs_value", None)
-    currency = str(getattr(item, "currency", "") or "EUR")
-    packages = _display_value(matrix, reviewed_values, "package.package_count")
-    net = _display_value(matrix, reviewed_values, "package.net_weight")
+    currency = _customs_display_currency(item, worksheet=worksheet)
+    packages = str(getattr(item, "package_count", "") or "").strip()
+    net = str(getattr(item, "net_mass", "") or "").strip()
     net_display = net or quantity_text
-    gross = _display_value(matrix, reviewed_values, "package.gross_weight")
+    gross = str(getattr(item, "gross_mass", "") or "").strip()
     origin_meta = _field_chip_meta(
         field_key="country.origin_country",
         displayed=origin,
@@ -864,31 +946,9 @@ def _line_row(
         job=job,
         item=item,
     )
-    packages_meta = _field_chip_meta(
-        field_key="package.package_count",
-        displayed=packages,
-        matrix=matrix,
-        reviewed_values=reviewed_values,
-        job=job,
-        item=item,
-    )
-    net_meta = _field_chip_meta(
-        field_key="package.net_weight",
-        displayed=net_display,
-        matrix=matrix,
-        reviewed_values=reviewed_values,
-        job=job,
-        item=item,
-        fallback_extracted=bool(net_display) and not net,
-    )
-    gross_meta = _field_chip_meta(
-        field_key="package.gross_weight",
-        displayed=gross,
-        matrix=matrix,
-        reviewed_values=reviewed_values,
-        job=job,
-        item=item,
-    )
+    packages_meta = _line_measure_meta(item, packages)
+    net_meta = _line_measure_meta(item, net_display)
+    gross_meta = _line_measure_meta(item, gross)
     confirmed = bool(getattr(item, "classification_candidate_confirmed", False))
     taric_chip_cls = "flow-cell-chip" + (" is-seen" if confirmed else "")
     description = str(getattr(item, "description", "") or "")
@@ -904,15 +964,15 @@ def _line_row(
             )
         ),
         Td(
-            _measure_chip(job_id, "package.package_count", packages, packages_meta),
+            _line_measure_chip(job_id, line_number, "package_count", packages, packages_meta),
             cls="flow-num",
         ),
         Td(
-            _measure_chip(job_id, "package.net_weight", net_display, net_meta),
+            _line_measure_chip(job_id, line_number, "net_mass", net_display, net_meta),
             cls="flow-num",
         ),
         Td(
-            _measure_chip(job_id, "package.gross_weight", gross, gross_meta),
+            _line_measure_chip(job_id, line_number, "gross_mass", gross, gross_meta),
             cls="flow-num",
         ),
         Td(
@@ -1369,6 +1429,7 @@ def render_flow_draft_body(
                         matrix=matrix,
                         reviewed_values=values,
                         job=job,
+                        worksheet=worksheet,
                     )
                     for item in items
                 )
@@ -1814,34 +1875,117 @@ def render_value_sheet(
 
     line_number = int(getattr(item, "line_number", 0) or 0)
     form_id = f"flow-sheet-form-value-{line_number}"
-    currency = str(getattr(item, "currency", "") or "EUR")
+    invoice_currency = str(getattr(item, "currency", "") or "EUR").strip().upper() or "EUR"
+    customs_currency = _customs_display_currency(item, worksheet=worksheet)
     customs_value = getattr(item, "customs_value", None)
     invoice_value = getattr(item, "invoice_value", None)
     shipment = getattr(worksheet, "shipment", None)
     freight = getattr(shipment, "freight_to_eu_border", None) if shipment else None
     insurance = getattr(shipment, "insurance_cost", None) if shipment else None
     incoterm = str(getattr(shipment, "incoterm", "") or "").strip().upper()
+    line_ws = _line_valuation_worksheet(item, worksheet)
+    conversion = getattr(line_ws, "currency_conversion", None)
+    rate = _as_decimal(getattr(conversion, "exchange_rate", None))
+    source_currency = str(getattr(conversion, "source_currency", "") or invoice_currency).strip().upper()
+    target_currency = str(getattr(conversion, "target_currency", "") or customs_currency).strip().upper()
+    needs_fx = source_currency != target_currency and source_currency != "EUR"
+    invoice_eur = None
+    if needs_fx and invoice_value is not None and rate is not None:
+        invoice_eur = _as_decimal(invoice_value) * rate
+    elif not needs_fx:
+        invoice_eur = _as_decimal(invoice_value)
 
-    def ledger_row(label: str, value: object, *, op: str = "", total: bool = False) -> object:
+    def _convert_adjustment(value: object) -> object:
+        amount = _as_decimal(value)
+        if amount is None:
+            return 0
+        if needs_fx and rate is not None:
+            return amount * rate
+        return amount
+
+    freight_eur = _convert_adjustment(freight)
+    insurance_eur = _convert_adjustment(insurance)
+
+    def ledger_row(
+        label: str,
+        value: object,
+        *,
+        op: str = "",
+        total: bool = False,
+        currency: str = "",
+    ) -> object:
+        amount = _money(value)
+        shown = f"{currency} {amount}".strip() if currency else amount
         return Div(
             Span(label),
-            Span(Span(op, cls="op") if op else None, _money(value)),
+            Span(Span(op, cls="op") if op else None, shown),
             cls=f"flow-ledger-row{' is-total' if total else ''}",
         )
 
-    ledger = Div(
-        ledger_row(t("flow.sheet_value_invoice"), invoice_value),
-        ledger_row(t("flow.sheet_value_freight"), freight or 0, op="+"),
-        ledger_row(t("flow.sheet_value_insurance"), insurance or 0, op="+"),
-        ledger_row(t("flow.sheet_value_total"), customs_value, total=True),
-        cls="flow-ledger",
-    )
+    ledger_rows: list[object] = [
+        ledger_row(
+            f"{t('flow.sheet_value_invoice')} ({invoice_currency})",
+            invoice_value,
+            currency=invoice_currency,
+        )
+    ]
     extra: list[object] = []
+    if needs_fx:
+        rate_label = _rate_text(rate) if rate is not None else "—"
+        source_label = str(getattr(conversion, "source", "") or "").strip()
+        rate_date = getattr(conversion, "invoice_date", None)
+        date_text = rate_date.isoformat() if hasattr(rate_date, "isoformat") else str(rate_date or "")
+        if source_label and date_text:
+            conversion_label = t("flow.sheet_value_conversion_dated").format(
+                source=source_currency,
+                target=target_currency or "EUR",
+                rate=rate_label,
+                source_label=source_label,
+                date=date_text,
+            )
+        else:
+            conversion_label = t("flow.sheet_value_conversion").format(
+                source=source_currency,
+                target=target_currency or "EUR",
+                rate=rate_label,
+            )
+        ledger_rows.append(
+            Div(
+                Span(conversion_label),
+                Span(""),
+                cls="flow-ledger-row",
+            )
+        )
+        ledger_rows.append(
+            ledger_row(t("flow.sheet_value_invoice_eur"), invoice_eur, currency="EUR")
+        )
+        if rate is None:
+            extra.append(
+                P(
+                    t("batch.valuation_note_exchange_rate_missing"),
+                    cls="flow-muted",
+                    style="font-size:12px",
+                )
+            )
+    ledger_rows.extend(
+        [
+            ledger_row(t("flow.sheet_value_freight"), freight_eur, op="+", currency="EUR"),
+            ledger_row(t("flow.sheet_value_insurance"), insurance_eur, op="+", currency="EUR"),
+            ledger_row(
+                t("flow.sheet_value_total"),
+                customs_value,
+                total=True,
+                currency=customs_currency,
+            ),
+        ]
+    )
+    ledger = Div(*ledger_rows, cls="flow-ledger")
     breakdown = getattr(item, "duty_breakdown", None)
     if breakdown:
         extra.append(P(str(breakdown), cls="flow-muted", style="font-size:12px"))
 
     method_text = incoterm or t("flow.sheet_value_method_transaction")
+    note = t("flow.sheet_value_note_fx") if needs_fx else t("flow.sheet_value_note")
     body: list[object] = [
         Div(
             Div(t("flow.sheet_value_method"), cls="flow-label"),
@@ -1886,10 +2030,10 @@ def render_value_sheet(
         badge=t("flow.sheet_value_badge"),
         title=t("flow.sheet_value_title"),
         stats=Div(
-            f"{currency} {_money(customs_value)}",
+            f"{customs_currency} {_money(customs_value)}",
             style="font-size:20px;font-weight:700;color:#0F172A",
         ),
-        snippet=_short_snippet(t("flow.sheet_value_note")),
+        snippet=_short_snippet(note),
         body=body,
         form_id=form_id,
         footer=footer,

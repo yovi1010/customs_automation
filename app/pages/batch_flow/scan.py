@@ -72,9 +72,13 @@ FLOW_SCAN_TYPE_VALUES: tuple[str, ...] = (
     "packing_list",
     "cmr",
     "bill_of_lading",
+    "notice_of_arrival",
+    "insurance_certificate",
     "atr_movement_certificate",
     "certificate_of_origin",
     "certificate_of_analysis",
+    "certificate_of_quality",
+    "health_certificate",
     "inspection_certificate",
     "other",
     "unknown",
@@ -147,19 +151,26 @@ _SPECIFIC_LABELS: dict[str, dict[str, str]] = {
 
 # Filename tokens used only as a display hint until packet triage assigns a type.
 _FILENAME_TYPE_HINTS: tuple[tuple[str, str], ...] = (
+    ("certificate_of_analysis", "certificate_of_analysis"),
+    ("certificate_of_quality", "certificate_of_quality"),
     ("certificate_of_origin", "certificate_of_origin"),
     ("certificat_origin", "certificate_of_origin"),
+    ("health_certificate", "health_certificate"),
     ("inspection_certificate", "inspection_certificate"),
+    ("notice_of_arrival", "notice_of_arrival"),
     ("commercial_invoice", "commercial_invoice"),
     ("packing_list", "packing_list"),
     ("bill_of_landing", "bill_of_lading"),
     ("bill_of_lading", "bill_of_lading"),
     ("proforma", "proforma_invoice"),
+    ("insurance_certificate", "insurance_certificate"),
     ("a_tr", "atr_movement_certificate"),
     ("atr", "atr_movement_certificate"),
     ("cmr", "cmr"),
     ("service_invoice", "service_invoice"),
     ("custom_import_inv", "service_invoice"),
+    ("insurance", "insurance_certificate"),
+    ("noa", "notice_of_arrival"),
 )
 
 
@@ -1101,6 +1112,17 @@ def build_scan_view(
     )
 
 
+def scan_type_field_name(*, file_id: int | None = None, document_id: str = "") -> str:
+    """Return the unique Scan type field name for one uploaded file."""
+
+    if file_id is not None:
+        return f"document_type_{file_id}"
+    token = str(document_id or "").strip()
+    if token:
+        return f"document_type_{token}"
+    return "document_type"
+
+
 def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
     tone = "warn" if row.is_unknown or row.type_value == "unknown" else (
         "info" if row.is_primary else "muted"
@@ -1112,9 +1134,12 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
         if value == selected_type:
             option_attrs["selected"] = True
         options.append(Option(document_type_label(value), **option_attrs))
+    field_name = scan_type_field_name(file_id=row.file_id, document_id=row.document_id)
     attrs: dict[str, object] = {
-        "name": "document_type",
+        "name": field_name,
+        "id": field_name,
         "cls": f"flow-type-select is-{tone}",
+        "autocomplete": "off",
     }
     type_busy = view.reextracting or view.phase in {"finalizing", "deciding"}
     if type_busy or row.file_id is None:
@@ -1126,6 +1151,7 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
                     f"/batch/flow/{view.job_id}/document/{row.document_id}/type"
                 ),
                 "hx_trigger": "change",
+                "hx_include": "this",
                 **flow_scan_panel_swap_attrs(),
                 **flow_scan_panel_sync_attrs(),
             }
@@ -1135,6 +1161,7 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
             {
                 "hx_post": f"/batch/flow/file/{row.file_id}/type",
                 "hx_trigger": "change",
+                "hx_include": "this",
                 **flow_scan_panel_swap_attrs(),
                 **flow_scan_panel_sync_attrs(),
             }

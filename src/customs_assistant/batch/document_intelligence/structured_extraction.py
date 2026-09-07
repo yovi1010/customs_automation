@@ -1755,7 +1755,7 @@ class DocumentObjectExtractionAgent:
             append_field("invoice.invoice_date", invoice_date, line, 0.93)
             seller = self._label_tail(line, ("seller", "shipper-exporter", "shipper exporter", "exporter"))
             append_field("party.seller", seller, line, 0.9)
-            buyer = self._label_tail(line, ("buyer / consignee", "buyer", "consignee", "sold to"))
+            buyer = self._label_tail(line, ("buyer / consignee", "buyer", "consignee", "sold to", "messrs"))
             append_field("party.buyer", buyer, line, 0.9)
             currency = self._label_tail(line, ("currency",))
             if currency:

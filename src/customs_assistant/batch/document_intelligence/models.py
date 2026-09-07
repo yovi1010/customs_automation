@@ -498,6 +498,7 @@ _TECHNICAL_GOODS_DETAIL_TYPES = {
     DocumentType.INSPECTION_CERTIFICATE,
     DocumentType.HEALTH_CERTIFICATE,
     DocumentType.TECHNICAL_SHEET,
+    DocumentType.OTHER,
 }
 _TECHNICAL_REVIEW_ONLY_FIELD_PREFIXES = (
     "invoice.",
@@ -971,8 +972,8 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
         usable_for=_REVIEW_ONLY_USES,
     ),
     DocumentType.OTHER: DocumentEvidencePolicy(
-        legal_function="notification_audit",
-        usable_for=_REVIEW_ONLY_USES,
+        legal_function="reviewer_other_goods_context",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
     ),
     DocumentType.UNKNOWN: DocumentEvidencePolicy(
         legal_function="unknown",
@@ -1149,7 +1150,6 @@ _AUDIT_ONLY_DOCUMENT_TYPES = {
     DocumentType.TRANSIT_DECLARATION,
     DocumentType.TRANSIT_ITEM_LIST,
     DocumentType.PAYMENT_ORDER,
-    DocumentType.OTHER,
 }
 _IGNORED_DOCUMENT_TYPES = {
     DocumentType.RULES_OR_GUIDANCE,
@@ -6015,6 +6015,14 @@ class InsuranceAmountSemanticLevel(StrEnum):
     PREMIUM_OR_COST = "premium_or_cost"
 
 
+class InsuranceCoverageStatus(StrEnum):
+    """Whether an insurance document states coverage or a not-insured declaration."""
+
+    COVERED = "covered"
+    NOT_INSURED = "not_insured"
+    UNKNOWN = "unknown"
+
+
 class InsuranceInclusionDecision(StrEnum):
     """Human-reviewed treatment of an insurance premium in valuation."""
 
@@ -6065,6 +6073,7 @@ class InsuranceEvidence(BaseModel):
 
     insured_value: InsuranceMonetaryFact | None = None
     premium_or_cost: InsuranceMonetaryFact | None = None
+    coverage_status: InsuranceCoverageStatus = InsuranceCoverageStatus.UNKNOWN
     coverage_start: EvidenceFact | None = None
     invoice_reference: EvidenceFact | None = None
     shipment_reference: EvidenceFact | None = None

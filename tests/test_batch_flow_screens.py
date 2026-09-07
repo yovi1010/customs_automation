@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -36,11 +39,14 @@ from app.pages.batch_flow.routes import (
     _auto_confirm_and_start,
     _draft_body,
     _effective_type_overlays,
+    _export_modal,
     _htmx_redirect,
     _job_error_is_blocking,
     _localize_job_error,
+    _posted_scan_document_type,
     _scan_continue_redirect,
     _scan_view,
+    _seed_scan_file_types,
     _type_overrides,
     _unknown_document_cards,
 )
@@ -56,6 +62,7 @@ from app.pages.batch_flow.scan import (
     render_flow_scan_page,
     render_scan_list_panel,
     scan_completed_files_have_types,
+    scan_type_field_name,
     split_scan_facts,
     source_filename,
 )
@@ -64,6 +71,7 @@ from app.pages.batch_flow.upload import render_flow_upload_page
 from app.routes.batch_flow_resolution import (
     apply_diff_value_pick,
     changed_scan_type_overrides,
+    flow_visible_diffs_resolved,
 )
 from app.routes.batch_review_surface import (
     append_packet_review_command,
@@ -104,6 +112,7 @@ from customs_assistant.batch.duty_treatment import (
     EU_TR_CUSTOMS_UNION_ATR,
 )
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.misv.bg415a.field_catalog import get_bg415a_field_catalog
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
 
@@ -1154,6 +1163,12 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
         currency="EUR",
         quantity=23375,
         unit="KGS",
+        package_count="935",
+        net_mass="23375 KGS",
+        gross_mass="23923 KGS",
+        source_provenance=[
+            EvidenceProvenance(source_document="invoice.pdf", field_path="goods.description"),
+        ],
         status=ItemStatus.SUCCESS,
     )
     matrix = _matrix(
@@ -1214,7 +1229,11 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
     assert "flow-cell-plain" not in html
     assert "flow-source-hint" not in html
     assert "from invoice" in html
-    assert "from packing list" in html
+    assert 'hx-post="/batch/flow/job-draft/line/1/goods"' in html
+    assert '"field": "package_count"' in html
+    assert '"field": "net_mass"' in html
+    assert '"field": "gross_mass"' in html
+    assert '"field_key": "package.package_count"' not in html.split("<table", 1)[-1]
     assert "From A.TR" in html
     assert 'placeholder="Packages"' not in html
     assert 'placeholder="Gross"' not in html
@@ -1620,6 +1639,26 @@ def test_scan_inspection_certificate_is_a_dropdown_type() -> None:
     set_lang("en")
     assert "inspection_certificate" in FLOW_SCAN_TYPE_VALUES
     assert document_type_label("inspection_certificate") == "Inspection certificate"
+
+
+def test_scan_dropdown_includes_packet_certificate_types() -> None:
+    """Health, insurance, quality, and NOA must be selectable before Other."""
+
+    set_lang("en")
+    for value in (
+        "insurance_certificate",
+        "health_certificate",
+        "certificate_of_quality",
+        "notice_of_arrival",
+        "certificate_of_analysis",
+    ):
+        assert value in FLOW_SCAN_TYPE_VALUES
+        assert FLOW_SCAN_TYPE_VALUES.index(value) < FLOW_SCAN_TYPE_VALUES.index("other")
+    assert FLOW_SCAN_TYPE_VALUES[-2:] == ("other", "unknown")
+    assert document_type_label("health_certificate") == "Health certificate"
+    assert document_type_label("insurance_certificate") == "Insurance certificate"
+    set_lang("bg")
+    assert document_type_label("health_certificate") == "Здравен сертификат"
 
 
 def test_scan_other_type_lets_uncertain_files_continue() -> None:
@@ -3021,6 +3060,99 @@ def test_scan_filename_hints_avoid_default_invoice_dropdown() -> None:
     assert " disabled" in continue_btn or 'disabled="True"' in continue_btn
 
 
+def test_scan_filename_hints_cover_health_insurance_analysis_quality_and_noa() -> None:
+    """Packet filenames that OCR already knows must not fall through to Undetermined."""
+
+    set_lang("en")
+    view = build_scan_view(
+        ocr_files=(
+            (1, "HEALTH CERTIFICATE.pdf", "completed", False),
+            (2, "INSURANCE.pdf", "completed", False),
+            (3, "CERTIFICATE OF ANALYSIS.pdf", "completed", False),
+            (4, "CERTIFICATE OF QUALITY.pdf", "completed", False),
+            (5, "NOA-TOMRIZ PHO ACID 25MT.pdf", "completed", False),
+            (6, "NOTICE OF ARRIVAL.pdf", "completed", False),
+        ),
+        job=None,
+        matrix=None,
+    )
+    by_name = {row.filename: row for row in view.documents}
+    assert by_name["HEALTH CERTIFICATE.pdf"].type_value == "health_certificate"
+    assert by_name["INSURANCE.pdf"].type_value == "insurance_certificate"
+    assert by_name["CERTIFICATE OF ANALYSIS.pdf"].type_value == "certificate_of_analysis"
+    assert by_name["CERTIFICATE OF QUALITY.pdf"].type_value == "certificate_of_quality"
+    assert by_name["NOA-TOMRIZ PHO ACID 25MT.pdf"].type_value == "notice_of_arrival"
+    assert by_name["NOTICE OF ARRIVAL.pdf"].type_value == "notice_of_arrival"
+    html = to_xml(render_flow_scan_page(view))
+    assert 'name="document_type_1"' in html
+    assert 'name="document_type_2"' in html
+    assert 'hx-include="this"' in html
+    assert 'autocomplete="off"' in html
+    assert not re.search(r'name="document_type"(?!_)', html)
+
+
+def test_seed_scan_file_types_prefers_triage_over_filename_hints() -> None:
+    """OCR triage seeds Scan before filename tokens, and reviewer overlay still wins."""
+
+    seeded = _seed_scan_file_types(
+        {},
+        ((1, "commercial_invoice.pdf", "completed", False),),
+        triage_types={1: "insurance_certificate"},
+    )
+    assert seeded[1] == "insurance_certificate"
+
+    reviewer_session = {"flow_scan_file_types": {"1": "other"}}
+    seeded_overlay = _seed_scan_file_types(
+        reviewer_session,
+        ((1, "INSURANCE.pdf", "completed", False),),
+        triage_types={1: "insurance_certificate"},
+    )
+    assert seeded_overlay[1] == "other"
+
+
+def test_cached_scan_triage_types_majority_skips_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scan reads majority OCR-triage types without importing cache internals."""
+
+    import app.main as app_main
+
+    cache: dict[int, object] = {
+        8: SimpleNamespace(
+            groups=(
+                SimpleNamespace(document_type=SimpleNamespace(value="insurance_certificate")),
+                SimpleNamespace(document_type=SimpleNamespace(value="unknown")),
+            )
+        ),
+        9: SimpleNamespace(
+            groups=(SimpleNamespace(document_type=SimpleNamespace(value="unknown")),)
+        ),
+    }
+    monkeypatch.setattr(app_main, "_triage_cache", cache)
+    assert app_main.cached_scan_triage_types((8, 9)) == {8: "insurance_certificate"}
+
+
+def test_posted_scan_document_type_reads_unique_field_not_first_wins() -> None:
+    """A multi-row POST must apply only the triggering file's unique field."""
+
+    from starlette.datastructures import FormData
+
+    form = FormData(
+        [
+            ("document_type", "commercial_invoice"),
+            ("document_type_1", "commercial_invoice"),
+            ("document_type_2", "health_certificate"),
+            ("document_type_7", "other"),
+            ("document_type_9", "certificate_of_origin"),
+        ]
+    )
+    assert _posted_scan_document_type(form, file_id=7) == "other"
+    assert _posted_scan_document_type(form, file_id=2) == "health_certificate"
+    legacy = FormData([("document_type", "inspection_certificate")])
+    assert _posted_scan_document_type(legacy, file_id=4) == "inspection_certificate"
+    assert scan_type_field_name(file_id=7) == "document_type_7"
+
+
 def test_scan_type_select_waits_for_classification() -> None:
     """OCR-complete rows show a type dropdown and do not default to commercial invoice."""
 
@@ -3297,6 +3429,90 @@ def test_diffs_to_draft_waits_for_unknown_document_role() -> None:
     assert 'disabled="True"' not in ready_button
     assert 'hx-post="/batch/flow/job-unknown-role/proceed"' in ready_button
     assert 'hx-trigger="click"' in ready_button
+
+
+def test_diffs_missing_seller_buyer_do_not_block_draft() -> None:
+    """Missing consignor/consignee cards stay visible but must not block To-draft."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_page(
+            "job-parties",
+            _matrix(
+                _field("party.seller", ComparisonFieldStatus.MISSING, required=True),
+                _field("party.buyer", ComparisonFieldStatus.MISSING, required=True),
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MATCH,
+                    agreed_value="TR",
+                ),
+            ),
+        )
+    )
+
+    assert "Party Seller was not extracted" in html
+    assert "Party Buyer was not extracted" in html
+    assert "add it on the draft" in html.lower()
+    to_draft = html.split("To the draft", 1)[0]
+    to_draft = to_draft[to_draft.rfind("<button") :]
+    assert " disabled" not in to_draft
+    assert 'disabled="True"' not in to_draft
+    assert 'hx-post="/batch/flow/job-parties/proceed"' in to_draft
+
+
+def test_diffs_missing_origin_still_blocks_draft_when_parties_are_deferred() -> None:
+    """Origin still needs an ISO code even when seller/buyer can wait for the draft."""
+
+    set_lang("en")
+    html = to_xml(
+        render_flow_diffs_page(
+            "job-origin-block",
+            _matrix(
+                _field("party.seller", ComparisonFieldStatus.MISSING, required=True),
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MISSING,
+                    required=True,
+                ),
+            ),
+        )
+    )
+
+    to_draft = html.split("To the draft", 1)[0]
+    to_draft = to_draft[to_draft.rfind("<button") :]
+    assert " disabled" in to_draft or 'disabled="True"' in to_draft
+    assert 'hx-post="/batch/flow/job-origin-block/proceed"' not in to_draft
+
+
+def test_flow_visible_diffs_resolved_defers_missing_seller_buyer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The proceed gate must use the same seller/buyer deferral as the footer."""
+
+    matrix = _matrix(
+        _field("party.seller", ComparisonFieldStatus.MISSING, required=True),
+        _field("party.buyer", ComparisonFieldStatus.MISSING, required=True),
+        _field(
+            "package.net_weight",
+            ComparisonFieldStatus.MISMATCH,
+            selected_value="52900.00 KGS",
+        ),
+    )
+    monkeypatch.setattr(
+        "app.routes.batch_flow_resolution.comparison_matrix_for_job",
+        lambda _job: matrix,
+    )
+    assert flow_visible_diffs_resolved(SimpleNamespace()) is True
+
+    blocked = _matrix(
+        _field("party.seller", ComparisonFieldStatus.MISSING, required=True),
+        _field("country.origin_country", ComparisonFieldStatus.MISSING, required=True),
+    )
+    monkeypatch.setattr(
+        "app.routes.batch_flow_resolution.comparison_matrix_for_job",
+        lambda _job: blocked,
+    )
+    assert flow_visible_diffs_resolved(SimpleNamespace()) is False
 
 
 def test_diffs_optional_missing_weights_do_not_block_draft() -> None:
@@ -4083,6 +4299,66 @@ def test_scan_file_type_post_persists_in_session(
     assert response.headers.get("HX-Retarget") == "#flow-scan-panel"
 
 
+def test_scan_file_type_post_ignores_neighbor_document_type_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A nine-row type POST must store only the URL file, not first-wins neighbors."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    captured: dict[str, object] = {}
+    neighbor_types = {
+        1: "commercial_invoice",
+        2: "health_certificate",
+        3: "insurance_certificate",
+        4: "notice_of_arrival",
+        5: "packing_list",
+        6: "bill_of_lading",
+        7: "other",
+        8: "certificate_of_analysis",
+        9: "certificate_of_origin",
+    }
+
+    def fake_scan_view(session, error_message: str = "") -> ScanView:
+        captured["types"] = dict(session.get("flow_scan_file_types") or {})
+        return ScanView(
+            phase="ready_types",
+            documents=tuple(
+                ScanDocumentRow(
+                    filename=f"file-{file_id}.pdf",
+                    file_id=file_id,
+                    status="done",
+                    type_value=str(
+                        (session.get("flow_scan_file_types") or {}).get(str(file_id))
+                        or dtype
+                    ),
+                    type_label=dtype,
+                )
+                for file_id, dtype in neighbor_types.items()
+            ),
+            done_count=9,
+            total_count=9,
+        )
+
+    monkeypatch.setattr(flow_routes, "_scan_view", fake_scan_view)
+    payload = {
+        "document_type": "commercial_invoice",
+        **{
+            f"document_type_{file_id}": dtype
+            for file_id, dtype in neighbor_types.items()
+        },
+    }
+    with TestClient(app_main.app) as client:
+        response = client.post("/batch/flow/file/7/type", data=payload)
+
+    assert response.status_code == 200
+    assert captured["types"] == {"7": "other"}
+    assert response.headers.get("HX-Retarget") == "#flow-scan-panel"
+
+
 def test_scan_last_type_option_does_not_open_diffs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4125,6 +4401,30 @@ def test_scan_last_type_option_does_not_open_diffs(
     assert 'id="flow-scan-panel"' in response.text
     assert 'id="flow-diffs-body"' not in response.text
     assert 'hx-post="/batch/flow/job-9/scan/continue"' not in response.text
+
+
+def test_document_type_from_review_value_matches_new_scan_types() -> None:
+    """Scan dropdown values must map onto DocumentType without extra aliases."""
+
+    import app.main as app_main
+    from customs_assistant.batch.document_intelligence.models import DocumentType
+
+    assert (
+        app_main._document_type_from_review_value("health_certificate")
+        is DocumentType.HEALTH_CERTIFICATE
+    )
+    assert (
+        app_main._document_type_from_review_value("insurance_certificate")
+        is DocumentType.INSURANCE_CERTIFICATE
+    )
+    assert (
+        app_main._document_type_from_review_value("notice_of_arrival")
+        is DocumentType.NOTICE_OF_ARRIVAL
+    )
+    assert (
+        app_main._document_type_from_review_value("certificate_of_quality")
+        is DocumentType.CERTIFICATE_OF_QUALITY
+    )
 
 
 def test_first_pass_extract_uses_reviewer_file_type() -> None:
@@ -4373,9 +4673,9 @@ def test_draft_body_uses_four_strip_tiles_not_kv_grid() -> None:
     assert "/batch/flow/job-draft/sheet/value/1" in html
     assert 'hx-post="/batch/flow/job-draft/line/1/goods"' in html
     assert '"field": "description"' in html
-    assert '"field_key": "package.package_count"' in html
-    assert '"field_key": "package.net_weight"' in html
-    assert '"field_key": "package.gross_weight"' in html
+    assert '"field": "package_count"' in html
+    assert '"field": "net_mass"' in html
+    assert '"field": "gross_mass"' in html
     assert '"field_key": "country.dispatch_country"' not in html
     assert "Click TARIC, origin, or value" in html
     assert "flow-table-toolbar" in html
@@ -4453,5 +4753,195 @@ def test_origin_and_value_sheets_keep_override_kinds() -> None:
     assert "value" in value_html
     assert 'hx-post="/batch/flow/job-draft/line/2/override"' in value_html
     assert "Method" in value_html
+
+
+def test_value_sheet_shows_usd_to_eur_conversion_and_eur_header() -> None:
+    """Non-EUR invoice amounts stay labeled USD; the customs total is EUR."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="decl-line-001",
+        description="Phosphoric acid",
+        customs_value=9294.28,
+        invoice_value=10773.0,
+        currency="USD",
+        status=ItemStatus.SUCCESS,
+    )
+    conversion = SimpleNamespace(
+        source_currency="USD",
+        target_currency="EUR",
+        exchange_rate=Decimal("0.86274"),
+        invoice_date=date(2026, 6, 17),
+        source="ECB customs exchange rate",
+        review_required=False,
+    )
+    line_ws = SimpleNamespace(
+        line_id="decl-line-001",
+        currency_conversion=conversion,
+        valuation_result=SimpleNamespace(currency="EUR", customs_value=Decimal("9294.28")),
+    )
+    worksheet = SimpleNamespace(
+        shipment=SimpleNamespace(
+            freight_to_eu_border=0,
+            insurance_cost=0,
+            incoterm="CIF",
+        ),
+        lines=[line_ws],
+    )
+    html = to_xml(render_value_sheet("job-draft", item, worksheet=worksheet))
+    assert "USD 9 294.28" not in html
+    assert "EUR 9 294.28" in html
+    assert "USD 10 773.00" in html
+    assert "USD → EUR @ 0.86274" in html
+    assert "ECB customs exchange rate" in html
+    assert "2026-06-17" in html
+    assert "Invoice (EUR)" in html
+    assert "converted to eur" in html.lower()
+
+
+def test_draft_table_uses_eur_customs_value_and_line_measures() -> None:
+    """Draft rows keep distinct invoice packages and label customs value in EUR."""
+
+    set_lang("en")
+    first = ProcessedLineItem(
+        line_number=1,
+        line_id="decl-line-001",
+        description="Phosphoric acid 85%",
+        customs_value=9294.28,
+        invoice_value=10773.0,
+        currency="USD",
+        package_count="380",
+        net_mass="13300 kg",
+        gross_mass="",
+        source_provenance=[
+            EvidenceProvenance(source_document="COMMERCIAL INVOICE.pdf"),
+        ],
+        status=ItemStatus.SUCCESS,
+    )
+    second = ProcessedLineItem(
+        line_number=2,
+        line_id="decl-line-002",
+        description="Phosphoric acid 85%",
+        customs_value=26819.08,
+        invoice_value=31086.0,
+        currency="USD",
+        package_count="24",
+        net_mass="39600 kg",
+        gross_mass="",
+        source_provenance=[
+            EvidenceProvenance(source_document="COMMERCIAL INVOICE.pdf"),
+        ],
+        status=ItemStatus.SUCCESS,
+    )
+    conversion = SimpleNamespace(
+        source_currency="USD",
+        target_currency="EUR",
+        exchange_rate=Decimal("0.86274"),
+        invoice_date=date(2026, 6, 17),
+        source="ECB",
+        review_required=False,
+    )
+    worksheet = SimpleNamespace(
+        shipment=SimpleNamespace(incoterm="CIF"),
+        lines=[
+            SimpleNamespace(
+                line_id="decl-line-001",
+                currency_conversion=conversion,
+                valuation_result=SimpleNamespace(currency="EUR"),
+            ),
+            SimpleNamespace(
+                line_id="decl-line-002",
+                currency_conversion=conversion,
+                valuation_result=SimpleNamespace(currency="EUR"),
+            ),
+        ],
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[first, second],
+            matrix=_matrix(
+                _field(
+                    "package.package_count",
+                    ComparisonFieldStatus.MATCH,
+                    agreed_value="404",
+                ),
+            ),
+            worksheet=worksheet,
+            flagged=False,
+            lodging_office="BG003240",
+        )
+    )
+    table = html.split("<table", 1)[-1]
+    assert "USD 9 294.28" not in table
+    assert "EUR 9 294.28" in table
+    assert "EUR 26 819.08" in table
+    assert 'value="380"' in table
+    assert 'value="24"' in table
+    assert table.count('value="404"') == 0
+    assert 'value="13300 kg"' in table
+    assert 'value="39600 kg"' in table
+
+
+def test_xml_export_modal_prefills_lodging_office_value() -> None:
+    """The lodging gate must submit the visible office code, not a placeholder."""
+
+    set_lang("en")
+    html = to_xml(
+        render_export_modal(
+            "job-xml",
+            can_download=False,
+            missing_labels=("Lodging customs office",),
+            has_warnings=False,
+            lodging_office_missing=True,
+            lodging_office_code="BG003240",
+            filename_hint="BG415A_job-xml_draft.xml",
+        )
+    )
+    assert 'value="BG003240"' in html
+    assert "Fill in and download XML" in html
+
+
+def test_xml_export_modal_lists_non_lodging_blockers_without_office_form() -> None:
+    """Leftover blockers stay visible after lodging is no longer the missing field."""
+
+    set_lang("en")
+    html = to_xml(
+        render_export_modal(
+            "job-xml",
+            can_download=False,
+            missing_labels=("BG415A requires a declarant party with a TIN, EORI, or name.",),
+            has_warnings=False,
+            lodging_office_missing=False,
+            filename_hint="BG415A_job-xml_draft.xml",
+        )
+    )
+    assert "only the lodging" not in html.lower()
+    assert "remaining required fields" in html.lower()
+    assert "Fill in and download XML" not in html
+    assert "declarant party" in html.lower()
+
+
+def test_xml_export_modal_uses_draft_xml_readiness_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production readiness exposes can_generate_draft_xml, not can_download."""
+
+    set_lang("en")
+    readiness = SimpleNamespace(
+        can_generate_draft_xml=True,
+        can_generate_xml=True,
+        blocking_issues=(),
+        issues=(),
+    )
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._declaration_context",
+        lambda _job: (SimpleNamespace(readiness=readiness), {}, {}),
+    )
+    html = to_xml(
+        _export_modal(SimpleNamespace(job_id="job-xml-ready", bg415a_export_state=None))
+    )
+    assert "Download draft XML" in html
+    assert "/batch/flow/job-xml-ready/export/xml" in html
+    assert "Fill in and download XML" not in html
 
 

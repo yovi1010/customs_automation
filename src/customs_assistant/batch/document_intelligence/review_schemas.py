@@ -302,6 +302,19 @@ _INSPECTION_TECHNICAL_FIELDS = [
         form_field="field_goods_technical_standard",
     ),
     _field(
+        "goods.cas_number",
+        "CAS number",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.SAFETY_DATA_SHEET,
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentType.CERTIFICATE_OF_QUALITY,
+        ],
+        form_field="field_goods_cas_number",
+    ),
+    _field(
         "certificate.type",
         "Certificate type",
         section=ReviewUiSection.SUMMARY,
@@ -709,6 +722,93 @@ _INSURANCE_FIELDS = [
         section=ReviewUiSection.TRANSPORT,
         source_priority=[DocumentType.INSURANCE_CERTIFICATE],
         form_field="field_insurance_route_to",
+    ),
+    _field(
+        "insurance.coverage_status",
+        "Coverage status",
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_coverage_status",
+    ),
+]
+
+
+_NOTICE_OF_ARRIVAL_FIELDS = [
+    _field(
+        "transport.eta",
+        "ETA",
+        ReviewFieldType.DATE,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.NOTICE_OF_ARRIVAL],
+        form_field="field_transport_eta",
+    ),
+    _field(
+        "transport.voyage",
+        "Voyage",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.NOTICE_OF_ARRIVAL, DocumentType.BILL_OF_LADING],
+        form_field="field_voyage",
+    ),
+]
+
+
+_DISPATCH_TRANSPORT_FIELDS = [
+    field.model_copy(update={"required": False}) if field.key == "reference.transport_reference" else field
+    for field in _TRANSPORT_FIELDS
+]
+_DISPATCH_EXTRA_FIELDS = [
+    _field(
+        "transport.delivery_address",
+        "Delivery address",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_delivery_address",
+    ),
+    _field(
+        "transport.appointment_datetime",
+        "Appointment datetime",
+        ReviewFieldType.DATE,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_appointment_datetime",
+    ),
+    _field(
+        "transport.seal_number",
+        "Seal number",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_seal_number",
+    ),
+    _field(
+        "reference.customs_manifest_number",
+        "Customs manifest number",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_customs_manifest_number",
+    ),
+]
+
+
+_TIR_CARNET_FIELDS = [
+    _field(
+        "reference.tir_carnet_number",
+        "TIR carnet number",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.TIR_CARNET],
+        form_field="field_tir_carnet_number",
+    ),
+    _field(
+        "transport.vehicle_plates",
+        "Vehicle plates",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.TIR_CARNET],
+        form_field="field_vehicle_plates",
     ),
 ]
 
@@ -1156,13 +1256,23 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.NOTICE_OF_ARRIVAL,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Notice of arrival",
-        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+        fields=[
+            *_NOTICE_OF_ARRIVAL_FIELDS,
+            *_TRANSPORT_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
     ),
     DocumentType.DISPATCH_INSTRUCTION: DocumentReviewSchema(
         document_type=DocumentType.DISPATCH_INSTRUCTION,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Dispatch instruction",
-        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+        fields=[
+            *_DISPATCH_TRANSPORT_FIELDS,
+            *_DISPATCH_EXTRA_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
     ),
     DocumentType.BILL_OF_LADING: DocumentReviewSchema(
         document_type=DocumentType.BILL_OF_LADING,
@@ -1384,7 +1494,12 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.SEA_WAYBILL,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Sea waybill",
-        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+        fields=[
+            *_BILL_OF_LADING_FIELDS,
+            *_TRANSPORT_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
     ),
     DocumentType.RAIL_WAYBILL: DocumentReviewSchema(
         document_type=DocumentType.RAIL_WAYBILL,
@@ -1420,7 +1535,7 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.TIR_CARNET,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="TIR carnet",
-        fields=_TRANSPORT_FIELDS,
+        fields=[*_TIR_CARNET_FIELDS, *_TRANSPORT_FIELDS],
     ),
     DocumentType.EUR1_MOVEMENT_CERTIFICATE: DocumentReviewSchema(
         document_type=DocumentType.EUR1_MOVEMENT_CERTIFICATE,
@@ -1478,23 +1593,10 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
     ),
     DocumentType.OTHER: DocumentReviewSchema(
         document_type=DocumentType.OTHER,
-        role=DocumentRole.UNKNOWN,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
         title="Other document",
-        fields=[
-            _field(
-                "invoice.invoice_number",
-                "Reference number",
-                source_priority=[DocumentType.OTHER],
-                form_field="field_invoice_number",
-            ),
-            _field(
-                "invoice.invoice_date",
-                "Document date",
-                ReviewFieldType.DATE,
-                source_priority=[DocumentType.OTHER],
-                form_field="field_invoice_date",
-            ),
-        ],
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+        line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
     ),
     DocumentType.UNKNOWN: DocumentReviewSchema(
         document_type=DocumentType.UNKNOWN,

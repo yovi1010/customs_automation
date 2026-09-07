@@ -63,6 +63,7 @@ from app.pages.batch_flow.scan import (
     render_scan_list_panel,
     render_scan_log_panel,
     scan_completed_files_have_types,
+    scan_type_field_name,
     source_filename,
 )
 from app.pages.batch_flow.upload import render_flow_file_list, render_flow_upload_page
@@ -405,16 +406,59 @@ def _store_scan_file_types(session, types: dict[int, str]) -> None:
     }
 
 
+def _posted_scan_document_type(
+    form,
+    *,
+    file_id: int | None = None,
+    document_id: str = "",
+) -> str:
+    """Return the type posted for one Scan row, ignoring neighbor selects."""
+
+    keys = [
+        scan_type_field_name(file_id=file_id, document_id=document_id),
+        scan_type_field_name(document_id=document_id) if document_id else "",
+        scan_type_field_name(file_id=file_id) if file_id is not None else "",
+        "document_type",
+    ]
+    seen: set[str] = set()
+    for key in keys:
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        value = str(form.get(key) or "").strip()
+        if value:
+            return value
+    extras: list[str] = []
+    for key in form.keys():
+        name = str(key)
+        if name != "document_type" and not name.startswith("document_type_"):
+            continue
+        value = str(form.get(key) or "").strip()
+        if value and value not in extras:
+            extras.append(value)
+    if len(extras) == 1:
+        return extras[0]
+    return ""
+
+
 def _seed_scan_file_types(
     session,
     ocr_files: tuple[tuple[int | None, str, str, bool], ...],
+    *,
+    triage_types: dict[int, str] | None = None,
 ) -> dict[int, str]:
-    """Fill missing Scan types from filename hints once OCR completes."""
+    """Fill missing Scan types from triage, then filename hints, once OCR completes."""
 
     seeded = _scan_file_types(session)
     changed = False
+    triage = triage_types or {}
     for file_id, name, status, _is_primary in ocr_files:
         if file_id is None or status != "completed" or file_id in seeded:
+            continue
+        triaged = str(triage.get(file_id) or "").strip()
+        if triaged in FLOW_SCAN_TYPE_VALUES and triaged != "unknown":
+            seeded[file_id] = triaged
+            changed = True
             continue
         hinted = _filename_type_hint(name)
         if not hinted:
@@ -839,7 +883,12 @@ def _scan_view(session, *, error_message: str = "") -> ScanView:
     session_id = _session_id(session)
     files = list(appmain.get_session_batch_files(session_id))
     ocr_files = _ocr_file_states(appmain, files)
-    file_type_overrides = _seed_scan_file_types(session, ocr_files)
+    file_ids = tuple(file_id for file_id, *_rest in ocr_files if isinstance(file_id, int))
+    file_type_overrides = _seed_scan_file_types(
+        session,
+        ocr_files,
+        triage_types=appmain.cached_scan_triage_types(file_ids),
+    )
 
     job_id = str(session.get(_FLOW_JOB_SESSION_KEY) or "")
     job = _flow_job(session, job_id) if job_id else None
@@ -855,7 +904,6 @@ def _scan_view(session, *, error_message: str = "") -> ScanView:
         )
     if job is not None:
         job_id = job.job_id
-    file_ids = tuple(file_id for file_id, *_rest in ocr_files if isinstance(file_id, int))
     preview_bundles = appmain.cached_scan_preview_bundles(file_ids, job_id)
     reextracting = False
     if job_id:
@@ -1199,26 +1247,40 @@ def _persist_declaration_field(session, job: BatchJob, xml_path: str, value: str
 def _export_modal(job: BatchJob) -> object:
     readiness_check, _xml_values, _records = _declaration_context(job)
     readiness = readiness_check.readiness
-    can_download = bool(getattr(readiness, "can_download", False))
+    can_download = bool(
+        getattr(readiness, "can_generate_draft_xml", False)
+        or getattr(readiness, "can_generate_xml", False)
+        or getattr(readiness, "can_download", False)
+    )
+    blocking_issues = getattr(readiness, "blocking_issues", None)
+    if blocking_issues is None:
+        blocking_issues = tuple(
+            issue
+            for issue in getattr(readiness, "issues", ())
+            if str(getattr(issue, "severity", "")).lower() == "blocking"
+        )
     blocking = tuple(
         str(getattr(issue, "message", "") or getattr(issue, "issue_id", ""))
-        for issue in getattr(readiness, "issues", ())
-        if str(getattr(issue, "severity", "")) == "blocking"
+        for issue in blocking_issues
     )
-    lodging_missing = any("lodging" in label.lower() for label in blocking) or any(
-        "lodging_office" in str(getattr(issue, "issue_id", ""))
-        for issue in getattr(readiness, "issues", ())
+    lodging_missing = any(
+        "lodging_office" in str(getattr(issue, "issue_id", "")).lower()
+        or "lodging" in str(getattr(issue, "message", "")).lower()
+        for issue in blocking_issues
     )
     warnings_left = any(
-        str(getattr(issue, "severity", "")) != "blocking"
+        str(getattr(issue, "severity", "")).lower() != "blocking"
         for issue in getattr(readiness, "issues", ())
     )
+    state = getattr(job, "bg415a_export_state", None)
+    lodging_office_code = str(getattr(state, "lodging_office_code", "") or "").strip()
     return render_export_modal(
         job.job_id,
         can_download=can_download,
         missing_labels=blocking,
         has_warnings=warnings_left,
-        lodging_office_missing=lodging_missing or not can_download,
+        lodging_office_missing=lodging_missing,
+        lodging_office_code=lodging_office_code,
         filename_hint=f"BG415A_{job.job_id[:8]}_draft.xml",
     )
 
@@ -1416,7 +1478,7 @@ def register_batch_flow_routes(rt) -> None:
     @rt("/batch/flow/file/{file_id}/type")
     async def post(request, file_id: int, session):
         form = await request.form()
-        document_type = str(form.get("document_type") or "").strip()
+        document_type = _posted_scan_document_type(form, file_id=file_id)
         if document_type not in FLOW_SCAN_TYPE_VALUES:
             return _hx_scan_panel_fragment(
                 render_scan_list_panel(
@@ -1647,7 +1709,7 @@ def register_batch_flow_routes(rt) -> None:
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
         form = await request.form()
-        document_type = str(form.get("document_type") or "").strip()
+        document_type = _posted_scan_document_type(form, document_id=document_id)
         if document_type not in FLOW_SCAN_TYPE_VALUES:
             return _hx_scan_panel_fragment(
                 render_scan_list_panel(
@@ -2100,17 +2162,19 @@ def register_batch_flow_routes(rt) -> None:
                 job, item_index=job.items.index(item)
             )
             return render_draft_save_status()
-        if field not in {"description", "quantity"}:
+        if field not in {"description", "quantity", "package_count", "net_mass", "gross_mass"}:
             return _error_fragment(t("flow.error_invalid_override_kind"))
         if field == "description":
             if not value:
                 return _error_fragment(t("flow.error_empty_override"))
             item.description = value
-        else:
+        elif field == "quantity":
             try:
                 item.quantity = float(value.replace(",", ".").replace(" ", ""))
             except ValueError:
                 return _error_fragment(t("flow.error_invalid_value"))
+        else:
+            setattr(item, field, value or None)
         item.user_edited = True
         line_id = str(getattr(item, "line_id", "") or "") or f"line:{line_number}"
         item.line_id = line_id
@@ -2121,26 +2185,43 @@ def register_batch_flow_routes(rt) -> None:
             return render_draft_save_status()
         expected_revision = _log_revision(job)
         try:
-            appended = append_packet_review_command(
-                job,
-                actor_id=_session_id(session) or "reviewer",
-                expected_revision=expected_revision,
-                command_type=ReviewCommandType.EDIT_GOODS_ROW,
-                target_id=line_id,
-                reason="flow_draft_goods_edit",
-                description=str(item.description or ""),
-                quantity=(
-                    None
-                    if item.quantity is None
-                    else f"{item.quantity:g}"
-                ),
-                unit=str(item.unit or "") or None,
-                idempotency_key=(
-                    f"flow_goods:{line_id}:{field}:"
-                    f"{hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]}"
-                    f":r{expected_revision}"
-                ),
-            )
+            if field in {"package_count", "net_mass", "gross_mass"}:
+                appended = append_packet_review_command(
+                    job,
+                    actor_id=_session_id(session) or "reviewer",
+                    expected_revision=expected_revision,
+                    command_type=ReviewCommandType.CORRECT_FACT,
+                    target_id=line_id,
+                    field_key=field,
+                    after_value=value,
+                    reason="flow_draft_goods_edit",
+                    idempotency_key=(
+                        f"flow_goods:{line_id}:{field}:"
+                        f"{hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]}"
+                        f":r{expected_revision}"
+                    ),
+                )
+            else:
+                appended = append_packet_review_command(
+                    job,
+                    actor_id=_session_id(session) or "reviewer",
+                    expected_revision=expected_revision,
+                    command_type=ReviewCommandType.EDIT_GOODS_ROW,
+                    target_id=line_id,
+                    reason="flow_draft_goods_edit",
+                    description=str(item.description or ""),
+                    quantity=(
+                        None
+                        if item.quantity is None
+                        else f"{item.quantity:g}"
+                    ),
+                    unit=str(item.unit or "") or None,
+                    idempotency_key=(
+                        f"flow_goods:{line_id}:{field}:"
+                        f"{hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]}"
+                        f":r{expected_revision}"
+                    ),
+                )
         except ValueError as exc:
             return _error_fragment(_flow_review_error_message(exc))
         if appended:

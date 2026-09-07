@@ -404,6 +404,104 @@ def test_reconciler_replaces_amount_like_buyer_and_trims_same_line_date():
     assert "HD 485.68" not in str(parties.buyer.value)
 
 
+def test_reconciler_extracts_invoice_to_and_from_party_lines():
+    """Commercial invoices often address the buyer with TO: rather than Buyer:."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        # COMMERCIAL INVOICE
+        INVOICE NO.: 200702-CY-B124
+        DATE: AUG.10,2020
+        FROM: Tomriz Kimya San. Ve Tic. A.S.
+        TO: Buyer Ltd.
+        DESCRIPTION OF GOODS QUANTITY UNIT PRICE AMOUNT
+        PHOSPHORIC ACID 85% FOOD GRADE 13.3 MT
+        """,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert str(parties.buyer.value).startswith("Buyer Ltd")
+
+
+def test_reconciler_extracts_two_column_packing_list_shipper_consignee():
+    """Packing-list OCR often puts shipper and consignee in a two-column header table."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        PACKING LIST
+        <table>
+          <tr><td>SHIPPER</td><td>BUYER / CONSIGNEE</td></tr>
+          <tr>
+            <td>Tomriz Kimya San. Ve Tic. A.S. Istanbul Turkey</td>
+            <td>Balkan Trade EOOD Varna Bulgaria</td>
+          </tr>
+        </table>
+        COMMODITY DESCRIPTION NET WEIGHT GROSS WEIGHT
+        PHOSPHORIC ACID 85% FOOD GRADE 52900 KGS 54838 KGS
+        """,
+        filename="PACKING LIST.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert "Balkan Trade" not in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert "Balkan Trade EOOD" in str(parties.buyer.value)
+    assert "Tomriz" not in str(parties.buyer.value)
+
+
+def test_reconciler_extracts_space_aligned_seller_buyer_header():
+    """Some invoices print SELLER and BUYER on one line with the names below."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        SELLER                          BUYER / CONSIGNEE
+        Tomriz Kimya San. Ve Tic. A.S.  Balkan Trade EOOD
+        Istanbul, Turkey                Varna, Bulgaria
+        INVOICE NO.: 200702-CY-B124
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert "Balkan Trade" not in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert "Balkan Trade EOOD" in str(parties.buyer.value)
+    assert "Tomriz" not in str(parties.buyer.value)
+
+
+def test_reconciler_extracts_messrs_as_invoice_buyer():
+    """Older invoices address the buyer as MESSRS instead of Buyer."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        SELLER: Tomriz Kimya San. Ve Tic. A.S.
+        MESSRS: Balkan Trade EOOD
+        INVOICE NO.: CI-1
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert "Balkan Trade EOOD" in str(parties.buyer.value)
+
+
 def test_reconciler_extracts_turkish_efatura_seller_and_buyer_blocks():
     """Turkish e-fatura OCR usually exposes seller above SAYIN and buyer below it."""
 

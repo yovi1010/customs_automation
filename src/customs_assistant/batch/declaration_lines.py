@@ -544,6 +544,7 @@ class ClassificationEvidenceProfile(BaseModel):
         contradictions: Classification-relevant evidence conflicts.
         evidence_refs: Provenance records supporting the profile.
         summary: Compact reviewer-facing evidence summary.
+        other_document_notes: Reviewer-Other filenames and short goods context.
         shipment_match_status: Aggregate evidence linkage status.
         shipment_match_score: Aggregate linkage confidence.
     """
@@ -578,6 +579,7 @@ class ClassificationEvidenceProfile(BaseModel):
     contradictions: list[EvidenceConflict] = Field(default_factory=list)
     evidence_refs: list[EvidenceProvenance] = Field(default_factory=list)
     summary: str = ""
+    other_document_notes: list[str] = Field(default_factory=list)
 
 
 class NormalizedDeclarationLine(BaseModel):
@@ -895,6 +897,12 @@ def normalize_declaration_lines(
             legacy_link = legacy_links_by_source.get(filename)
             if legacy_link is not None:
                 links_by_source[next(iter(stable_ids))] = legacy_link
+    goods_with_description = [
+        goods_line
+        for goods_line in selected_goods_lines
+        if goods_line.description is not None
+    ]
+    allow_shipment_package_fallback = len(goods_with_description) == 1
     lines = [
         _normalize_goods_line(
             goods_line,
@@ -905,6 +913,7 @@ def normalize_declaration_lines(
             document_links=document_links or [],
             entity_links_by_source=links_by_source,
             line_value_override=single_line_total_value if index == 1 else None,
+            allow_shipment_package_fallback=allow_shipment_package_fallback,
         )
         for index, goods_line in enumerate(selected_goods_lines, 1)
         if goods_line.description is not None
@@ -1828,6 +1837,7 @@ def _normalize_goods_line(
     document_links: list[DocumentLink],
     entity_links_by_source: dict[str, DocumentLink] | None = None,
     line_value_override: str | None = None,
+    allow_shipment_package_fallback: bool = True,
 ) -> NormalizedDeclarationLine:
     raw_description = _fact_text(goods_line.description) or ""
     description = _clean_goods_description(raw_description)
@@ -1840,6 +1850,18 @@ def _normalize_goods_line(
         None,
     )
     line_currency = _goods_line_currency(goods_line, fact_bundle)
+    line_net_mass = _inline_mass_text(raw_description, "net") or _mass_from_goods_quantity(goods_line)
+    if not line_net_mass and allow_shipment_package_fallback:
+        line_net_mass = _fact_text(fact_bundle.packages.net_weight)
+    line_gross_mass = _inline_mass_text(raw_description, "gross")
+    if not line_gross_mass and allow_shipment_package_fallback:
+        line_gross_mass = _fact_text(fact_bundle.packages.gross_weight)
+    line_package_count = _fact_text(goods_line.package_count) or _first_fact_text(
+        goods_line.supporting_facts,
+        ("goods.package_count", "package.package_count"),
+    )
+    if not line_package_count and allow_shipment_package_fallback:
+        line_package_count = _fact_text(fact_bundle.packages.package_count)
     line = NormalizedDeclarationLine(
         line_id=line_id,
         source_line_id=goods_line.line_id,
@@ -1849,20 +1871,9 @@ def _normalize_goods_line(
         exact_quantity=_exact_fact_number(goods_line.quantity),
         unit=_fact_text(goods_line.unit) or (match.unit if match else None),
         exact_unit_price=_exact_fact_number(unit_price_fact, currency=line_currency),
-        net_mass=(
-            _fact_text(fact_bundle.packages.net_weight)
-            or _inline_mass_text(raw_description, "net")
-            or _mass_from_goods_quantity(goods_line)
-        ),
-        gross_mass=_fact_text(fact_bundle.packages.gross_weight) or _inline_mass_text(raw_description, "gross"),
-        package_count=(
-            _fact_text(goods_line.package_count)
-            or _first_fact_text(
-                goods_line.supporting_facts,
-                ("goods.package_count", "package.package_count"),
-            )
-            or _fact_text(fact_bundle.packages.package_count)
-        ),
+        net_mass=line_net_mass,
+        gross_mass=line_gross_mass,
+        package_count=line_package_count,
         package_type=(
             _first_fact_text(
                 goods_line.supporting_facts,
@@ -2336,6 +2347,10 @@ def build_classification_evidence_profile(
         intended_use_indicators=intended_use_indicators,
         contradictions=_classification_conflicts(fact_bundle.conflicts),
         evidence_refs=evidence_refs,
+        other_document_notes=_other_document_classification_notes(
+            facts,
+            source_document_types=source_document_types or {},
+        ),
     )
     profile.summary = _classification_evidence_summary(profile)
     return profile
@@ -2944,6 +2959,45 @@ def _first_fact_text(
     keys: tuple[str, ...],
 ) -> str | None:
     return _fact_text(_first_fact(facts, keys))
+
+
+def _other_document_classification_notes(
+    facts: list[DeclarationFact],
+    *,
+    source_document_types: dict[str, DocumentType],
+) -> list[str]:
+    """Return short corroborating notes for reviewer-Other source documents."""
+
+    notes: list[str] = []
+    seen: set[str] = set()
+    for name, document_type in sorted(source_document_types.items()):
+        if document_type is not DocumentType.OTHER or not name:
+            continue
+        descriptions: list[str] = []
+        for fact in facts:
+            if fact.key.casefold() not in {
+                "goods.description",
+                "goods.trade_name",
+                "goods.composition",
+            }:
+                continue
+            if not any(
+                str(getattr(anchor, "source_document", "") or "") == name
+                for anchor in (fact.anchors or [])
+            ):
+                continue
+            text = _fact_text(fact)
+            if text:
+                descriptions.append(text)
+        if descriptions:
+            note = f"Reviewer Other ({name}): {descriptions[0][:160]}"
+        else:
+            note = f"Reviewer Other: {name}"
+        if note in seen:
+            continue
+        seen.add(note)
+        notes.append(note)
+    return notes
 
 
 def _document_hs_codes(
@@ -3593,6 +3647,8 @@ def _classification_evidence_summary(profile: ClassificationEvidenceProfile) -> 
         )
     elif profile.primary_form_indicators:
         fragments.append("finished-article indicators none evidenced")
+    if profile.other_document_notes:
+        fragments.append("; ".join(profile.other_document_notes[:3]))
     return "; ".join(fragments)
 
 

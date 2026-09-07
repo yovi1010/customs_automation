@@ -287,8 +287,15 @@ class GoodsExtractorMixin:
 
     _NOTIFICATION_LETTER_RE = re.compile(
         r"\b(?:notification|notificaiton)\s+letter\b|"
-        r"\b(?:notice|notification)\s+of\s+(?:arrival|forwarding)\b|"
-        r"уведомително\s+писмо|уведомление|препращане\s+на\s+документи",
+        r"\bnotification\s+of\s+forwarding\b|"
+        r"уведомително\s+писмо|"
+        r"препращане\s+на\s+документи",
+        flags=re.IGNORECASE,
+    )
+    _ARRIVAL_NOTICE_RE = re.compile(
+        r"\b(?:notice\s+of\s+arrival|arrival\s+notice|cargo\s+arrival\s+notice)\b|"
+        r"уведомление\s+за\s+пристигане|"
+        r"известие\s+за\s+пристигане",
         flags=re.IGNORECASE,
     )
     _NOTIFICATION_COMMERCIAL_INVOICE_RE = re.compile(
@@ -4605,6 +4612,8 @@ class GoodsExtractorMixin:
         """Return whether a document is a forwarding/notification letter, not goods evidence."""
 
         combined = f"{filename}\n{normalized_text}"
+        if self._ARRIVAL_NOTICE_RE.search(combined):
+            return False
         if not self._NOTIFICATION_LETTER_RE.search(combined):
             return False
         heading_text = "\n".join([filename, *[line for line in normalized_text.splitlines() if line.strip()][:8]])

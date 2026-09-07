@@ -1204,6 +1204,8 @@ def test_set6_image_only_page_is_ignored_before_llm_triage() -> None:
     assert decision.document_type == DocumentType.OTHER
     assert decision.role == DocumentRole.IGNORE
     assert decision.recommended_extraction_profile.value == "ignore"
+    assert decision.needs_human_review is True
+    assert "ocr_text_missing" in decision.missing_signals
     assert classifier._should_use_llm(SET6_IMAGE_ONLY_OCR_ARTIFACT, decision) is False
 
 

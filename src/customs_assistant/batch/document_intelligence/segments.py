@@ -205,6 +205,12 @@ def build_document_page_segments(
             and role != DocumentRole.IGNORE
         ):
             role = DocumentRole.SUPPORTING_ORIGIN
+        if (
+            reviewer_confirmed
+            and document_type == DocumentType.OTHER
+            and role != DocumentRole.IGNORE
+        ):
+            role = DocumentRole.SUPPORTING_GOODS_DETAIL
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
         text = _segment_text(page_range, segment_pages, segment_full_text)
@@ -212,6 +218,7 @@ def build_document_page_segments(
             text,
             document_type=document_type,
             role=role,
+            reviewer_confirmed=reviewer_confirmed,
         )
         if evidence_authority == SegmentEvidenceAuthority.HARD_NEGATIVE:
             role = DocumentRole.IGNORE

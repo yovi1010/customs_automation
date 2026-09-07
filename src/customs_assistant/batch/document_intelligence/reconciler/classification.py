@@ -77,10 +77,13 @@ _BILL_OF_LADING_FILENAME_STEMS = {
     "billoflading",
     "billoflanding",
     "oceanbilloflading",
-    "seawaybill",
     "conosament",
     "konosament",
     "konosement",
+}
+_SEA_WAYBILL_FILENAME_STEMS = {
+    "seawaybill",
+    "nonnegotiableseawaybill",
 }
 
 _CUSTOMS_DOCUMENT_MARKERS: tuple[
@@ -91,13 +94,36 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
         DocumentType.NOTICE_OF_ARRIVAL,
         DocumentRole.SUPPORTING_TRANSPORT,
         "Notice of arrival",
-        ("notice of arrival", "arrival notice", "cargo arrival notice"),
+        (
+            "notice of arrival",
+            "arrival notice",
+            "cargo arrival notice",
+            "уведомление за пристигане",
+            "известие за пристигане",
+        ),
     ),
     (
         DocumentType.DISPATCH_INSTRUCTION,
         DocumentRole.SUPPORTING_TRANSPORT,
         "Dispatch instruction",
-        ("dispatch instruction", "dispatch instructions", "shipping instruction"),
+        (
+            "dispatch instruction",
+            "dispatch instructions",
+            "shipping instruction",
+            "заявка за автомобилен транспорт",
+            "нареждане за експедиция",
+            "нареждане за операции с контейнери",
+        ),
+    ),
+    (
+        DocumentType.SEA_WAYBILL,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "Sea waybill",
+        (
+            "sea waybill",
+            "non-negotiable sea waybill",
+            "non negotiable sea waybill",
+        ),
     ),
     (
         DocumentType.HEALTH_CERTIFICATE,
@@ -187,6 +213,8 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "analysis certificate",
             "laboratory analysis",
             "test certificate",
+            "certificado de análisis",
+            "certificado de analisis",
         ),
     ),
     (
@@ -208,8 +236,29 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
         (
             "certificate of quality",
             "quality certificate",
+            "quality control certificate",
             "certificate of conformity",
             "conformity certificate",
+        ),
+    ),
+    (
+        DocumentType.SAFETY_DATA_SHEET,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "Safety data sheet",
+        (
+            "material safety data sheet",
+            "safety data sheet",
+            "msds",
+        ),
+    ),
+    (
+        DocumentType.TIR_CARNET,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "TIR carnet",
+        (
+            "tir carnet",
+            "тир карнет",
+            "carnet tir",
         ),
     ),
     (
@@ -293,9 +342,13 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
         "Insurance certificate",
         (
             "insurance certificate",
+            "certificate of insurance",
             "marine insurance certificate",
             "cargo insurance certificate",
             "insurance policy",
+            "застрахователна полица",
+            "сертификат за застраховка",
+            "не е застрахована",
         ),
     ),
     (
@@ -323,6 +376,8 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "terminal invoice",
             "terminal handling invoice",
             "terminal handling charges",
+            "terminal handling charge",
+            "delivery order fee",
             "услуга митническо представителство",
             "митническо представителство",
         ),
@@ -387,6 +442,15 @@ class ReconcilerClassificationMixin:
         stem = re.sub(r"\.[^.]+$", "", basename)
         compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
         return compact in _BILL_OF_LADING_FILENAME_STEMS
+
+    @staticmethod
+    def _filename_is_sea_waybill(filename: str) -> bool:
+        """Return whether the filename itself identifies a sea waybill."""
+
+        basename = re.split(r"[\\/]", filename or "")[-1]
+        stem = re.sub(r"\.[^.]+$", "", basename)
+        compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
+        return compact in _SEA_WAYBILL_FILENAME_STEMS
 
     def _commercial_invoice_signal_summary(
         self,
@@ -523,6 +587,13 @@ class ReconcilerClassificationMixin:
                 "A.TR movement certificate",
                 TradeTokenMatch(alias=filename, start=0, end=len(filename)),
             )
+        if customs_marker is None and self._filename_is_sea_waybill(filename):
+            customs_marker = (
+                DocumentType.SEA_WAYBILL,
+                DocumentRole.SUPPORTING_TRANSPORT,
+                "Sea waybill",
+                TradeTokenMatch(alias=filename, start=0, end=len(filename)),
+            )
         if customs_marker is None and self._filename_is_bill_of_lading(filename):
             customs_marker = (
                 DocumentType.BILL_OF_LADING,
@@ -582,6 +653,18 @@ class ReconcilerClassificationMixin:
             )
         ):
             customs_marker = None
+        atr_form_match = match_atr_form_identity(normalized_text)
+        if (
+            customs_marker is not None
+            and customs_marker[0] == DocumentType.TRANSIT_DECLARATION
+            and atr_form_match is not None
+        ):
+            customs_marker = (
+                DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                DocumentRole.SUPPORTING_ORIGIN,
+                "A.TR movement certificate",
+                atr_form_match,
+            )
         bill_match = match_trade_token(
             normalized_text,
             group_aliases(language_codes, "bill_of_lading_signals"),
@@ -788,8 +871,10 @@ class ReconcilerClassificationMixin:
             )
         if document_type in {
             DocumentType.BILL_OF_LADING,
+            DocumentType.SEA_WAYBILL,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
+            DocumentType.TIR_CARNET,
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
         }:
@@ -873,9 +958,12 @@ class ReconcilerClassificationMixin:
             None.
         """
 
+        atr_form_match = match_atr_form_identity(normalized_text)
         for document_type, role, title, aliases in _CUSTOMS_DOCUMENT_MARKERS:
             if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-                match = match_atr_form_identity(normalized_text)
+                match = atr_form_match
+            elif document_type == DocumentType.TRANSIT_DECLARATION and atr_form_match is not None:
+                continue
             else:
                 match = match_any_signal(normalized_text, aliases)
             if match is not None:

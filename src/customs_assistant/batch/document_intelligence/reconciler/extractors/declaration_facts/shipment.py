@@ -182,6 +182,7 @@ class ShipmentFactExtractorMixin:
         origin_evidence: DocumentOriginEvidence,
         transport_evidence: TransportEvidence,
         language_codes: list[str] | None = None,
+        raw_text: str = "",
     ) -> DeclarationFactBundle:
         """Extract typed declaration facts from one normalized document.
 
@@ -194,6 +195,8 @@ class ShipmentFactExtractorMixin:
             valuation_evidence: Valuation facts already extracted.
             origin_evidence: Origin facts already extracted.
             transport_evidence: Transport facts already extracted.
+            language_codes: Language packs applied to this document.
+            raw_text: Original OCR text, used for HTML and space-aligned party tables.
 
         Returns:
             Grouped declaration facts with source anchors and warnings.
@@ -326,6 +329,14 @@ class ShipmentFactExtractorMixin:
             normalized_text,
             filename=filename,
             source_type=source_type,
+        )
+        self._extract_two_column_party_header_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=applied_language_codes,
+            raw_text=raw_text,
         )
         self._extract_multiline_party_declaration_facts(
             bundle,

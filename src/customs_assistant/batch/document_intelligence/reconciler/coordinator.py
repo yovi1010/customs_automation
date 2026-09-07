@@ -34,6 +34,7 @@ from customs_assistant.batch.document_intelligence.models import (
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
     InvoiceLineStrategyAttempt,
+    InsuranceCoverageStatus,
     PrimaryInvoiceScope,
     ReviewTotalsMode,
     SchemaExtractionResult,
@@ -60,6 +61,7 @@ from customs_assistant.batch.document_intelligence.prior_customs_outputs import 
 )
 from customs_assistant.batch.document_intelligence.primary_pinning import (
     pin_user_primary_records,
+    upload_filename,
     user_primary_filename,
 )
 from customs_assistant.batch.document_intelligence.segment_authority import (
@@ -130,6 +132,24 @@ if TYPE_CHECKING:
     from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 
 logger = logging.getLogger(__name__)
+
+
+def _other_label_for_reviewer_document(
+    document: DocumentInput,
+    record: DocumentRecord,
+) -> str:
+    """Return a short Other label from triage or the filename stem."""
+
+    for audit in getattr(document, "triage_audits", ()) or ():
+        final = getattr(audit, "final", None)
+        guessed = str(getattr(getattr(final, "document_type", None), "value", "") or "").strip()
+        if guessed and guessed not in {"unknown", "other"}:
+            return guessed.replace("_", " ")[:120]
+    raw_name = str(
+        document.parent_filename or document.filename or record.filename or ""
+    ).strip()
+    stem = upload_filename(raw_name).rsplit(".", 1)[0].replace("_", " ").strip()
+    return stem[:120]
 
 
 def _currency_alias_pattern(alias: str) -> str:
@@ -705,6 +725,7 @@ class DocumentReconciler(
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
             language_codes=language_codes,
+            raw_text=text_content,
         )
         excluded_tax = self._exclude_unusable_invoice_tax(declaration_facts)
         self._sync_evidence_from_declaration_facts(
@@ -722,7 +743,11 @@ class DocumentReconciler(
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
 
-        if insurance_evidence is not None and insurance_evidence.insured_value is not None:
+        if (
+            insurance_evidence is not None
+            and insurance_evidence.insured_value is not None
+            and insurance_evidence.coverage_status is not InsuranceCoverageStatus.NOT_INSURED
+        ):
             if insurance_evidence.premium_or_cost is None:
                 missing_information.append("insurance.premium_or_cost")
                 confirmations.append(
@@ -2947,6 +2972,14 @@ class DocumentReconciler(
             and record.role != DocumentRole.IGNORE
         ):
             record.role = DocumentRole.SUPPORTING_ORIGIN
+        if (
+            document.reviewer_confirmed
+            and record.document_type == DocumentType.OTHER
+            and record.role != DocumentRole.IGNORE
+        ):
+            record.role = DocumentRole.SUPPORTING_GOODS_DETAIL
+            if not str(record.other_label or "").strip():
+                record.other_label = _other_label_for_reviewer_document(document, record)
         if is_prior_customs_output_type(record.document_type):
             record.role = DocumentRole.IGNORE
         legal_hard_negative_reason = legal_evidence_hard_negative_reason(document.text)
@@ -2956,6 +2989,7 @@ class DocumentReconciler(
                 document.text,
                 document_type=record.document_type,
                 role=record.role,
+                reviewer_confirmed=bool(document.reviewer_confirmed),
             )
             stale_hard_negative_was_overridden = (
                 document.reviewer_confirmed

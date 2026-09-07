@@ -28,6 +28,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
     GoodsLineCandidate,
     InsuranceAmountSemanticLevel,
+    InsuranceCoverageStatus,
     InsuranceEvidence,
     InsuranceMonetaryFact,
     TransportEvidence,
@@ -127,6 +128,16 @@ class ValuationExtractorMixin:
         r"\b(?:insurance\s+(?:premium|cost)|premium|cost\s+of\s+insurance)\b",
         flags=re.IGNORECASE,
     )
+    _NOT_INSURED_RE = re.compile(
+        r"не\s+е\s+застрахована|"
+        r"\b(?:is\s+)?not\s+insured\b|"
+        r"\bno\s+insurance\b",
+        flags=re.IGNORECASE,
+    )
+    _LIABILITY_LIMIT_RE = re.compile(
+        r"\b(?:maximum\s+liability|liability\s+limit|policy\s+limit)\b",
+        flags=re.IGNORECASE,
+    )
     _INSURANCE_REFERENCE_PATTERNS = {
         "invoice_reference": re.compile(
             r"\b(?:invoice\s*(?:no\.?|number|reference|ref\.?)|inv\.?\s*no\.?)\s*[:#-]?\s*"
@@ -154,9 +165,14 @@ class ValuationExtractorMixin:
         if document_type is not DocumentType.INSURANCE_CERTIFICATE:
             return None
         evidence = InsuranceEvidence()
+        if self._NOT_INSURED_RE.search(normalized_text):
+            evidence.coverage_status = InsuranceCoverageStatus.NOT_INSURED
+            return evidence
         for line_number, raw_line in enumerate(normalized_text.splitlines(), 1):
             line = raw_line.strip()
             if not line:
+                continue
+            if self._LIABILITY_LIMIT_RE.search(line):
                 continue
             amount_text = self._amount_text_from_line(line)
             if amount_text and self._INSURED_VALUE_LABEL_RE.search(line):
@@ -272,7 +288,9 @@ class ValuationExtractorMixin:
                         source_type=source_type,
                         confidence_key="insurance_context",
                     )
-        return evidence if evidence.facts() else None
+        if evidence.insured_value is not None:
+            evidence.coverage_status = InsuranceCoverageStatus.COVERED
+        return evidence if evidence.facts() or evidence.coverage_status is not InsuranceCoverageStatus.UNKNOWN else None
 
     def _insurance_monetary_fact(
         self,

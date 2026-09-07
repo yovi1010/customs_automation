@@ -85,7 +85,7 @@ def segment_hard_negative_reason(
     if _CARGO_IMAGE_RE.search(text) is not None:
         return "cargo_image_or_photograph"
     if (
-        document_type == DocumentType.BILL_OF_LADING
+        document_type in {DocumentType.BILL_OF_LADING, DocumentType.SEA_WAYBILL}
         and _BILL_OF_LADING_TERMS_RE.search(text) is not None
         and not has_positive_bill_of_lading_structure(text)
     ):
@@ -104,6 +104,7 @@ def segment_evidence_authority(
     *,
     document_type: DocumentType,
     role: DocumentRole,
+    reviewer_confirmed: bool = False,
 ) -> tuple[SegmentEvidenceAuthority, str]:
     """Return fail-closed authority and any immutable hard-negative reason."""
 
@@ -115,7 +116,11 @@ def segment_evidence_authority(
         return SegmentEvidenceAuthority.HARD_NEGATIVE, hard_negative_reason
     if role == DocumentRole.IGNORE:
         return SegmentEvidenceAuthority.REVIEW_ONLY, ""
-    if document_type in {DocumentType.UNKNOWN, DocumentType.OTHER} or role == DocumentRole.UNKNOWN:
+    if document_type == DocumentType.UNKNOWN or role == DocumentRole.UNKNOWN:
+        return SegmentEvidenceAuthority.UNKNOWN, ""
+    if document_type == DocumentType.OTHER:
+        if reviewer_confirmed and role == DocumentRole.SUPPORTING_GOODS_DETAIL:
+            return SegmentEvidenceAuthority.SUPPORTING_SOURCE, ""
         return SegmentEvidenceAuthority.UNKNOWN, ""
     if document_type == DocumentType.COMMERCIAL_INVOICE and role == DocumentRole.PRIMARY_GOODS_INVOICE:
         return SegmentEvidenceAuthority.DECLARATION_SOURCE, ""

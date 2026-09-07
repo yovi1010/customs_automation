@@ -858,6 +858,9 @@ class ProcessedLineItem(BaseModel):
     currency: str = ""
     quantity: float | None = None
     unit: str | None = None
+    package_count: str | None = None
+    net_mass: str | None = None
+    gross_mass: str | None = None
     incoterm: str | None = None
     customs_value: float | None = None
     duty_rate: float | None = None

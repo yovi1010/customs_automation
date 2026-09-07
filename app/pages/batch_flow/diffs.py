@@ -26,6 +26,12 @@ from app.pages.batch_flow.ui import (
 )
 
 
+# Seller/buyer can be typed on the draft; missing cards stay visible.
+DRAFT_DEFERRED_MISSING_FIELD_KEYS: frozenset[str] = frozenset(
+    {"party.seller", "party.buyer"}
+)
+
+
 @dataclass(frozen=True)
 class UnknownDocumentCard:
     """One unresolved document shown on the diffs screen."""
@@ -337,6 +343,24 @@ def _is_displayed_missing(field_item: object) -> bool:
     return bool(getattr(field_item, "required", True))
 
 
+def _missing_field_blocks_draft(field_item: object) -> bool:
+    """Return whether a missing diffs card must be filled before To-draft."""
+
+    status = str(getattr(field_item, "status", "") or "")
+    if status != "missing":
+        return False
+    if not bool(getattr(field_item, "required", True)):
+        return False
+    key = str(getattr(field_item, "field_key", "") or "")
+    if key in DRAFT_DEFERRED_MISSING_FIELD_KEYS:
+        return False
+    if str(getattr(field_item, "selected_value", "") or "").strip():
+        return False
+    if str(getattr(field_item, "agreed_value", "") or "").strip():
+        return False
+    return True
+
+
 def _unresolved_diff_fields(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
@@ -345,11 +369,6 @@ def _unresolved_diff_fields(
 
     fields = list(getattr(matrix, "fields", ()) or ())
     mismatches = [f for f in fields if getattr(f, "status", "") == "mismatch"]
-    missing = [
-        f
-        for f in fields
-        if getattr(f, "status", "") == "missing" and getattr(f, "required", True)
-    ]
     pending_unknown = [
         card
         for card in unknown_documents
@@ -359,12 +378,7 @@ def _unresolved_diff_fields(
         f
         for f in mismatches
         if not str(getattr(f, "selected_value", "") or "").strip()
-    ] + [
-        f
-        for f in missing
-        if not str(getattr(f, "selected_value", "") or "").strip()
-        and not str(getattr(f, "agreed_value", "") or "").strip()
-    ] + pending_unknown
+    ] + [f for f in fields if _missing_field_blocks_draft(f)] + pending_unknown
 
 
 def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:

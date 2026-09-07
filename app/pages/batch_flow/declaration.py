@@ -370,6 +370,7 @@ def render_export_modal(
     has_warnings: bool,
     lodging_office_missing: bool,
     filename_hint: str,
+    lodging_office_code: str = "",
 ) -> object:
     """Render the export modal: missing-field gate or download confirmation.
 
@@ -380,6 +381,7 @@ def render_export_modal(
         has_warnings: Whether non-blocking packet warnings remain.
         lodging_office_missing: Whether the lodging office gate applies.
         filename_hint: Expected draft XML filename.
+        lodging_office_code: Currently persisted lodging office, if any.
 
     Returns:
         FastHTML modal element for the ``#flow-modal`` target.
@@ -393,9 +395,15 @@ def render_export_modal(
         hx_swap="innerHTML",
     )
     if not can_download:
+        gate_title = t("flow.export_gate_title")
+        gate_lead = t("flow.export_gate_lead")
+        if not lodging_office_missing:
+            remaining = max(len(missing_labels), 1)
+            gate_title = t("flow.export_gate_title_blocked").format(count=remaining)
+            gate_lead = t("flow.export_gate_lead_blocked")
         gate_body: list[object] = [
-            H2(t("flow.export_gate_title")),
-            P(t("flow.export_gate_lead")),
+            H2(gate_title),
+            P(gate_lead),
         ]
         if lodging_office_missing:
             gate_body.append(
@@ -404,6 +412,7 @@ def render_export_modal(
                     Input(
                         cls="flow-text",
                         name="value",
+                        value=lodging_office_code,
                         placeholder="BG003240",
                         style="margin:8px 0 16px",
                     ),

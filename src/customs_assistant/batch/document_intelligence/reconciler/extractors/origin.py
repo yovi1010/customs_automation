@@ -101,6 +101,11 @@ class OriginExtractorMixin:
         r"\bapproved\s+exporter(?:\s+(?:authori[sz]ation|number|no))?\s*[:#-]?\s*[A-Z0-9/-]*",
         re.IGNORECASE,
     )
+    _MX_AUTHORIZATION_RE = re.compile(
+        r"(?:customs\s+or\s+competent\s+governmental\s+authorization|authorization)\s+"
+        r"No\.?\s*(?P<value>MX/[A-Z0-9./-]+)",
+        re.IGNORECASE,
+    )
 
     _COUNTRY_VALUE_LABELS: tuple[str, ...] = (
         "country of origin",
@@ -320,6 +325,14 @@ class OriginExtractorMixin:
                         )
                     )
 
+        collapsed = re.sub(r"\s+", " ", normalized_text)
+        self._append_typed_origin_proofs(
+            evidence,
+            collapsed,
+            filename=filename,
+            source_type=source_type,
+            line_number=1,
+        )
         if document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
             self._append_origin_proof(
                 evidence,
@@ -366,6 +379,15 @@ class OriginExtractorMixin:
         if authorization_match is not None:
             matches.append(
                 ("exporter_authorization", authorization_match.group(0), "Approved-exporter authorization")
+            )
+        mx_match = self._MX_AUTHORIZATION_RE.search(line)
+        if mx_match is not None:
+            matches.append(
+                (
+                    "exporter_authorization",
+                    mx_match.group("value"),
+                    "Mexican exporter authorization",
+                )
             )
         if re.search(r"\bEUR(?:\.|-)\s*1\b", line, re.IGNORECASE):
             matches.append(("eur1", "EUR.1", "EUR.1 movement certificate"))
