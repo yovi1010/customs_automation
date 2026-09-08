@@ -810,6 +810,7 @@ class ProcessedLineItem(BaseModel):
     classification_model_provider: str | None = None
     classification_model_id: str | None = None
     classification_prompt_sha: str | None = None
+    classification_context_sha: str | None = None
     classification_taric_version: str | None = None
     classification_decided_at: datetime | None = None
     classification_correlation_id: str | None = None

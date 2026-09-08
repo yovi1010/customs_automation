@@ -820,6 +820,7 @@ class BatchDecisionPipeline:
                     document_code_expansion_provider=document_code_expansion_provider,
                     regulatory_context=regulatory_context,
                     language=language,
+                    packet_lines=lines,
                 )
             except Exception as exc:
                 if not _is_expected_domain_failure(exc):
@@ -1011,7 +1012,9 @@ class BatchDecisionPipeline:
         )
         job.line_set_integrity = line_set_integrity
         if line_set_integrity.status is LineSetIntegrityStatus.BLOCKED:
-            raise LineSetIntegrityBlockedError(line_set_integrity)
+            approved = ledger is not None and ledger.active_approval is not None
+            if not approved or not processed_items:
+                raise LineSetIntegrityBlockedError(line_set_integrity)
         synthesis = build_batch_decision_synthesis(
             shipment_id=shipment_id,
             normalized_lines=classified_lines,

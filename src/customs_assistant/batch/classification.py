@@ -633,6 +633,7 @@ class BatchClassifier:
         item.classification_model_provider = cl_result.model_provider
         item.classification_model_id = cl_result.model_id
         item.classification_prompt_sha = cl_result.prompt_sha
+        item.classification_context_sha = cl_result.context_sha or None
         item.classification_taric_version = cl_result.taric_version
         item.classification_decided_at = cl_result.decided_at
         item.classification_correlation_id = cl_result.correlation_id

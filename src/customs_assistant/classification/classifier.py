@@ -324,7 +324,7 @@ CHILD_DISAMBIGUATION_PROMPT = """You are classifying a product into the EU TARIC
 
 ## Valid 10-digit TARIC children under this CN code
 {children_list}
-
+{cn_notes}
 ## Instructions
 Select the single most appropriate 10-digit TARIC code from the list above for this product.
 Respond with ONLY a JSON object:
@@ -688,6 +688,10 @@ class TARICClassifier:
         context = await self.context_engine.get_classification_context(
             item.description, item.material, item.intended_use
         )
+        # Heading-level CN notes for codes the packet already names (printed HS on
+        # invoice, dossier candidates). Targeted and capped; no extra LLM call.
+        cn_notes_block = self._candidate_heading_cn_notes(item)
+        prompt_context = f"{context}\n\n---\n\n{cn_notes_block}" if cn_notes_block else str(context)
         retrieval_response = await self._retrieve_pre_classification_evidence(item, context)
         (
             pre_classification_evidence,
@@ -713,7 +717,7 @@ class TARICClassifier:
                 material_line=f"Material: {item.material}" if item.material else "",
                 use_line=f"Intended use: {item.intended_use}" if item.intended_use else "",
                 origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
-                context=context,
+                context=prompt_context,
                 pre_classification_evidence=evidence_block,
                 supporting_document_evidence=supporting_document_evidence,
             )
@@ -722,6 +726,7 @@ class TARICClassifier:
         # Format system prompt with language
         output_language = language_name(item.language)
         system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=output_language)
+        context_sha = hashlib.sha256(f"{system_prompt}\n{prompt}".encode("utf-8")).hexdigest()[:12]
 
         logger.debug(
             f"Classifier input: desc='{item.description[:100]}', "
@@ -772,6 +777,8 @@ class TARICClassifier:
         fact_delta_metadata = self._fact_delta_debug_metadata(item.classification_fact_delta)
         if fact_delta_metadata:
             result.debug_metadata["classification_fact_delta"] = fact_delta_metadata
+        result.context_sha = context_sha
+        self._record_context_diagnostics(result, context, cn_notes_block)
         self._apply_precedent_conflict_warnings(result, language=item.language)
         if result.needs_clarification:
             self._apply_fact_aware_clarification_cleanup(item, result)
@@ -802,6 +809,8 @@ class TARICClassifier:
             result = await self._apply_deterministic_candidate_pipeline(item, result)
 
         self._apply_precedent_selection_warning(result, language=item.language)
+        result.context_sha = context_sha
+        self._apply_chapter_identification_cap(result, context)
 
         # Search for relevant BTI/ECJ references after decision only for display enrichment.
         if result.taric_code and not result.needs_clarification:
@@ -953,6 +962,97 @@ class TARICClassifier:
         )
         decision_cache.set_classification(cache_key, result.model_copy(deep=True))
         return result
+
+    def _candidate_heading_cn_notes(self, item: Item) -> str:
+        """Return capped heading-level CN notes for codes the packet already names.
+
+        Args:
+            item: Item carrying ``taric_code`` and/or dossier ``candidate_codes``.
+
+        Returns:
+            Rendered CN-notes block, or ``""`` when no candidate heading is known
+            or no notes exist. Never triggers an LLM call.
+        """
+
+        headings: list[str] = []
+        for raw in [item.taric_code or "", *item.candidate_codes]:
+            digits = self._digits(str(raw))
+            if len(digits) >= 4 and digits[:4] not in headings:
+                headings.append(digits[:4])
+        if not headings:
+            return ""
+        try:
+            return self.context_engine.get_cn_notes_for_headings(headings)
+        except Exception as exc:  # pragma: no cover - defensive; notes are optional
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.cn_notes_lookup_failed",
+                error=exc,
+            )
+            return ""
+
+    def _heading_cn_notes_for_code(self, code: str) -> str:
+        """Return heading-level CN notes for one code (post-LLM refinement prompts)."""
+
+        digits = self._digits(code or "")
+        if len(digits) < 4:
+            return ""
+        try:
+            return self.context_engine.get_cn_notes_for_headings([digits[:4]], max_headings=1)
+        except Exception:  # pragma: no cover - defensive; notes are optional
+            return ""
+
+    @staticmethod
+    def _record_context_diagnostics(
+        result: ClassificationResult,
+        context: str,
+        cn_notes_block: str,
+    ) -> None:
+        """Record how the legal context was assembled in ``debug_metadata``.
+
+        Args:
+            result: Result being annotated.
+            context: Legal context text (may carry chapter diagnostics).
+            cn_notes_block: Rendered CN-notes block, if any.
+        """
+
+        chapter_source = getattr(context, "chapter_source", None)
+        diagnostics: dict[str, object] = {
+            "chapter_identification": (
+                "not_checked" if chapter_source == "none" else (chapter_source or "unknown")
+            ),
+            "chapters_requested": list(getattr(context, "chapters", []) or []),
+            "chapters_included": list(getattr(context, "included_chapters", []) or []),
+            "cn_notes_included": bool(cn_notes_block),
+        }
+        omitted = list(getattr(context, "omitted_chapters", []) or [])
+        if omitted:
+            diagnostics["chapter_context_truncated"] = omitted
+        result.debug_metadata["legal_context"] = diagnostics
+
+    @staticmethod
+    def _apply_chapter_identification_cap(result: ClassificationResult, context: str) -> None:
+        """Cap HIGH confidence to MEDIUM when no chapter could be identified pre-LLM.
+
+        Args:
+            result: Final classification result.
+            context: Legal context text (may carry chapter diagnostics).
+        """
+
+        if getattr(context, "chapter_source", None) != "none":
+            return
+        if result.needs_clarification or result.confidence is not ConfidenceLevel.HIGH:
+            return
+        result.confidence = ConfidenceLevel.MEDIUM
+        result.fact_validation_notes.append(
+            "Confidence capped at medium: no HS chapter could be identified before classification, "
+            "so chapter legal notes were not checked."
+        )
+        result.debug_metadata.setdefault(
+            "classification_confidence_cap",
+            {"reason": "chapter_identification_not_checked", "confidence_cap": "medium"},
+        )
 
     @staticmethod
     def _image_fingerprint(image_base64: str | None) -> str | None:
@@ -3630,6 +3730,7 @@ class TARICClassifier:
                 for part in (
                     result.taric_version,
                     result.pre_classification_retrieval_corpus_version,
+                    f"ctx:{result.context_sha}" if result.context_sha else "",
                 )
                 if part
             ),
@@ -4034,10 +4135,12 @@ Respond with JSON:
 
         # Multiple children → disambiguate with LLM
         children_list = "\n".join(f"- {code_10}: {desc}" for code_10, desc in children)
+        heading_cn_notes = self._heading_cn_notes_for_code(code_8)
         prompt = CHILD_DISAMBIGUATION_PROMPT.format(
             description=item.description,
             code_8=code_8,
             children_list=children_list,
+            cn_notes=f"\n{heading_cn_notes}\n" if heading_cn_notes else "",
         )
         try:
             response = await self.llm.generate(
@@ -4749,6 +4852,8 @@ Respond with JSON:
 
         # Step 2: Ask LLM to rank the valid codes using descriptions
         codes_list = "\n".join([f"- {code}: {desc}" for code, desc in valid_codes])
+        heading_cn_notes = self._heading_cn_notes_for_code(prefix)
+        cn_notes_section = f"\n{heading_cn_notes}\n" if heading_cn_notes else ""
         prompt = f"""Given this product description:
 "{description}"
 
@@ -4756,7 +4861,7 @@ Which of these valid TARIC codes is most appropriate? Rank them by likelihood.
 
 Valid codes with descriptions:
 {codes_list}
-
+{cn_notes_section}
 Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevance (most relevant first):
 """
         try:

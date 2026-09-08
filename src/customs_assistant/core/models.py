@@ -1346,6 +1346,13 @@ class Item(BaseModel):
     language: str | None = None  # Language for response (e.g., "en", "bg")
     additional_context: str | None = None  # Supporting doc context (material specs, intended use, etc.)
     classification_fact_delta: ClassificationFactDelta | None = None
+    candidate_codes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Document-supplied or dossier-derived HS/CN/TARIC candidate codes (digits only). "
+            "Used to fetch heading-level CN explanatory notes for the prompt; never trusted as the answer."
+        ),
+    )
 
 
 class Alternative(BaseModel):
@@ -1458,6 +1465,13 @@ class ClassificationResult(BaseModel):
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
     model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
     prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")
+    context_sha: str = Field(
+        default="",
+        description=(
+            "SHA-256[:12] of the full system + user prompt actually sent to the model "
+            "(legal context, evidence dossier, item facts). Reproduces the exact input for audit."
+        ),
+    )
     taric_version: str = Field(default="", description="TARIC dataset version date")
     decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of decision")
     correlation_id: str = Field(default="", description="Session correlation ID")

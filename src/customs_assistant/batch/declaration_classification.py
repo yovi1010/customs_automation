@@ -8,6 +8,7 @@ import re
 import unicodedata
 from datetime import UTC, date, datetime
 from enum import StrEnum
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field, model_validator
@@ -27,8 +28,6 @@ from customs_assistant.core.models import Alternative, ClassificationResult, Con
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from customs_assistant.batch.declaration_line_grouping import DeclarationClassificationCandidateGroup
     from customs_assistant.batch.declaration_lines import (
         ClassificationEvidenceProfile,
@@ -37,6 +36,9 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+SIBLING_CONTEXT_MAX_LINES = 12
+SIBLING_CONTEXT_MAX_DESCRIPTION_CHARS = 80
 
 
 class DeclarationClassificationDecisionStatus(StrEnum):
@@ -375,6 +377,10 @@ class DeclarationClassificationWorkbench(BaseModel):
         classification_representative_line_id: Line used as the classifier item.
         classification_group_review_reasons: Reasons the product grouping needs review.
         classification_failure_code: Stable safe code for a failed group-local call.
+        classification_decision_id: Audit decision identifier of the classifier result.
+        classification_prompt_sha: SHA-256[:12] of the classifier system prompt.
+        classification_context_sha: SHA-256[:12] of the full system + user prompt
+            (legal context, dossier, item facts) sent to the model.
         source_snapshot_id: Reviewed packet snapshot used for this workbench.
         source_snapshot_sha256: Immutable hash of the reviewed packet snapshot.
         chapter_attribute_prompts: Chapter attributes reviewers should verify.
@@ -404,6 +410,9 @@ class DeclarationClassificationWorkbench(BaseModel):
     classification_representative_line_id: str | None = None
     classification_group_review_reasons: list[str] = Field(default_factory=list)
     classification_failure_code: str | None = None
+    classification_decision_id: str | None = None
+    classification_prompt_sha: str | None = None
+    classification_context_sha: str | None = None
     source_snapshot_id: str | None = None
     source_snapshot_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
@@ -524,6 +533,7 @@ async def classify_declaration_line_groups(
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
     regulatory_context: TaricRegulatoryContext | None = None,
     language: str = "en",
+    packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
 ) -> list[DeclarationClassificationWorkbench]:
     """Classify each product-candidate group once and distribute its result.
 
@@ -533,6 +543,9 @@ async def classify_declaration_line_groups(
         document_code_expansion_provider: Optional document-code expansion provider.
         regulatory_context: Shared date-bound legal context for product groups.
         language: Output language for classification.
+        packet_lines: All normalized lines of the packet; when supplied, a
+            capped "other goods lines" block is added to each group's dossier
+            context so the classifier sees the consignment around the line.
 
     Returns:
         Per-line workbenches in deterministic group/member order. Every member
@@ -548,6 +561,7 @@ async def classify_declaration_line_groups(
                 document_code_expansion_provider=document_code_expansion_provider,
                 regulatory_context=regulatory_context,
                 language=language,
+                packet_lines=packet_lines,
             )
             for group in groups
         )
@@ -562,6 +576,7 @@ async def _classify_declaration_line_group(
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None,
     regulatory_context: TaricRegulatoryContext | None,
     language: str,
+    packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
 ) -> list[DeclarationClassificationWorkbench]:
     representative = next(
         line for line in group.lines if line.line_id == group.representative_line_id
@@ -597,6 +612,7 @@ async def _classify_declaration_line_group(
     dossier = build_group_classification_evidence_dossier(
         group,
         document_code_expansions=expansions,
+        packet_lines=packet_lines,
     )
     result = await classifier.classify(
         _item_from_line(representative, language=language, dossier=dossier)
@@ -724,6 +740,9 @@ def build_declaration_classification_workbench(
         bti_references=_bti_references(result),
         ecj_references=_ecj_references(result),
         classification_evidence_dossier=classification_evidence_dossier,
+        classification_decision_id=result.decision_id or None,
+        classification_prompt_sha=result.prompt_sha or None,
+        classification_context_sha=result.context_sha or None,
         regulatory_context=context,
         candidate_comparison=comparison,
         chapter_attribute_prompts=_chapter_attribute_prompts(selected_code),
@@ -921,6 +940,14 @@ def build_classification_evidence_dossier(
     )
     if line.sku:
         _append_dossier_fact(facts, fact_seen, fact_type="sku", value=line.sku)
+    if line.supplier:
+        _append_dossier_fact(
+            facts,
+            fact_seen,
+            fact_type="supplier",
+            value=line.supplier,
+            field_path="parties.seller",
+        )
     if line.quantity is not None or line.unit:
         _append_dossier_fact(
             facts,
@@ -1044,8 +1071,19 @@ def build_group_classification_evidence_dossier(
     group: DeclarationClassificationCandidateGroup,
     *,
     document_code_expansions: list[DocumentCodeCandidateExpansion] | None = None,
+    packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
 ) -> ClassificationEvidenceDossier:
-    """Merge every member line's evidence into one group classifier dossier."""
+    """Merge every member line's evidence into one group classifier dossier.
+
+    Args:
+        group: Product-candidate group being classified.
+        document_code_expansions: Expanded candidates from document codes.
+        packet_lines: All packet lines; when supplied, a capped sibling-lines
+            block (excluding group members) is appended to the rendered context.
+
+    Returns:
+        Group dossier with deterministic rendered prompt context.
+    """
 
     facts: list[ClassificationEvidenceDossierFact] = []
     fact_seen: set[tuple[str, str, str, str]] = set()
@@ -1113,8 +1151,16 @@ def build_group_classification_evidence_dossier(
         candidate_codes=candidates,
         conflicts=list(dict.fromkeys(conflicts)),
     )
+    rendered_context = render_classification_evidence_dossier(dossier)
+    if packet_lines:
+        sibling_block = render_sibling_lines_context(
+            packet_lines,
+            exclude_line_ids=group.line_ids,
+        )
+        if sibling_block:
+            rendered_context = f"{rendered_context}\n{sibling_block}"
     return dossier.model_copy(
-        update={"rendered_context": render_classification_evidence_dossier(dossier)},
+        update={"rendered_context": rendered_context},
         deep=True,
     )
 
@@ -1135,6 +1181,12 @@ def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossie
         lines.append(f"Source code: {source_code}")
 
     fact_values = _fact_values_by_type(dossier.facts)
+    if fact_values.get("sku"):
+        lines.append("SKU / article number: " + ", ".join(dict.fromkeys(fact_values["sku"][:6])))
+    if fact_values.get("quantity"):
+        lines.append("Quantity: " + "; ".join(dict.fromkeys(fact_values["quantity"][:6])))
+    if fact_values.get("supplier"):
+        lines.append("Supplier/seller: " + "; ".join(dict.fromkeys(fact_values["supplier"][:3])))
     if fact_values.get("summary"):
         lines.append("Classification evidence: " + "; ".join(fact_values["summary"]))
     technical = []
@@ -1175,6 +1227,11 @@ def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossie
         lines.append("Finished-article indicators: " + ", ".join(dict.fromkeys(fact_values["finished_article"][:6])))
     elif fact_values.get("primary_form"):
         lines.append("Finished-article indicators: none evidenced")
+    if fact_values.get("other_document"):
+        lines.append(
+            "Other supporting documents (reviewer-routed): "
+            + " | ".join(dict.fromkeys(fact_values["other_document"][:6]))
+        )
 
     document_codes = [
         _render_dossier_candidate(candidate)
@@ -1203,17 +1260,115 @@ def _item_from_line(
     language: str,
     dossier: ClassificationEvidenceDossier | None = None,
 ) -> Item:
+    """Build the classifier ``Item`` for a declaration line.
+
+    ``material`` and ``intended_use`` are populated from the line's
+    classification evidence so the chapter pre-pass and BTI term extraction
+    (which read those fields) see the same facts as the rendered dossier.
+
+    Args:
+        line: Representative normalized declaration line.
+        language: Output language.
+        dossier: Pre-built (group) dossier; built per line when omitted. Its
+            ``rendered_context`` (including any sibling-lines block) becomes
+            ``Item.additional_context``.
+
+    Returns:
+        Item ready for ``TARICClassifier.classify``.
+    """
+
     evidence_dossier = dossier or build_classification_evidence_dossier(line)
+    rendered = evidence_dossier.rendered_context or render_classification_evidence_dossier(evidence_dossier)
+    material, intended_use = _material_and_use_from_evidence(line.classification_evidence)
+    candidate_codes = list(
+        dict.fromkeys(
+            digits
+            for candidate in evidence_dossier.candidate_codes
+            if "classification" in set(candidate.usable_for)
+            and len(digits := _digits(candidate.code)) >= 4
+        )
+    )
     return Item(
         description=line.description,
+        material=material,
+        intended_use=intended_use,
         country_of_origin=line.origin_country,
         taric_code=classification_eligible_line_hs_code(line),
         language=language,
-        additional_context=(
-            evidence_dossier.rendered_context
-            or render_classification_evidence_dossier(evidence_dossier)
-        ),
+        additional_context=rendered,
+        candidate_codes=candidate_codes,
     )
+
+
+def _material_and_use_from_evidence(
+    evidence: ClassificationEvidenceProfile | None,
+) -> tuple[str | None, str | None]:
+    """Derive ``Item.material`` / ``Item.intended_use`` from the evidence profile."""
+
+    if evidence is None:
+        return None, None
+    material: str | None = None
+    if evidence.composition:
+        material = evidence.composition
+    elif evidence.material_family:
+        material = evidence.material_family
+        if evidence.polymer_type and evidence.polymer_type.lower() not in material.lower():
+            material = f"{material} ({evidence.polymer_type})"
+    elif evidence.polymer_type:
+        material = evidence.polymer_type
+    intended_use: str | None = None
+    if evidence.grade_or_application:
+        intended_use = evidence.grade_or_application
+    else:
+        for indicator in evidence.intended_use_indicators:
+            if indicator.value and "classification" in set(indicator.usable_for):
+                intended_use = indicator.value
+                break
+    return material, intended_use
+
+
+def render_sibling_lines_context(
+    packet_lines: Sequence[NormalizedDeclarationLine],
+    *,
+    exclude_line_ids: Iterable[str],
+    max_lines: int = SIBLING_CONTEXT_MAX_LINES,
+    max_description_chars: int = SIBLING_CONTEXT_MAX_DESCRIPTION_CHARS,
+) -> str:
+    """Render a capped, deterministic block of other goods lines on the same packet.
+
+    Sibling lines help the classifier read an ambiguous description in the
+    context of the consignment (for example spare parts next to the machine
+    they belong to). Values and prices are deliberately excluded.
+
+    Args:
+        packet_lines: All normalized lines in the packet.
+        exclude_line_ids: Line IDs of the group being classified.
+        max_lines: Maximum sibling lines rendered.
+        max_description_chars: Per-line description cap.
+
+    Returns:
+        Rendered block, or ``""`` when there are no siblings.
+    """
+
+    excluded = set(exclude_line_ids)
+    siblings = [line for line in packet_lines if line.line_id not in excluded]
+    if not siblings:
+        return ""
+    siblings.sort(key=lambda line: line.line_id)
+    rendered: list[str] = []
+    for line in siblings[:max_lines]:
+        description = " ".join(line.description.split())
+        if len(description) > max_description_chars:
+            description = description[: max_description_chars - 1].rstrip() + "…"
+        entry = f"- {description}"
+        printed_code = classification_eligible_line_hs_code(line)
+        if printed_code:
+            entry += f" (printed HS/CN: {printed_code})"
+        rendered.append(entry)
+    header = "Other goods lines on the same invoice"
+    if len(siblings) > max_lines:
+        header += f" (showing {max_lines} of {len(siblings)})"
+    return "\n".join([f"{header}:", *rendered])
 
 
 def _line_context(line: NormalizedDeclarationLine) -> str:

@@ -5,6 +5,7 @@ Loads relevant HS and CN notes based on likely chapters.
 
 import json
 import logging
+import re
 from pathlib import Path
 
 from customs_assistant.classification.attribute_schema import AttributeSchemaRegistry, normalize_chapter
@@ -13,6 +14,243 @@ from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provid
 from customs_assistant.core.log_safety import log_safe_event
 
 logger = logging.getLogger(__name__)
+
+
+NO_CHAPTER_IDENTIFIED_MARKER = (
+    "NO CHAPTER IDENTIFIED — no HS chapter could be determined from the description. "
+    "Classify from first principles using the Section notes below, state which chapter "
+    "you selected and why, and set confidence no higher than medium."
+)
+
+
+class ClassificationContextText(str):
+    """Legal-context prompt text carrying chapter-selection diagnostics.
+
+    The value behaves exactly like ``str`` (callers and tests that treat the
+    context as plain text keep working) while exposing which chapters were
+    requested, rendered, or omitted by the budget, and how chapters were chosen.
+
+    Attributes:
+        chapters: Ranked chapter numbers requested for the prompt.
+        included_chapters: Chapters whose notes are present in the text.
+        omitted_chapters: Chapters dropped because the budget was exhausted.
+        chapter_source: ``"llm"``, ``"keywords"``, or ``"none"``.
+    """
+
+    chapters: list[str]
+    included_chapters: list[str]
+    omitted_chapters: list[str]
+    chapter_source: str
+
+    def __new__(
+        cls,
+        text: str,
+        *,
+        chapters: list[str] | None = None,
+        included_chapters: list[str] | None = None,
+        omitted_chapters: list[str] | None = None,
+        chapter_source: str = "unknown",
+    ) -> "ClassificationContextText":
+        instance = super().__new__(cls, text)
+        instance.chapters = list(chapters or [])
+        instance.included_chapters = list(included_chapters or [])
+        instance.omitted_chapters = list(omitted_chapters or [])
+        instance.chapter_source = chapter_source
+        return instance
+
+
+def _longest_text(values: list[object]) -> str:
+    """Return the longest non-empty string among candidate values."""
+
+    texts = [str(value) for value in values if isinstance(value, str) and value.strip()]
+    if not texts:
+        return ""
+    return max(texts, key=len)
+
+
+def _shortest_text(values: list[object]) -> str:
+    """Return the shortest non-empty string among candidate values."""
+
+    texts = [str(value).strip() for value in values if isinstance(value, str) and value.strip()]
+    if not texts:
+        return ""
+    return min(texts, key=len)
+
+
+def _subheading_key(sub: dict) -> str:
+    """Normalize a subheading code (``8401.10`` and ``840110`` are the same)."""
+
+    return re.sub(r"[^0-9]", "", str(sub.get("code", "")))
+
+
+def _dedupe_subheadings(subheadings: list[object]) -> list[dict]:
+    """Drop repeated subheadings, preferring the description without list dashes."""
+
+    merged: dict[str, dict] = {}
+    order: list[str] = []
+    for index, sub in enumerate(subheadings):
+        if not isinstance(sub, dict):
+            continue
+        key = _subheading_key(sub) or f"__anon_{index}"
+        description = str(sub.get("description", "") or "").strip()
+        clean_description = description.lstrip("- ").strip()
+        if key not in merged:
+            merged[key] = {**sub, "description": clean_description}
+            order.append(key)
+            continue
+        if len(clean_description) > len(merged[key].get("description", "")):
+            merged[key]["description"] = clean_description
+    return [merged[key] for key in order]
+
+
+def _merge_headings(heading_groups: list[list[object]]) -> list[dict]:
+    """Merge heading fragments by 4-digit code, preserving first-seen order."""
+
+    merged: dict[str, dict] = {}
+    order: list[str] = []
+    for headings in heading_groups:
+        for heading in headings:
+            if not isinstance(heading, dict):
+                continue
+            code = str(heading.get("code", "")).strip()
+            key = code or f"__anon_{len(order)}"
+            if key not in merged:
+                merged[key] = dict(heading)
+                order.append(key)
+                continue
+            existing = merged[key]
+            for field in ("description", "explanatory_notes"):
+                existing[field] = _longest_text([existing.get(field), heading.get(field)])
+            existing["subheadings"] = (existing.get("subheadings") or []) + (
+                heading.get("subheadings") or []
+            )
+    for heading in merged.values():
+        heading["subheadings"] = _dedupe_subheadings(heading.get("subheadings") or [])
+    return [merged[key] for key in order]
+
+
+def _merge_chapters(chapters: list[object]) -> tuple[list[dict], int]:
+    """Merge chapter fragments that share a chapter number.
+
+    Args:
+        chapters: Raw chapter records, possibly split into several fragments
+            that each carry only legal notes, explanatory notes, or headings.
+
+    Returns:
+        Tuple of merged chapters in first-seen order and the number of
+        duplicate fragments that were folded away.
+    """
+
+    grouped: dict[str, list[dict]] = {}
+    order: list[str] = []
+    for chapter in chapters:
+        if not isinstance(chapter, dict):
+            continue
+        number = str(chapter.get("number", "")).strip()
+        if not number:
+            continue
+        key = number.zfill(2)
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(chapter)
+
+    merged: list[dict] = []
+    duplicates = 0
+    for key in order:
+        fragments = grouped[key]
+        duplicates += max(0, len(fragments) - 1)
+        merged.append(
+            {
+                "number": key,
+                "title": _shortest_text([fragment.get("title") for fragment in fragments]),
+                "legal_notes": _longest_text([fragment.get("legal_notes") for fragment in fragments]),
+                "explanatory_notes": _longest_text(
+                    [fragment.get("explanatory_notes") for fragment in fragments]
+                ),
+                "headings": _merge_headings(
+                    [
+                        fragment.get("headings") or []
+                        for fragment in fragments
+                        if isinstance(fragment.get("headings"), list)
+                    ]
+                ),
+            }
+        )
+    return merged, duplicates
+
+
+def normalize_hs_hierarchy(records: object) -> list[dict]:
+    """Merge split and duplicated HS hierarchy records into one record per section.
+
+    The shipped ``customs_hierarchy.json`` stores each Section as several
+    fragments: one record carries ``legal_notes`` with ``chapters=[]``, a
+    sibling carries ``chapters`` with empty notes, and chapters themselves are
+    repeated as fragments that hold only legal notes, only explanatory notes,
+    or only headings. Retrieval that expects one complete record per section
+    (``get_relevant_section_notes``, ``get_chapter_context``) would otherwise
+    miss section notes entirely and emit every chapter two to four times.
+
+    Args:
+        records: Raw parsed JSON hierarchy.
+
+    Returns:
+        Normalized list with one record per ``roman_id`` and one chapter per
+        number. Records without ``roman_id`` are passed through unchanged.
+    """
+
+    if not isinstance(records, list):
+        return []
+
+    grouped_sections: dict[str, list[dict]] = {}
+    section_order: list[str] = []
+    passthrough: list[dict] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        roman_id = str(record.get("roman_id", "")).strip()
+        if not roman_id:
+            passthrough.append(record)
+            continue
+        if roman_id not in grouped_sections:
+            grouped_sections[roman_id] = []
+            section_order.append(roman_id)
+        grouped_sections[roman_id].append(record)
+
+    normalized: list[dict] = []
+    sections_merged = 0
+    chapters_deduplicated = 0
+    for roman_id in section_order:
+        fragments = grouped_sections[roman_id]
+        sections_merged += max(0, len(fragments) - 1)
+        raw_chapters: list[object] = []
+        for fragment in fragments:
+            chapters = fragment.get("chapters")
+            if isinstance(chapters, list):
+                raw_chapters.extend(chapters)
+        merged_chapters, duplicates = _merge_chapters(raw_chapters)
+        chapters_deduplicated += duplicates
+        normalized.append(
+            {
+                "roman_id": roman_id,
+                "title": _shortest_text([fragment.get("title") for fragment in fragments]),
+                "legal_notes": _longest_text([fragment.get("legal_notes") for fragment in fragments]),
+                "explanatory_notes": _longest_text(
+                    [fragment.get("explanatory_notes") for fragment in fragments]
+                ),
+                "chapters": merged_chapters,
+            }
+        )
+    if sections_merged or chapters_deduplicated:
+        logger.info(
+            "Normalized HS hierarchy fragments",
+            extra={
+                "sections_merged": sections_merged,
+                "chapters_deduplicated": chapters_deduplicated,
+                "section_count": len(normalized),
+            },
+        )
+    return normalized + passthrough
 
 
 class ContextEngine:
@@ -68,7 +306,8 @@ class ContextEngine:
 
         if hs_path.exists():
             with open(hs_path, encoding="utf-8") as f:
-                self.hs_data = json.load(f)
+                raw_hs_data = json.load(f)
+            self.hs_data = normalize_hs_hierarchy(raw_hs_data)
             logger.info(f"Loaded HS notes from {hs_path}")
         else:
             logger.warning(f"HS notes not found at {hs_path}")
@@ -237,80 +476,212 @@ class ContextEngine:
         )
         return "\n\n".join(notes), truncation_warnings
 
-    def get_chapter_context(self, chapter_numbers: list[str], max_length: int | None = None) -> str:
-        """
-        Get HS notes for specific chapters.
+    def _chapter_lookup(self) -> dict[str, dict]:
+        """Index chapters by zero-padded number (first occurrence wins)."""
 
-        Args:
-            chapter_numbers: List of 2-digit chapter codes, e.g., ["02", "05"]
-
-        Returns:
-            Formatted context string with legal and explanatory notes
-        """
-        if not self.hs_data:
-            return ""
-
-        context_parts = []
-
+        lookup: dict[str, dict] = {}
         for item in self.hs_data:
             if not isinstance(item, dict):
                 continue
-
-            chapters_to_check = []
-
             if "chapters" in item:
                 chapters_to_check = item.get("chapters", [])
             elif "number" in item:
                 chapters_to_check = [item]
-
+            else:
+                continue
             for chapter in chapters_to_check:
                 if not isinstance(chapter, dict):
                     continue
-
                 chapter_num = str(chapter.get("number", "")).zfill(2)
-                if chapter_num not in chapter_numbers:
+                lookup.setdefault(chapter_num, chapter)
+        return lookup
+
+    @staticmethod
+    def _cut_at_sentence(text: str, max_chars: int) -> str:
+        """Cut text at the last sentence boundary before ``max_chars``."""
+
+        if len(text) <= max_chars:
+            return text
+        marker = " […]"
+        limit = max(0, max_chars - len(marker))
+        window = text[:limit]
+        boundary = max(window.rfind(". "), window.rfind(".\n"), window.rfind("; "))
+        if boundary < limit // 2:
+            boundary = limit
+        else:
+            boundary += 1
+        return window[:boundary].rstrip() + marker
+
+    def _render_chapter(
+        self,
+        chapter_num: str,
+        chapter: dict,
+        heading_note_max_chars: int,
+        include_subheadings: bool = True,
+    ) -> str:
+        """Render one chapter's legal notes, explanatory notes and headings."""
+
+        part = [f"## Chapter {chapter_num}: {chapter.get('title', '')}"]
+        if chapter.get("legal_notes"):
+            part.append(f"\n### Legal Notes\n{chapter['legal_notes']}")
+        if chapter.get("explanatory_notes"):
+            part.append(f"\n### Explanatory Notes\n{chapter['explanatory_notes']}")
+        headings = chapter.get("headings", [])
+        if headings:
+            part.append("\n### Headings")
+            for heading in headings:
+                if not isinstance(heading, dict):
                     continue
+                code = heading.get("code", "")
+                desc = heading.get("description", "")
+                expl = heading.get("explanatory_notes", "")
+                part.append(f"\n**{code}** - {desc}")
+                if expl and heading_note_max_chars > 0:
+                    part.append(self._cut_at_sentence(str(expl), heading_note_max_chars))
+                if not include_subheadings:
+                    continue
+                for sub in heading.get("subheadings", []):
+                    if isinstance(sub, dict):
+                        part.append(f"  - {sub.get('code', '')}: {sub.get('description', '')}")
+        return "\n".join(part)
 
-                # Add chapter info
-                part = [f"## Chapter {chapter_num}: {chapter.get('title', '')}"]
+    def get_chapter_context_with_report(
+        self,
+        chapter_numbers: list[str],
+        max_length: int | None = None,
+        heading_note_max_chars: int | None = None,
+    ) -> tuple[str, list[str], list[str]]:
+        """Render HS notes for chapters in the requested (ranked) order under a budget.
 
-                # Legal notes
-                if chapter.get("legal_notes"):
-                    part.append(f"\n### Legal Notes\n{chapter['legal_notes']}")
+        Chapters are emitted in the order given, so the caller's top-ranked
+        chapter is never starved by a later, larger one. When the budget cannot
+        hold a chapter, the first chapter is truncated with a visible marker and
+        subsequent chapters are omitted with an explicit in-prompt marker.
 
-                # Explanatory notes
-                if chapter.get("explanatory_notes"):
-                    part.append(f"\n### Explanatory Notes\n{chapter['explanatory_notes']}")
+        Args:
+            chapter_numbers: Chapter codes ranked most to least likely.
+            max_length: Total character budget; ``None`` means unlimited.
+            heading_note_max_chars: Per-heading explanatory-note cut.
 
-                # Headings
-                headings = chapter.get("headings", [])
-                if headings:
-                    part.append("\n### Headings")
-                    for heading in headings:
-                        if not isinstance(heading, dict):
-                            continue
-                        code = heading.get("code", "")
-                        desc = heading.get("description", "")
-                        expl = heading.get("explanatory_notes", "")
-                        part.append(f"\n**{code}** - {desc}")
-                        if expl:
-                            part.append(f"{expl[:500]}...")  # Truncate long explanations
+        Returns:
+            Tuple of rendered context, chapter numbers that were included, and
+            chapter numbers omitted because the budget was exhausted.
+        """
 
-                        # Subheadings
-                        for sub in heading.get("subheadings", []):
-                            if isinstance(sub, dict):
-                                part.append(f"  - {sub.get('code', '')}: {sub.get('description', '')}")
+        if not self.hs_data:
+            return "", [], []
 
-                context_parts.append("\n".join(part))
+        if heading_note_max_chars is None:
+            heading_note_max_chars = get_config().classification_heading_note_max_chars
 
-        context = "\n\n---\n\n".join(context_parts)
-        if max_length is not None and len(context) > max_length:
-            logger.warning(
-                "Chapter legal context truncated due to %s char limit. Original length: %s chars",
-                max_length,
-                len(context),
+        lookup = self._chapter_lookup()
+        requested: list[str] = []
+        for chapter in chapter_numbers:
+            try:
+                normalized = normalize_chapter(str(chapter))
+            except ValueError:
+                normalized = str(chapter).zfill(2)
+            if normalized not in requested:
+                requested.append(normalized)
+
+        separator = "\n\n---\n\n"
+        available = [(num, lookup[num]) for num in requested if num in lookup]
+        if not available:
+            return "", [], []
+
+        # Graceful degradation: shrink per-heading explanatory notes before
+        # dropping whole chapters, so every ranked chapter keeps its legal notes
+        # and heading list. Levels are tried in order until the total fits.
+        levels: list[tuple[int, bool]] = [(heading_note_max_chars, True)]
+        for level in (600, 300, 0):
+            if level < heading_note_max_chars:
+                levels.append((level, True))
+        levels.append((0, False))  # legal notes + 4-digit headings only
+        def _abbreviation_notice(level: int, include_subs: bool) -> str:
+            if (level, include_subs) == levels[0]:
+                return ""
+            if not include_subs:
+                detail = "; legal notes and 4-digit heading titles only"
+            elif level:
+                detail = f" to {level} chars"
+            else:
+                detail = "; heading and subheading titles only"
+            return "[HEADING EXPLANATORY NOTES ABBREVIATED" + detail + " to fit the legal-context budget]"
+
+        notice = ""
+        rendered_by_chapter: dict[str, str] = {}
+        for level, include_subs in levels:
+            rendered_by_chapter = {
+                num: self._render_chapter(num, chapter, level, include_subheadings=include_subs)
+                for num, chapter in available
+            }
+            notice = _abbreviation_notice(level, include_subs)
+            blocks = ([notice] if notice else []) + list(rendered_by_chapter.values())
+            total = sum(len(text) for text in blocks) + len(separator) * (len(blocks) - 1)
+            if max_length is None or total <= max_length:
+                break
+
+        parts: list[str] = []
+        included: list[str] = []
+        omitted: list[str] = []
+        used = 0
+        if notice:
+            parts.append(notice)
+            used += len(notice)
+            logger.info(
+                "Chapter heading explanatory notes abbreviated",
+                extra={"heading_note_chars": level, "chapters": requested},
             )
-            return context[:max_length]
+
+        for chapter_num, _chapter in available:
+            rendered = rendered_by_chapter[chapter_num]
+            cost = len(rendered) + (len(separator) if parts else 0)
+            if max_length is None or used + cost <= max_length:
+                parts.append(rendered)
+                included.append(chapter_num)
+                used += cost
+                continue
+            if not included:
+                remaining = max(0, max_length - used - (len(separator) if parts else 0))
+                marker = f"\n\n[CHAPTER {chapter_num} NOTES TRUNCATED at {remaining} chars — budget exhausted]"
+                cut = self._cut_at_sentence(rendered, max(0, remaining - len(marker)))
+                parts.append(cut + marker)
+                included.append(chapter_num)
+                used += len(cut) + len(marker) + (len(separator) if len(parts) > 1 else 0)
+                logger.warning(
+                    "Chapter %s legal context truncated due to %s char limit. Original length: %s chars",
+                    chapter_num,
+                    max_length,
+                    len(rendered),
+                )
+                continue
+            omitted.append(chapter_num)
+
+        if omitted:
+            parts.append(
+                "[CHAPTER NOTES OMITTED: "
+                + ", ".join(omitted)
+                + " — budget exhausted; verify these chapters' legal notes manually]"
+            )
+            logger.warning(
+                "Chapter legal context omitted chapters %s due to %s char limit",
+                omitted,
+                max_length,
+            )
+        return separator.join(parts), included, omitted
+
+    def get_chapter_context(self, chapter_numbers: list[str], max_length: int | None = None) -> str:
+        """Render HS notes for chapters in ranked order (see ``get_chapter_context_with_report``).
+
+        Args:
+            chapter_numbers: Chapter codes ranked most to least likely.
+            max_length: Total character budget; ``None`` means unlimited.
+
+        Returns:
+            Formatted context string with legal and explanatory notes.
+        """
+
+        context, _, _ = self.get_chapter_context_with_report(chapter_numbers, max_length=max_length)
         return context
 
     def get_cn_context(self, hs_code_prefix: str) -> str:
@@ -333,7 +704,7 @@ class ContextEngine:
         if isinstance(self.cn_data, dict):
             for code, note_text in self.cn_data.items():
                 if code.startswith(prefix):
-                    notes.append(f"**{code}**: {note_text}")
+                    notes.extend(self._render_cn_note(code, note_text))
         elif isinstance(self.cn_data, list):
             for item in self.cn_data:
                 if isinstance(item, dict):
@@ -342,6 +713,82 @@ class ContextEngine:
                         notes.append(f"**{code}**: {item.get('text', item.get('notes', ''))}")
 
         return "\n".join(notes)
+
+    @staticmethod
+    def _render_cn_note(code: str, note_text: object) -> list[str]:
+        """Render one CN note entry as prompt lines (no Python reprs)."""
+
+        if isinstance(note_text, str):
+            return [f"**{code}**: {note_text}"]
+        if isinstance(note_text, list):
+            lines: list[str] = []
+            for entry in note_text:
+                if isinstance(entry, dict):
+                    codes = str(entry.get("codes") or entry.get("code") or code).strip()
+                    note = str(entry.get("note") or entry.get("text") or "").strip()
+                    if note:
+                        lines.append(f"**{codes}**: {note}")
+                elif isinstance(entry, str) and entry.strip():
+                    lines.append(f"**{code}**: {entry.strip()}")
+            return lines
+        if isinstance(note_text, dict):
+            note = str(note_text.get("note") or note_text.get("text") or "").strip()
+            return [f"**{code}**: {note}"] if note else []
+        return [f"**{code}**: {note_text}"]
+
+    def get_cn_notes_for_headings(
+        self,
+        headings: list[str],
+        max_chars: int | None = None,
+        max_headings: int = 3,
+    ) -> str:
+        """Render heading-level CN explanatory notes for candidate headings under a cap.
+
+        Args:
+            headings: Candidate 4-digit headings (longer codes are cut to 4 digits),
+                ranked most to least likely.
+            max_chars: Total character budget; defaults to
+                ``classification_cn_notes_max_chars``.
+            max_headings: Maximum headings rendered.
+
+        Returns:
+            A ``# CN Explanatory Notes (candidate headings)`` block or ``""`` when
+            no notes exist for any heading.
+        """
+
+        if max_chars is None:
+            max_chars = get_config().classification_cn_notes_max_chars
+
+        seen: list[str] = []
+        for heading in headings:
+            digits = re.sub(r"[^0-9]", "", str(heading))[:4]
+            if len(digits) == 4 and digits not in seen:
+                seen.append(digits)
+        seen = seen[:max_headings]
+
+        blocks: list[str] = []
+        used = 0
+        omitted: list[str] = []
+        for heading in seen:
+            block = self.get_cn_refinement_context(heading)
+            if not block:
+                continue
+            if used + len(block) > max_chars:
+                remaining = max_chars - used
+                if not blocks and remaining > 200:
+                    blocks.append(self._cut_at_sentence(block, remaining))
+                    used += remaining
+                else:
+                    omitted.append(heading)
+                continue
+            blocks.append(block)
+            used += len(block)
+
+        if not blocks:
+            return ""
+        if omitted:
+            blocks.append(f"[CN NOTES OMITTED for headings {', '.join(omitted)} — budget exhausted]")
+        return "# CN Explanatory Notes (candidate headings)\n" + "\n\n".join(blocks)
 
     async def identify_chapters_via_llm(
         self, description: str, material: str | None = None, intended_use: str | None = None
@@ -509,15 +956,18 @@ Use: {intended_use or "Not specified"}"""
         matched_chapters = []
         for chapter, keywords in chapter_keywords.items():
             for keyword in keywords:
-                if keyword in description_lower:
+                # Whole-word matching: "ink" must not match "verzinkt", "art" must
+                # not match "parts", "pen" must not match "Pumpen".
+                if re.search(
+                    rf"(?<![a-z0-9]){re.escape(keyword)}(?:e?s)?(?![a-z0-9])",
+                    description_lower,
+                ):
                     if chapter not in matched_chapters:
                         matched_chapters.append(chapter)
                     break
 
-        # Default to a broad set if nothing matches
-        if not matched_chapters:
-            matched_chapters = ["84", "85", "39", "73"]  # Common catch-all
-
+        # No default catch-all: an empty result lets the caller fall back to
+        # broad Section notes and mark chapter identification as not checked.
         return matched_chapters[:5]  # Limit to 5 chapters max
 
     async def get_classification_context(
@@ -537,11 +987,16 @@ Use: {intended_use or "Not specified"}"""
         """
         # 1. Try LLM-based identification first
         chapters = await self.identify_chapters_via_llm(description, material, intended_use)
+        chapter_source = "llm"
 
         # 2. Fallback to keyword-based identification if LLM fails
         if chapters is None:
             chapters = self.identify_likely_chapters(description)
+            chapter_source = "keywords" if chapters else "none"
             logger.info(f"LLM chapter identification failed, fell back to keywords. Chapters: {chapters}")
+        elif not chapters:
+            chapter_source = "none"
+            logger.info("LLM chapter identification returned no chapters")
         else:
             logger.info(f"LLM identified likely chapters: {chapters}")
 
@@ -551,12 +1006,13 @@ Use: {intended_use or "Not specified"}"""
         parts = []
 
         # Section-level notes for the candidate chapters first. Broad all-section
-        # fallback is reserved for cases where no chapter-specific section can be found.
+        # fallback is reserved for cases where no chapter could be identified.
         section_notes_text, truncation_warnings = self.get_relevant_section_notes(
             chapters,
             max_length=config.classification_relevant_section_notes_max_chars,
         )
-        if not section_notes_text and not chapters:
+        if not chapters:
+            parts.append(NO_CHAPTER_IDENTIFIED_MARKER)
             section_notes_text, truncation_warnings = self._get_section_notes_with_truncation_check(
                 max_length=config.classification_relevant_section_notes_max_chars,
             )
@@ -577,8 +1033,8 @@ Use: {intended_use or "Not specified"}"""
             else:
                 parts.append(warning_msg)
 
-        # Chapter-specific HS notes
-        chapter_context = self.get_chapter_context(
+        # Chapter-specific HS notes in ranked order under the chapter budget.
+        chapter_context, included_chapters, omitted_chapters = self.get_chapter_context_with_report(
             chapters,
             max_length=config.classification_chapter_context_max_chars,
         )
@@ -589,8 +1045,9 @@ Use: {intended_use or "Not specified"}"""
         if attribute_schema_context:
             parts.append(attribute_schema_context)
 
-        # CN notes for refinement (6→8 digits)
-        # We'll add these after initial classification when we know the heading
+        # Heading-level CN notes are appended by the classifier for candidate
+        # headings it already knows (document-supplied codes); see
+        # ``get_cn_refinement_context``.
 
         context = "\n\n---\n\n".join(parts)
         if len(context) > config.classification_legal_context_max_chars:
@@ -603,7 +1060,13 @@ Use: {intended_use or "Not specified"}"""
                 context[: config.classification_legal_context_max_chars]
                 + "\n\nWARNING: CLASSIFICATION LEGAL CONTEXT TRUNCATED."
             )
-        return context
+        return ClassificationContextText(
+            context,
+            chapters=list(chapters),
+            included_chapters=included_chapters,
+            omitted_chapters=omitted_chapters,
+            chapter_source=chapter_source,
+        )
 
     def get_cn_refinement_context(self, hs_code_6: str) -> str:
         """

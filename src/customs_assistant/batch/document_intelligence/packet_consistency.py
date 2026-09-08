@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from customs_assistant.batch.document_intelligence.conflicts import (
+    normalize_country_code,
     normalize_party_identity,
     party_identities_match,
 )
@@ -104,6 +105,7 @@ class PacketConsistencyIssueType(StrEnum):
     PARTY_MISMATCH = "party_mismatch"
     INCOTERM_MISMATCH = "incoterm_mismatch"
     TRANSPORT_MISMATCH = "transport_mismatch"
+    SINGLE_SOURCE = "single_source"
     SEMANTIC_GOODS_CONFLICT = "semantic_goods_conflict"
     CLASSIFICATION_EVIDENCE_GAP = "classification_evidence_gap"
     ORIGIN_PROOF_LIMITATION = "origin_proof_limitation"
@@ -200,6 +202,7 @@ class PacketConsistencyReviewer:
             for record in bundle.documents
             if record.role == DocumentRole.PRIMARY_GOODS_INVOICE and record.filename
         }
+        compared_fields: set[str] = set()
         issues: list[PacketConsistencyIssue] = []
         issues.extend(self._amount_scope_issues(bundle))
         issues.extend(self._value_issues(bundle))
@@ -207,8 +210,10 @@ class PacketConsistencyReviewer:
         issues.extend(
             self._weight_issues(
                 observations,
+                bundle=bundle,
                 primary_documents=primary_documents,
                 source_linkages=source_linkages,
+                compared_fields=compared_fields,
             )
         )
         issues.extend(self._net_exceeds_gross_issues(bundle, observations))
@@ -219,7 +224,7 @@ class PacketConsistencyReviewer:
         issues.extend(self._party_issues(observations))
         issues.extend(self._incoterm_issues(observations))
         issues.extend(self._transport_issues(observations))
-        report = _report_from_issues(issues)
+        report = _report_from_issues(issues, compared_fields=bool(compared_fields))
         emit_packet_consistency_review_completed(report)
         return report
 
@@ -564,8 +569,10 @@ class PacketConsistencyReviewer:
         self,
         observations: list[_FactObservation],
         *,
+        bundle: DocumentBundle,
         primary_documents: set[str] | None = None,
         source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
+        compared_fields: set[str] | None = None,
     ) -> list[PacketConsistencyIssue]:
         """Return cross-document package mass mismatch issues."""
 
@@ -576,6 +583,8 @@ class PacketConsistencyReviewer:
         issues: list[PacketConsistencyIssue] = []
         primary_documents = primary_documents or set()
         source_linkages = source_linkages or {}
+        compared_fields = compared_fields if compared_fields is not None else set()
+        detail_keys = _container_detail_weight_keys(bundle)
         for field_key, issue_id, label in [
             ("package.gross_weight", "weight_mismatch:gross_weight", "Gross weight"),
             ("package.net_weight", "weight_mismatch:net_weight", "Net weight"),
@@ -590,10 +599,25 @@ class PacketConsistencyReviewer:
                     source_linkages=source_linkages,
                     source_is_user_primary=source_is_user_primary,
                 )
+                and not _is_container_detail_weight_observation(
+                    observation,
+                    field_key=field_key,
+                    detail_keys=detail_keys,
+                )
             ]
             by_document = _numeric_observations_by_document(field_observations)
+            if len(by_document) == 1:
+                issues.append(
+                    _single_source_issue(
+                        field_key=field_key,
+                        observations=[by_document[0].observation],
+                        label=label,
+                    )
+                )
+                continue
             if len(by_document) < 2:
                 continue
+            compared_fields.add(field_key)
             weights = [item.amount for item in by_document]
             if _all_amounts_match(
                 weights,
@@ -1240,7 +1264,7 @@ def merge_packet_consistency_reports(
             issues.append(issue)
     if not issues and all_not_checked:
         return PacketConsistencyReport()
-    return _report_from_issues(issues)
+    return _report_from_issues(issues, compared_fields=not all_not_checked)
 
 
 class SemanticPacketReviewer:
@@ -1394,13 +1418,24 @@ def _packet_consistency_issue_key(issue: PacketConsistencyIssue) -> tuple[str, .
     )
 
 
-def _report_from_issues(issues: list[PacketConsistencyIssue]) -> PacketConsistencyReport:
+def _report_from_issues(
+    issues: list[PacketConsistencyIssue],
+    *,
+    compared_fields: bool = True,
+) -> PacketConsistencyReport:
     """Build aggregate packet consistency status from issues."""
 
     if any(issue.severity == PacketConsistencySeverity.BLOCKING for issue in issues):
         status = PacketConsistencyStatus.BLOCKED
     elif any(issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED for issue in issues):
         status = PacketConsistencyStatus.NEEDS_REVIEW
+    elif (
+        any(issue.issue_type == PacketConsistencyIssueType.SINGLE_SOURCE for issue in issues)
+        and not compared_fields
+    ):
+        status = PacketConsistencyStatus.NOT_CHECKED
+    elif not issues and not compared_fields:
+        status = PacketConsistencyStatus.NOT_CHECKED
     else:
         status = PacketConsistencyStatus.READY
     return PacketConsistencyReport(status=status, issues=issues)
@@ -2538,6 +2573,64 @@ def _package_reconciliation_issue(
     )
 
 
+def _container_detail_weight_keys(
+    bundle: DocumentBundle,
+) -> set[tuple[str, str, Decimal]]:
+    """Return source/field/kg keys for container-detail package rows.
+
+    Shipment-level weight comparison must not treat per-container packing rows
+    as competing packet totals. ``_package_row_issues`` already reconciles the
+    sum of those rows against a B/L or packing total.
+    """
+
+    keys: set[tuple[str, str, Decimal]] = set()
+    for row in bundle.declaration_facts.packages.rows:
+        is_detail = row.semantic_level.value == "line" or (
+            row.semantic_level.value == "document_total"
+            and row.container_number is not None
+        )
+        if not is_detail:
+            continue
+        for field_name, field_key in (
+            ("net_weight", "package.net_weight"),
+            ("gross_weight", "package.gross_weight"),
+        ):
+            fact = getattr(row, field_name)
+            if fact is None:
+                continue
+            amount = _weight_kg_from_value(fact.value)
+            if amount is None:
+                continue
+            documents = {
+                anchor.source_document
+                for anchor in fact.anchors
+                if anchor.source_document
+            } or {"bundle"}
+            for document in documents:
+                keys.add((document, field_key, amount))
+    return keys
+
+
+def _is_container_detail_weight_observation(
+    observation: _FactObservation,
+    *,
+    field_key: str,
+    detail_keys: set[tuple[str, str, Decimal]],
+) -> bool:
+    """Return whether a weight observation came from a container-detail row."""
+
+    if not detail_keys:
+        return False
+    amount = _weight_kg_from_value(observation.value)
+    if amount is None:
+        return False
+    return (
+        observation.source_document or "bundle",
+        field_key,
+        amount,
+    ) in detail_keys
+
+
 def _numeric_observations_by_document(
     observations: list[_FactObservation],
 ) -> list[_NumericObservation]:
@@ -2583,6 +2676,29 @@ def _first_observation_per_value(
             )[0]
         )
     return observations
+
+
+def _single_source_issue(
+    *,
+    field_key: str,
+    observations: list[_FactObservation],
+    label: str,
+) -> PacketConsistencyIssue:
+    """Return an informational issue when a field exists on only one document."""
+
+    return _build_issue(
+        issue_id=f"single_source:{field_key}",
+        severity=PacketConsistencySeverity.INFO,
+        issue_type=PacketConsistencyIssueType.SINGLE_SOURCE,
+        field_keys=[field_key],
+        observations=observations,
+        explanation=(
+            f"{label} appears on only one document, so it was not cross-checked."
+        ),
+        suggested_action=(
+            "Confirm the value against another packet document when one is available."
+        ),
+    )
 
 
 def _build_issue(
@@ -2805,8 +2921,13 @@ def _normalized_text_value(value: object) -> str:
 
 
 def _normalize_country(value: object) -> str:
-    text = _normalized_text_value(value).casefold()
-    return re.sub(r"[^a-z0-9]+", "", text)
+    text = _normalized_text_value(value)
+    if not text:
+        return ""
+    code = normalize_country_code(text)
+    if code:
+        return code
+    return re.sub(r"[\s._/-]+", "", text).casefold()
 
 
 _INCOTERM_CODES = {

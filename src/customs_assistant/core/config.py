@@ -608,6 +608,22 @@ class CustomsConfig(BaseModel):
         ge=1000,
         description="Maximum total classification legal-context characters.",
     )
+    classification_heading_note_max_chars: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_HEADING_NOTE_MAX_CHARS",
+            1200,
+        ),
+        ge=100,
+        description="Maximum characters of explanatory notes rendered per 4-digit heading.",
+    )
+    classification_cn_notes_max_chars: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_CN_NOTES_MAX_CHARS",
+            6000,
+        ),
+        ge=500,
+        description="Maximum characters of heading-level CN explanatory notes added to the one-shot prompt.",
+    )
     classification_deterministic_candidate_pipeline_enabled: bool = Field(
         default_factory=lambda: _env_bool(
             "CUSTOMS_CLASSIFICATION_DETERMINISTIC_CANDIDATE_PIPELINE_ENABLED",

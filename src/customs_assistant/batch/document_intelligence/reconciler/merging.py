@@ -3584,6 +3584,7 @@ class ReconcilerMergingMixin:
                 else transport_conflict or quantity_conflict or package_count_conflict
             ),
             product_mismatch=product_mismatch,
+            goods_unrelated=bool(primary_goods) and not shared_goods,
         )
         source_id = support_record.document_id or support_record.segment_id
         target_id = primary_record.document_id or primary_record.segment_id
@@ -3855,6 +3856,7 @@ class ReconcilerMergingMixin:
         shared_quantities: bool,
         transport_conflict: bool = False,
         product_mismatch: bool = False,
+        goods_unrelated: bool = False,
     ) -> DocumentShipmentLinkage:
         """Classify a support document's shipment relationship."""
 
@@ -3873,9 +3875,19 @@ class ReconcilerMergingMixin:
             return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
         transport_typed = DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(record)
         if applicability == DocumentLinkApplicability.UNLINKED:
-            if transport_typed and not transport_conflict:
-                return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
-            return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            # Uploaded together is not enough. An unlinked B/L may still describe
+            # the current consignment when the invoice has no goods to contradict
+            # (complementary packing + B/L). It must not win packet masses when
+            # the invoice already names different goods.
+            if not transport_typed:
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            if product_mismatch or goods_unrelated:
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            if transport_conflict:
+                if shared_goods and not has_strong_link:
+                    return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
         if record.document_type in {
             DocumentType.CUSTOMS_DECLARATION,
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
@@ -4155,13 +4167,14 @@ class ReconcilerMergingMixin:
     ) -> set[str]:
         """Return filenames and stable IDs allowed to set packet logistics/value."""
 
-        linkage_by_id = {
+        link_by_id = {
             link.source_entity_id: link.shipment_linkage
             for link in entity_links
             if link.source_entity_id
         }
         authorized: set[str] = set()
         primary_id = primary_record.document_id or primary_record.segment_id
+        current_linkages = {item.value for item in CURRENT_SHIPMENT_LINKAGES}
         for record in records:
             record_id = record.document_id or record.segment_id
             keys = {
@@ -4179,8 +4192,8 @@ class ReconcilerMergingMixin:
             if is_primary:
                 authorized.update(keys)
                 continue
-            linkage = linkage_by_id.get(record_id or "", "")
-            if linkage in {item.value for item in CURRENT_SHIPMENT_LINKAGES}:
+            linkage = link_by_id.get(record_id or "", "")
+            if linkage in current_linkages:
                 authorized.update(keys)
         return authorized
 

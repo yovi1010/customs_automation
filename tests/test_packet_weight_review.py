@@ -425,8 +425,8 @@ def test_packet_asks_reviewer_when_bl_weight_exceeds_packing_and_cmr() -> None:
     assert any(issue_id.startswith("weight_mismatch:") or issue_id.startswith("weight_scope_mismatch:") for issue_id in issue_ids)
 
 
-def test_weight_scope_mismatch_readmits_unlinked_bill_of_lading(monkeypatch) -> None:
-    """A B/L consignment mass must stay selectable even if shipment gating drops it."""
+def test_weight_scope_mismatch_does_not_readmit_unlinked_bill_of_lading(monkeypatch) -> None:
+    """An unlinked B/L must not re-enter diffs sources after shipment gating."""
 
     bundle = DocumentReconciler().reconcile_documents(
         [
@@ -454,13 +454,14 @@ def test_weight_scope_mismatch_readmits_unlinked_bill_of_lading(monkeypatch) -> 
     consistency = PacketConsistencyReviewer().review(bundle)
     matrix = build_packet_comparison_matrix(bundle, consistency_report=consistency)
     net = _field(matrix, "package.net_weight")
-    assert net.status == ComparisonFieldStatus.MISMATCH
-    assert len(net.options) >= 2
-    assert any(
-        "landing" in doc.lower() or "lading" in doc.lower()
+    source_docs = {source.source_document for source in net.sources}
+    option_docs = {
+        document
         for option in net.options
-        for doc in option.source_documents
-    )
+        for document in option.source_documents
+    }
+    assert "Bill_of_Landing.pdf" not in source_docs
+    assert "Bill_of_Landing.pdf" not in option_docs
 
 
 def test_net_exceeding_gross_forces_reviewer_choice() -> None:

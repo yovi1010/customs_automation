@@ -123,6 +123,7 @@ def _audited_item(*, with_provenance: bool = True) -> ProcessedLineItem:
         classification_model_provider="openai",
         classification_model_id="gpt-5-mini",
         classification_prompt_sha="classprompt123",
+        classification_context_sha="classctx00456",
         classification_taric_version="2026-06-01",
         classification_decided_at=datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
         classification_correlation_id="batch-audit-001",
@@ -301,6 +302,7 @@ def test_existing_decision_and_declaration_lineage_columns_remain() -> None:
         assert row["Classification Model Provider"] == "openai"
         assert row["Classification Model ID"] == "gpt-5-mini"
         assert row["Classification Prompt SHA"] == "classprompt123"
+        assert row["Classification Context SHA"] == "classctx00456"
         assert row["Origin Decision ID"] == "origin-decision-001"
         assert row["Origin Model Provider"] == "deterministic"
         assert row["Origin Model ID"] == "psr-evaluator"

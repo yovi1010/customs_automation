@@ -98,6 +98,7 @@ class AuditTrailExporter:
                     "model_provider": classification.model_provider,
                     "model_id": classification.model_id,
                     "prompt_sha": classification.prompt_sha,
+                    "context_sha": classification.context_sha,
                     "taric_version": classification.taric_version,
                     "decided_at": classification.decided_at.isoformat(),
                     "correlation_id": classification.correlation_id,

@@ -245,6 +245,33 @@ class TestSectionNotesTruncation:
         assert "Section XVII" in notes_text
         assert warnings == []
 
+    def test_get_relevant_section_notes_handles_split_shipped_shape(self):
+        """Shipped data splits notes and chapters into sibling records; both must be honoured."""
+
+        from customs_assistant.classification.context import normalize_hs_hierarchy
+
+        engine = ContextEngine()
+        engine.hs_data = normalize_hs_hierarchy(
+            [
+                {"roman_id": "XVI", "title": "Machinery", "legal_notes": "Section XVI notes.", "chapters": []},
+                {
+                    "roman_id": "XVI",
+                    "title": "Machinery Notes. 1. - ...",
+                    "legal_notes": "",
+                    "chapters": [
+                        {"number": "84", "title": "Machinery", "legal_notes": "", "explanatory_notes": "", "headings": []},
+                        {"number": "84", "title": "Machinery", "legal_notes": "Ch 84 notes", "explanatory_notes": "", "headings": []},
+                    ],
+                },
+            ]
+        )
+
+        notes_text, warnings = engine.get_relevant_section_notes(["84"])
+
+        assert "Section XVI notes." in notes_text
+        assert warnings == []
+        assert engine.get_chapter_context(["84"]).count("## Chapter 84") == 1
+
 
 class TestLoggingBehavior:
     """Test logging behavior for truncation events."""
@@ -272,3 +299,103 @@ class TestLoggingBehavior:
         # Check that a warning was logged
         assert any("truncated" in record.message.lower() for record in caplog.records)
         assert any(record.levelname == "WARNING" for record in caplog.records)
+
+
+def _chapter(number: str, legal_chars: int, headings: int = 0, note_chars: int = 0, subs: int = 0) -> dict:
+    return {
+        "number": number,
+        "title": f"Chapter {number} title",
+        "legal_notes": f"Ch{number} legal. " * (legal_chars // 14),
+        "explanatory_notes": "",
+        "headings": [
+            {
+                "code": f"{number}{index:02d}",
+                "description": f"Heading {number}{index:02d}",
+                "explanatory_notes": ("Sentence one is here. " * (note_chars // 22)) if note_chars else "",
+                "subheadings": [
+                    {"code": f"{number}{index:02d}.{sub:02d}", "description": f"Sub {sub}"} for sub in range(subs)
+                ],
+            }
+            for index in range(headings)
+        ],
+    }
+
+
+def _engine_with_chapters(*chapters: dict) -> ContextEngine:
+    engine = ContextEngine()
+    engine.hs_data = [{"roman_id": "XVI", "title": "S", "legal_notes": "", "chapters": list(chapters)}]
+    return engine
+
+
+class TestRankedChapterTruncation:
+    """Chapter notes follow the requested ranking and degrade explicitly under budget."""
+
+    def test_requested_order_is_preserved_not_file_order(self):
+        engine = _engine_with_chapters(_chapter("39", 200), _chapter("73", 200), _chapter("84", 200))
+
+        context, included, omitted = engine.get_chapter_context_with_report(["84", "39"], max_length=None)
+
+        assert included == ["84", "39"]
+        assert omitted == []
+        assert context.index("## Chapter 84") < context.index("## Chapter 39")
+        assert "## Chapter 73" not in context
+        assert "OMITTED" not in context and "ABBREVIATED" not in context
+
+    def test_top_ranked_chapter_survives_and_omission_is_marked(self):
+        engine = _engine_with_chapters(_chapter("84", 3000), _chapter("85", 3000), _chapter("73", 3000))
+
+        context, included, omitted = engine.get_chapter_context_with_report(["84", "85", "73"], max_length=3500)
+
+        assert included == ["84"]
+        assert omitted == ["85", "73"]
+        assert "## Chapter 84" in context
+        assert "## Chapter 85" not in context
+        assert "[CHAPTER NOTES OMITTED: 85, 73" in context
+        assert len(context) <= 3500
+
+    def test_heading_notes_are_abbreviated_before_chapters_are_dropped(self):
+        engine = _engine_with_chapters(
+            _chapter("84", 300, headings=4, note_chars=2000, subs=2),
+            _chapter("85", 300, headings=4, note_chars=2000, subs=2),
+        )
+        full, _, _ = engine.get_chapter_context_with_report(["84", "85"], max_length=None)
+        assert len(full) > 6000
+
+        context, included, omitted = engine.get_chapter_context_with_report(["84", "85"], max_length=6000)
+
+        assert included == ["84", "85"]
+        assert omitted == []
+        assert context.startswith("[HEADING EXPLANATORY NOTES ABBREVIATED")
+        assert "OMITTED" not in context
+        assert "**8400**" in context and "**8500**" in context
+        assert len(context) <= 6000
+
+    def test_single_oversized_chapter_is_cut_with_visible_marker(self):
+        engine = _engine_with_chapters(_chapter("84", 5000))
+
+        context, included, omitted = engine.get_chapter_context_with_report(["84"], max_length=2000)
+
+        assert included == ["84"]
+        assert omitted == []
+        assert "[CHAPTER 84 NOTES TRUNCATED" in context
+        assert len(context) <= 2000
+
+    def test_heading_explanatory_note_cut_at_sentence_boundary(self):
+        engine = _engine_with_chapters(_chapter("84", 100, headings=1, note_chars=3000))
+
+        context = engine.get_chapter_context(["84"])
+
+        heading_block = context.split("**8400** - Heading 8400\n", 1)[1]
+        assert "[…]" in heading_block
+        cut_text = heading_block.split("[…]", 1)[0].rstrip()
+        assert cut_text.endswith("Sentence one is here.")
+        assert len(cut_text) <= 1200
+
+    def test_unknown_chapters_are_ignored(self):
+        engine = _engine_with_chapters(_chapter("84", 100))
+
+        context, included, omitted = engine.get_chapter_context_with_report(["99", "84"], max_length=None)
+
+        assert included == ["84"]
+        assert omitted == []
+        assert context.startswith("## Chapter 84")

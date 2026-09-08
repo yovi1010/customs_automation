@@ -31,6 +31,7 @@ from customs_assistant.batch.document_intelligence.measurement_promotion import 
     has_commercial_measurement,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    CURRENT_SHIPMENT_LINKAGES,
     DocumentBundle,
     DocumentRole,
     DocumentShipmentLinkage,
@@ -139,12 +140,14 @@ class PacketComparisonMatrix(BaseModel):
         match_count: Number of fields whose evidence agrees.
         mismatch_count: Number of fields with conflicting evidence.
         missing_count: Number of required fields with no evidence.
+        not_checked_count: Number of fields present on only one document.
     """
 
     fields: list[PacketComparisonField] = Field(default_factory=list)
     match_count: int = Field(default=0, ge=0)
     mismatch_count: int = Field(default=0, ge=0)
     missing_count: int = Field(default=0, ge=0)
+    not_checked_count: int = Field(default=0, ge=0)
 
     @property
     def mismatched_fields(self) -> list[PacketComparisonField]:
@@ -174,6 +177,17 @@ class PacketComparisonMatrix(BaseModel):
             field
             for field in self.fields
             if field.status == ComparisonFieldStatus.MISSING
+        ]
+
+
+    @property
+    def not_checked_fields(self) -> list[PacketComparisonField]:
+        """Return fields that exist on only one document or were not compared."""
+
+        return [
+            field
+            for field in self.fields
+            if field.status == ComparisonFieldStatus.NOT_CHECKED
         ]
 
 
@@ -588,6 +602,9 @@ def build_packet_comparison_matrix(
         missing_count=sum(
             1 for field in fields if field.status == ComparisonFieldStatus.MISSING
         ),
+        not_checked_count=sum(
+            1 for field in fields if field.status == ComparisonFieldStatus.NOT_CHECKED
+        ),
     )
 
 
@@ -629,6 +646,7 @@ def _build_field(
         field_observations = _merge_consignment_weight_observations(
             field_observations,
             candidates,
+            source_linkages=source_linkages,
         )
 
     if not field_observations:
@@ -666,15 +684,22 @@ def _build_field(
     )
 
     sources = _sources_from_groups(spec, groups, suggested_key if is_mismatch else "")
+    unique_docs = {
+        observation.source_document
+        for observation in field_observations
+        if observation.source_document not in {"", "bundle"}
+    }
+    if is_mismatch:
+        status = ComparisonFieldStatus.MISMATCH
+    elif spec.field_key in {"package.gross_weight", "package.net_weight"} and len(unique_docs) < 2:
+        status = ComparisonFieldStatus.NOT_CHECKED
+    else:
+        status = ComparisonFieldStatus.MATCH
     field = PacketComparisonField(
         field_key=spec.field_key,
         label_en=spec.label_en,
         label_bg=spec.label_bg,
-        status=(
-            ComparisonFieldStatus.MISMATCH
-            if is_mismatch
-            else ComparisonFieldStatus.MATCH
-        ),
+        status=status,
         required=field_required,
         issue_ids=related_issue_ids,
         sources=sources,
@@ -683,7 +708,7 @@ def _build_field(
     if is_mismatch:
         field.options = _options_from_groups(spec, groups, suggested_key, primary_documents)
         field.suggested_option_id = f"{spec.field_key}:{suggested_key}"
-    else:
+    elif status == ComparisonFieldStatus.MATCH:
         field.agreed_value = _display_value_for_spec(spec, groups[suggested_key][0])
     return field
 
@@ -691,12 +716,15 @@ def _build_field(
 def _merge_consignment_weight_observations(
     field_observations: list[_FactObservation],
     candidates: list[_FactObservation],
+    *,
+    source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
 ) -> list[_FactObservation]:
     """Re-admit B/L-style masses dropped by shipment-linkage gating.
 
     Weight-scope issues compare packing-list/CMR cargo mass with consignment
     documents. Checklist gating may hide the consignment mass, leaving a
     singleton "documents disagree" card. Put those masses back as options.
+    Unlinked / rejected B/Ls stay out: they are not current-shipment evidence.
     """
 
     seen = {
@@ -706,6 +734,9 @@ def _merge_consignment_weight_observations(
     merged = list(field_observations)
     for observation in candidates:
         if observation.source_document_type not in _CONSIGNMENT_WEIGHT_TYPES:
+            continue
+        linkage = (source_linkages or {}).get(observation.source_document)
+        if linkage is not None and linkage not in CURRENT_SHIPMENT_LINKAGES:
             continue
         key = (observation.source_document, str(observation.value))
         if key in seen:

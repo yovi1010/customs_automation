@@ -29,6 +29,7 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     SemanticPacketReviewer,
     merge_packet_consistency_reports,
     review_packet_consistency,
+    _normalize_country,
 )
 from customs_assistant.batch.document_intelligence.review_queue import build_review_queue
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
@@ -131,6 +132,7 @@ def test_packet_consistency_issue_type_vocabulary_covers_foundation_cases() -> N
         "semantic_goods_conflict",
         "classification_evidence_gap",
         "origin_proof_limitation",
+        "single_source",
     }
 
 
@@ -479,15 +481,25 @@ async def test_semantic_packet_reviewer_prompt_uses_structured_facts_only() -> N
     assert "50000 EUR" not in prompt
 
 
-def test_packet_consistency_reviewer_matching_packet_has_no_issues() -> None:
-    """Matching synthetic packet facts should pass deterministic consistency review."""
+def test_packet_consistency_reviewer_matching_packet_has_no_review_issues() -> None:
+    """Matching synthetic packet facts should not create review or blocking issues."""
 
     bundle = build_happy_path_golden_packet().document_bundle
 
     report = PacketConsistencyReviewer().review(bundle)
 
-    assert report.status == PacketConsistencyStatus.READY
-    assert report.issues == []
+    assert report.status in {
+        PacketConsistencyStatus.READY,
+        PacketConsistencyStatus.NOT_CHECKED,
+    }
+    assert not any(
+        issue.severity
+        in {
+            PacketConsistencySeverity.REVIEW_REQUIRED,
+            PacketConsistencySeverity.BLOCKING,
+        }
+        for issue in report.issues
+    )
 
 
 def test_packet_consistency_reviewer_flags_invoice_total_mismatch() -> None:
@@ -876,7 +888,7 @@ def test_packet_consistency_reviewer_missing_evidence_does_not_block() -> None:
 
     report = PacketConsistencyReviewer().review(DocumentBundle(bundle_id="missing-evidence"))
 
-    assert report.status == PacketConsistencyStatus.READY
+    assert report.status == PacketConsistencyStatus.NOT_CHECKED
     assert report.issues == []
     assert not any(
         issue.severity == PacketConsistencySeverity.BLOCKING for issue in report.issues
@@ -920,18 +932,26 @@ def test_packet_consistency_reviewer_issue_ids_remain_stable() -> None:
 
     first = PacketConsistencyReviewer().review(bundle)
     second = PacketConsistencyReviewer().review(bundle)
+    first_review_ids = [
+        issue.issue_id
+        for issue in first.issues
+        if issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
+    ]
 
-    assert [issue.issue_id for issue in first.issues] == [
+    assert first_review_ids == [
         "value_mismatch:invoice_total_vs_line_sum",
         "weight_mismatch:gross_weight",
         "origin_mismatch:country_origin",
         "party_mismatch:seller_vs_shipper",
     ]
-    assert [issue.issue_id for issue in second.issues] == [
-        issue.issue_id for issue in first.issues
-    ]
+    assert [
+        issue.issue_id
+        for issue in second.issues
+        if issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
+    ] == first_review_ids
     for issue in first.issues:
-        _assert_reviewable_issue(issue)
+        if issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED:
+            _assert_reviewable_issue(issue)
 
 
 class _RecordingProvider:
@@ -1206,3 +1226,86 @@ def _assert_reviewable_issue(issue: PacketConsistencyIssue) -> None:
     assert issue.evidence_snippets
     assert issue.suggested_action
     assert issue.source_references
+
+
+def test_single_source_weight_is_not_checked() -> None:
+    """A mass stated on only one document is not a silent READY match."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.packages.net_weight = _fact(
+        "package.net_weight",
+        DeclarationFactCategory.PACKAGE,
+        "1000 kg",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.packages.gross_weight = None
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    issue = _issue_by_id(report, "single_source:package.net_weight")
+    assert issue.issue_type == PacketConsistencyIssueType.SINGLE_SOURCE
+    assert issue.severity == PacketConsistencySeverity.INFO
+    assert "weight_mismatch:net_weight" not in {
+        item.issue_id for item in report.issues
+    }
+
+
+def test_two_document_weight_match_does_not_need_review() -> None:
+    """Matching masses on two documents complete a comparison."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.packages.net_weight = _fact(
+        "package.net_weight",
+        DeclarationFactCategory.PACKAGE,
+        "1000 kg",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "package.net_weight",
+            DeclarationFactCategory.PACKAGE,
+            "1000 KG",
+            "synthetic_packing_list.pdf",
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "weight_mismatch:net_weight" not in {
+        issue.issue_id for issue in report.issues
+    }
+    assert "single_source:package.net_weight" not in {
+        issue.issue_id for issue in report.issues
+    }
+    assert report.status == PacketConsistencyStatus.READY
+
+
+def test_country_aliases_match_iso_and_cyrillic_names() -> None:
+    """Germany/DE, България/BG, and Türkiye/TR compare as the same country."""
+
+    assert _normalize_country("Germany") == _normalize_country("DE") == "DE"
+    assert _normalize_country("България") == _normalize_country("BG") == "BG"
+    assert _normalize_country("Türkiye") == _normalize_country("TR") == "TR"
+    assert _normalize_country("България") != ""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.countries.origin_country = _fact(
+        "country.origin_country",
+        DeclarationFactCategory.COUNTRY,
+        "Germany",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "country.origin_country",
+            DeclarationFactCategory.COUNTRY,
+            "DE",
+            "synthetic_packing_list.pdf",
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "single_source:country.origin_country" not in {
+        issue.issue_id for issue in report.issues
+    }

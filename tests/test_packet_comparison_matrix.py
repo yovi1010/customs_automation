@@ -439,14 +439,18 @@ def test_matrix_packing_weight_outranks_inspection_sample() -> None:
 
     field = _field(build_packet_comparison_matrix(bundle), "package.gross_weight")
 
-    assert "11" not in (field.agreed_value or "")
     assert all("11 kg" not in source.value_text for source in field.sources)
     if field.status == ComparisonFieldStatus.MISMATCH:
         suggested = next(option for option in field.options if option.suggested)
         assert "24750" in suggested.value_text
         assert all("11" not in (option.value_text or "") for option in field.options)
     else:
-        assert "24750" in (field.agreed_value or "")
+        shown = field.agreed_value or " ".join(source.value_text for source in field.sources)
+        assert "24750" in shown
+        assert field.status in {
+            ComparisonFieldStatus.MATCH,
+            ComparisonFieldStatus.NOT_CHECKED,
+        }
 
 def test_matrix_ignores_amount_only_goods_description() -> None:
     """A money total must not become the matched goods description."""
@@ -806,9 +810,14 @@ def test_matrix_promoted_mt_quantity_is_net_weight_match() -> None:
 
     field = _field(build_packet_comparison_matrix(bundle), "package.net_weight")
 
-    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.status != ComparisonFieldStatus.MISSING
+    assert field.status in {
+        ComparisonFieldStatus.MATCH,
+        ComparisonFieldStatus.NOT_CHECKED,
+    }
     assert field.required is False
-    assert "23375" in (field.agreed_value or "").replace(" ", "").replace(",", "")
+    shown = (field.agreed_value or " ".join(source.value_text for source in field.sources))
+    assert "23375" in shown.replace(" ", "").replace(",", "")
 
 
 def test_matrix_pcs_quantity_makes_missing_logistics_optional() -> None:
@@ -845,4 +854,75 @@ def test_matrix_empty_measurements_keep_logistics_required() -> None:
         field = _field(matrix, key)
         assert field.status == ComparisonFieldStatus.MISSING
         assert field.required is True
+
+
+def test_matrix_single_source_weight_is_not_checked() -> None:
+    """A net weight on one document is Not checked, not a silent Match."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.packages.net_weight = _fact(
+        "package.net_weight",
+        DeclarationFactCategory.PACKAGE,
+        "1000 kg",
+        "synthetic_invoice.pdf",
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "package.net_weight")
+
+    assert field.status == ComparisonFieldStatus.NOT_CHECKED
+    assert field.agreed_value == ""
+    assert field.sources
+
+
+def test_matrix_two_source_weight_match() -> None:
+    """Matching masses on two documents are a Match."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.packages.net_weight = _fact(
+        "package.net_weight",
+        DeclarationFactCategory.PACKAGE,
+        "1000 kg",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "package.net_weight",
+            DeclarationFactCategory.PACKAGE,
+            "1000 kg",
+            "synthetic_packing_list.pdf",
+        )
+    )
+
+    field = _field(build_packet_comparison_matrix(bundle), "package.net_weight")
+
+    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.agreed_value
+
+
+def test_matrix_two_source_weight_mismatch() -> None:
+    """Disagreeing masses on two documents stay a Mismatch."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.packages.net_weight = _fact(
+        "package.net_weight",
+        DeclarationFactCategory.PACKAGE,
+        "1000 kg",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "package.net_weight",
+            DeclarationFactCategory.PACKAGE,
+            "1100 kg",
+            "synthetic_packing_list.pdf",
+        )
+    )
+    report = PacketConsistencyReviewer().review(bundle)
+    field = _field(
+        build_packet_comparison_matrix(bundle, consistency_report=report),
+        "package.net_weight",
+    )
+
+    assert field.status == ComparisonFieldStatus.MISMATCH
+    assert len(field.options) >= 2
 

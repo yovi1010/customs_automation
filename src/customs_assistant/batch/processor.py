@@ -73,7 +73,10 @@ from customs_assistant.batch.document_intelligence.validation import (
 )
 from customs_assistant.batch.domain_failures import DomainFailureOutcome
 from customs_assistant.batch.domain_readiness import build_batch_job_readiness
-from customs_assistant.batch.line_set_integrity import LineSetIntegrityBlockedError
+from customs_assistant.batch.line_set_integrity import (
+    LineSetIntegrityBlockedError,
+    LineSetIntegrityStatus,
+)
 from customs_assistant.batch.models import (
     ApprovedStageResumeRequest,
     ApprovedStageResumeResult,
@@ -2051,16 +2054,22 @@ class BatchProcessor:
         job.items = result.processed_items
         job.total_items = len(result.normalized_lines)
         job.processed_items = len(result.processed_items)
+        integrity_blocked = (
+            result.line_set_integrity is not None
+            and result.line_set_integrity.status is LineSetIntegrityStatus.BLOCKED
+        )
         if not result.normalized_lines:
             job.status = JobStatus.BLOCKED_BEFORE_DECISION
             job.error = _NO_NORMALIZED_LINES_MESSAGE
             outcome = "blocked"
             blocker_reason = _NO_NORMALIZED_LINES_MESSAGE
-        elif result.domain_failures:
+        elif result.domain_failures or integrity_blocked:
             job.status = JobStatus.AWAITING_REVIEW
-            job.error = _PARTIAL_DECISION_REVIEW_MESSAGE
+            job.error = (
+                _PARTIAL_DECISION_REVIEW_MESSAGE if result.domain_failures else None
+            )
             outcome = "partial"
-            blocker_reason = _PARTIAL_DECISION_REVIEW_MESSAGE
+            blocker_reason = job.error
         else:
             job.status = JobStatus.COMPLETE
             job.error = None

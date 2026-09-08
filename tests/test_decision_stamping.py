@@ -262,7 +262,7 @@ def test_export_includes_lineage_fields() -> None:
         correlation_id="sess-test",
     )
     data = result.model_dump()
-    for field in ("decision_id", "model_provider", "model_id", "prompt_sha", "taric_version", "decided_at", "correlation_id"):
+    for field in ("decision_id", "model_provider", "model_id", "prompt_sha", "context_sha", "taric_version", "decided_at", "correlation_id"):
         assert field in data, f"Missing lineage field: {field}"
 
 
