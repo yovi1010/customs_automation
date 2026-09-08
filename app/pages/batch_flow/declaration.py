@@ -372,14 +372,18 @@ def render_export_modal(
     filename_hint: str,
     lodging_office_code: str = "",
 ) -> object:
-    """Render the export modal: missing-field gate or download confirmation.
+    """Render the Draft export modal with XML and Excel always downloadable.
+
+    Readiness gaps are shown as a warning. They do not hide the download
+    buttons. ``can_download`` and ``lodging_office_missing`` are retained for
+    callers; they no longer gate the files.
 
     Args:
         job_id: Batch job identifier.
-        can_download: Whether readiness allows XML generation.
-        missing_labels: Blocking readiness issue labels.
-        has_warnings: Whether non-blocking packet warnings remain.
-        lodging_office_missing: Whether the lodging office gate applies.
+        can_download: Unused; downloads stay available when draft lines exist.
+        missing_labels: Readiness issues shown as a non-blocking warning list.
+        has_warnings: Whether packet warnings remain in the review copy.
+        lodging_office_missing: Unused lodging-office gate flag.
         filename_hint: Expected draft XML filename.
         lodging_office_code: Currently persisted lodging office, if any.
 
@@ -387,86 +391,28 @@ def render_export_modal(
         FastHTML modal element for the ``#flow-modal`` target.
     """
 
-    close_button = Button(
-        t("flow.export_back"),
-        cls="flow-btn flow-btn-secondary",
-        hx_get="/batch/flow/modal/close",
-        hx_target="#flow-modal",
-        hx_swap="innerHTML",
-    )
-    if not can_download:
-        gate_title = t("flow.export_gate_title")
-        gate_lead = t("flow.export_gate_lead")
-        if not lodging_office_missing:
-            remaining = max(len(missing_labels), 1)
-            gate_title = t("flow.export_gate_title_blocked").format(count=remaining)
-            gate_lead = t("flow.export_gate_lead_blocked")
-        gate_body: list[object] = [
-            H2(gate_title),
-            P(gate_lead),
-        ]
-        if lodging_office_missing:
-            gate_body.append(
-                Form(
-                    Div(t("flow.export_office_label"), cls="flow-label"),
-                    Input(
-                        cls="flow-text",
-                        name="value",
-                        value=lodging_office_code,
-                        placeholder="BG003240",
-                        style="margin:8px 0 16px",
-                    ),
-                    Input(
-                        type="hidden",
-                        name="xml_path",
-                        value="BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode",
-                    ),
-                    Input(type="hidden", name="reopen_export", value="true"),
-                    Button(
-                        t("flow.export_fill_and_download"),
-                        type="submit",
-                        cls="flow-btn flow-btn-primary",
-                    ),
-                    hx_post=f"/batch/flow/{job_id}/declaration/field",
-                    hx_target="#flow-modal",
-                    hx_swap="innerHTML",
-                )
-            )
-        if missing_labels:
-            gate_body.append(
-                Details(
-                    Summary(t("flow.export_technical_details"), cls="flow-label"),
-                    Div(
-                        *(
-                            Div(flow_badge(label, "err"), style="margin-bottom:6px")
-                            for label in missing_labels[:8]
-                        ),
-                        style="margin:8px 0",
-                    ),
-                    cls="flow-details",
-                    style="margin-top:12px",
-                )
-            )
-        gate_body.append(P(t("flow.export_unsigned_note"), cls="flow-muted"))
-        gate_body.append(
+    del can_download, lodging_office_missing, lodging_office_code
+    details = None
+    if missing_labels:
+        details = Details(
+            Summary(t("flow.export_technical_details"), cls="flow-label"),
             Div(
-                close_button,
-                A(
-                    t("flow.export_open_declaration"),
-                    href=f"/batch/flow/{job_id}/declaration",
-                    cls="flow-link",
-                    style="align-self:center",
+                *(
+                    Div(flow_badge(label, "warn"), style="margin-bottom:6px")
+                    for label in missing_labels[:8]
                 ),
-                style="display:flex;gap:16px;align-items:center;justify-content:flex-end;margin-top:16px",
-            )
+                style="margin:8px 0",
+            ),
+            cls="flow-details",
+            style="margin-top:12px",
         )
-        return Div(Div(*gate_body, cls="flow-modal"), cls="flow-modal-back")
-
     return Div(
         Div(
             H2(t("flow.export_title")),
             P(t("flow.export_lead")),
-            flow_banner(t("flow.export_warnings_note"), "warn") if has_warnings else None,
+            flow_banner(t("flow.export_incomplete_banner"), "warn"),
+            P(t("flow.export_warnings_note"), cls="flow-muted") if has_warnings else None,
+            details,
             Div(
                 Div(t("flow.export_file_label"), cls="k"),
                 Div(filename_hint, cls="flow-mono"),
@@ -494,6 +440,15 @@ def render_export_modal(
                     style="text-decoration:none",
                 ),
                 style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px",
+            ),
+            P(
+                A(
+                    t("flow.export_open_declaration"),
+                    href=f"/batch/flow/{job_id}/declaration",
+                    cls="flow-link",
+                ),
+                cls="flow-muted",
+                style="margin-top:12px;text-align:right",
             ),
             cls="flow-modal",
         ),

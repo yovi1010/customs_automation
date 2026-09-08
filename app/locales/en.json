@@ -337,6 +337,7 @@
         "export_unsigned_note": "Unsigned local draft. Not a filing.",
         "export_open_declaration": "Open the full declaration",
         "export_warnings_note": "Packet warnings remain in the review copy. They do not stop the download.",
+        "export_incomplete_banner": "Unsigned, incomplete, and not for filing. Empty fields are omitted.",
         "export_file_label": "File",
         "export_download_xml": "Download draft XML",
         "export_cancel": "Cancel",

@@ -5742,6 +5742,7 @@ def get(session=None):
                 "model_provider": c.get("model_provider", ""),
                 "model_id": c.get("model_id", ""),
                 "prompt_sha": c.get("prompt_sha", ""),
+                "context_sha": c.get("context_sha", ""),
                 "taric_version": c.get("taric_version", ""),
                 "decided_at": c.get("decided_at", ""),
                 "correlation_id": c.get("correlation_id", ""),
@@ -13802,6 +13803,41 @@ def _packet_review_declaration_lines(job: BatchJob) -> list[NormalizedDeclaratio
     return lines
 
 
+def _overlay_draft_item_edits(
+    job: BatchJob,
+    lines: list[NormalizedDeclarationLine],
+) -> list[NormalizedDeclarationLine]:
+    """Copy persisted Draft table edits onto packet-review workbook lines."""
+
+    items_by_line = {
+        str(item.line_id): item for item in job.items if str(item.line_id or "")
+    }
+    overlaid: list[NormalizedDeclarationLine] = []
+    for line in lines:
+        item = items_by_line.get(line.line_id)
+        if item is None:
+            overlaid.append(line)
+            continue
+        update: dict[str, object] = {}
+        if item.taric_code:
+            update["hs_code"] = item.taric_code
+        if item.origin_country:
+            update["origin_country"] = item.origin_country
+        if item.currency:
+            update["currency"] = item.currency
+        value = item.customs_value if item.customs_value is not None else item.invoice_value
+        if value is not None:
+            update["value"] = str(value)
+        if item.description:
+            update["description"] = item.description
+        if item.net_mass:
+            update["net_mass"] = item.net_mass
+        if item.gross_mass:
+            update["gross_mass"] = item.gross_mass
+        overlaid.append(line.model_copy(update=update) if update else line)
+    return overlaid
+
+
 def _packet_review_export_warnings(job: BatchJob) -> list[str]:
     """Return non-sensitive warnings for incomplete packet-review export sections."""
 
@@ -13868,7 +13904,7 @@ def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
     )
     package = build_declaration_export_package(
         declaration_id=packet_review_export.shipment_id,
-        lines=_packet_review_declaration_lines(job),
+        lines=_overlay_draft_item_edits(job, _packet_review_declaration_lines(job)),
         completeness_resolution=job.declaration_completeness_resolution,
         classifications=workbenches,
         taric_enrichments=list(job.declaration_taric_enrichments),

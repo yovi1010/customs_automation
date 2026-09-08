@@ -642,12 +642,8 @@ _FLOW_DRAFT_SCRIPT = """
     }
     if (stat) stat.textContent = filled ? value.toUpperCase() : (stat.getAttribute("data-empty") || "");
     if (exportBtn) {
-      exportBtn.classList.toggle("flow-btn-primary", filled);
-      exportBtn.classList.toggle("flow-btn-secondary", !filled);
-      var ready = exportBtn.getAttribute("data-label-ready") || "";
-      var wait = exportBtn.getAttribute("data-label-wait") || "";
-      if (filled && ready) exportBtn.textContent = ready;
-      if (!filled && wait) exportBtn.textContent = wait;
+      exportBtn.classList.add("flow-btn-primary");
+      exportBtn.classList.remove("flow-btn-secondary");
     }
   }
   document.addEventListener("click", function (e) {
@@ -1441,12 +1437,7 @@ def render_flow_draft_body(
 
     back_href = f"/batch/flow/{job_id}/diffs" if diffs_seen else "/batch/flow/scan"
     back_label = t("flow.draft_back_diffs") if diffs_seen else t("flow.draft_back_scan")
-    export_label = (
-        t("flow.draft_export_xml") if office_filled else t("flow.export_fill_and_download")
-    )
-    export_cls = (
-        "flow-btn flow-btn-primary" if office_filled else "flow-btn flow-btn-secondary"
-    )
+    export_label = t("flow.draft_export_xml")
     footer = flow_footer(
         Span(t("flow.draft_footer_hint"), cls="flow-hint"),
         Span(id="flow-draft-save-status", cls="flow-hint"),
@@ -1460,9 +1451,7 @@ def render_flow_draft_body(
         Button(
             export_label,
             id="flow-export-xml",
-            cls=export_cls,
-            data_label_ready=t("flow.draft_export_xml"),
-            data_label_wait=t("flow.export_fill_and_download"),
+            cls="flow-btn flow-btn-primary",
             hx_get=f"/batch/flow/{job_id}/export/modal",
             hx_target="#flow-modal",
             hx_swap="innerHTML",

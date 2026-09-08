@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from fasthtml.common import Div, P
 from fasthtml.core import to_xml
 from starlette.datastructures import UploadFile
-from starlette.responses import PlainTextResponse, RedirectResponse, Response
+from starlette.responses import PlainTextResponse, Response
 
 from app.components.runtime_readiness import RuntimeReadinessBanner
 from app.i18n import get_lang, t
@@ -1078,14 +1078,25 @@ def _draft_ready(job: BatchJob) -> bool:
 
 
 def _draft_pipeline_waiting(job: BatchJob) -> bool:
-    """Return whether classification was started and the draft should keep polling."""
+    """Return whether classification was started and the draft should keep polling.
+
+    After Diffs Continue the job often stays ``blocked_before_decision`` until
+    the resume worker claims it. That must still poll. Stop only when there is
+    no approval, the job is in ``error``, or resume persisted a non-packet
+    failure (so the parked page can show that error instead of spinning).
+    """
 
     ledger = job.packet_snapshot_ledger
     approved = ledger is not None and ledger.active_approval is not None
     if not approved:
         return False
     status = getattr(getattr(job, "status", None), "value", "")
-    return status not in {"blocked_before_decision", "error"}
+    if status == "error":
+        return False
+    raw_error = str(getattr(job, "error", "") or "").strip()
+    if raw_error and raw_error not in _BLOCKING_JOB_ERRORS:
+        return False
+    return True
 
 
 def _draft_skip_diffs(session, job_id: str) -> bool:
@@ -1247,11 +1258,6 @@ def _persist_declaration_field(session, job: BatchJob, xml_path: str, value: str
 def _export_modal(job: BatchJob) -> object:
     readiness_check, _xml_values, _records = _declaration_context(job)
     readiness = readiness_check.readiness
-    can_download = bool(
-        getattr(readiness, "can_generate_draft_xml", False)
-        or getattr(readiness, "can_generate_xml", False)
-        or getattr(readiness, "can_download", False)
-    )
     blocking_issues = getattr(readiness, "blocking_issues", None)
     if blocking_issues is None:
         blocking_issues = tuple(
@@ -1263,25 +1269,19 @@ def _export_modal(job: BatchJob) -> object:
         str(getattr(issue, "message", "") or getattr(issue, "issue_id", ""))
         for issue in blocking_issues
     )
-    lodging_missing = any(
-        "lodging_office" in str(getattr(issue, "issue_id", "")).lower()
-        or "lodging" in str(getattr(issue, "message", "")).lower()
-        for issue in blocking_issues
-    )
     warnings_left = any(
         str(getattr(issue, "severity", "")).lower() != "blocking"
         for issue in getattr(readiness, "issues", ())
     )
-    state = getattr(job, "bg415a_export_state", None)
-    lodging_office_code = str(getattr(state, "lodging_office_code", "") or "").strip()
+    from customs_assistant.misv.bg415a.wip_export import work_in_progress_bg415a_filename
+
     return render_export_modal(
         job.job_id,
-        can_download=can_download,
+        can_download=True,
         missing_labels=blocking,
         has_warnings=warnings_left,
-        lodging_office_missing=lodging_missing,
-        lodging_office_code=lodging_office_code,
-        filename_hint=f"BG415A_{job.job_id[:8]}_draft.xml",
+        lodging_office_missing=False,
+        filename_hint=work_in_progress_bg415a_filename(job),
     )
 
 
@@ -1939,6 +1939,7 @@ def register_batch_flow_routes(rt) -> None:
         await _apply_diffs_origin_and_refresh_duty(job)
         appmain.batch_processor.save_authorized_job(job)
         job = _flow_job(session, job_id) or job
+        _mark_diffs_seen(session, job_id)
         return _hx_draft_after_proceed(appmain, session, job)
 
     @rt("/batch/flow/{job_id}/draft")
@@ -2273,4 +2274,24 @@ def register_batch_flow_routes(rt) -> None:
 
     @rt("/batch/flow/{job_id}/export/xml")
     async def get(job_id: str, session):
-        return RedirectResponse(url=f"/batch/export/{job_id}/xml", status_code=303)
+        from customs_assistant.misv.bg415a.wip_export import (
+            WorkInProgressBg415AExportError,
+            build_work_in_progress_bg415a_xml,
+        )
+
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        try:
+            export = build_work_in_progress_bg415a_xml(job)
+        except WorkInProgressBg415AExportError as exc:
+            return PlainTextResponse(str(exc), status_code=409)
+        return Response(
+            content=export.xml_bytes,
+            media_type="application/xml",
+            headers={
+                "Content-Disposition": f'attachment; filename="{export.filename}"',
+                "X-BG415A-Draft-Only": "true",
+                "X-BG415A-Incomplete": "true",
+            },
+        )

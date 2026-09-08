@@ -1422,8 +1422,8 @@ def test_full_declaration_groups_catalog_and_marks_missing_required() -> None:
     assert "Lodging office" in html
 
 
-def test_xml_export_modal_gates_on_missing_lodging_office() -> None:
-    """XML download waits for lodging office, matching the prototype xml path."""
+def test_xml_export_modal_keeps_downloads_when_lodging_office_missing() -> None:
+    """Missing lodging office is a warning; XML and Excel stay downloadable."""
 
     set_lang("en")
     html = to_xml(
@@ -1437,9 +1437,12 @@ def test_xml_export_modal_gates_on_missing_lodging_office() -> None:
         )
     )
 
-    assert "xml is waiting for 1 field" in html.lower()
+    assert "Unsigned, incomplete, and not for filing" in html
     assert "Lodging customs office" in html
-    assert "Fill in and download XML" in html
+    assert "Download draft XML" in html
+    assert "/batch/flow/job-xml/export/xml" in html
+    assert "/batch/export/job-xml/excel" in html
+    assert "Fill in and download XML" not in html
 
 
 def test_agentic_finalization_form_includes_primary_file_identity() -> None:
@@ -2361,7 +2364,7 @@ def test_diffs_footer_has_two_actions_and_collapsed_matches() -> None:
 
 
 def test_xml_export_modal_hides_schema_labels_under_technical_details() -> None:
-    """Office field stays visible; English schema strings sit in a collapsed block."""
+    """Readiness leftovers sit in a collapsed block; downloads stay visible."""
 
     set_lang("en")
     html = to_xml(
@@ -2375,14 +2378,13 @@ def test_xml_export_modal_hides_schema_labels_under_technical_details() -> None:
         )
     )
 
-    assert "xml is waiting for 1 field" in html.lower()
     assert "Lodging customs office" in html
     assert "Technical details" in html
     assert "<details" in html.lower()
     assert "Sender code" in html
-    assert "Fill in and download XML" in html
-    assert "flow-link" in html
-    assert "flow-btn-secondary" not in html.split("Open the full declaration")[0][-80:]
+    assert "Download draft XML" in html
+    assert "/batch/export/job-xml/excel" in html
+    assert "Fill in and download XML" not in html
 
 
 def test_flow_roots_mount_busy_overlay() -> None:
@@ -4254,6 +4256,40 @@ def test_draft_body_parks_when_packet_was_never_approved() -> None:
     assert "Back to analysis" in html
 
 
+def test_draft_body_polls_after_approval_while_blocked_before_decision() -> None:
+    """Diffs Continue must wait for classification, not park on the empty draft."""
+
+    set_lang("en")
+    fixture = build_happy_path_golden_packet()
+    ledger, command_log = initialize_packet_review_state(
+        packet_id="park-draft-2",
+        owner_id="owner-1",
+        bundle=fixture.document_bundle,
+    )
+    job = BatchJob(
+        job_id="park-draft-2",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=command_log,
+    )
+    assert (
+        approve_packet_after_flow_diffs(
+            job,
+            actor_id="reviewer-1",
+            reason="flow_proceed",
+        )
+        is True
+    )
+    html = to_xml(_draft_body({"flow_diffs_jobs": ["park-draft-2"]}, job))
+    assert "flow-pending" in html
+    assert "flow-spinner" in html
+    assert 'hx-get="/batch/flow/park-draft-2/draft/body"' in html
+    assert "The packet needs review before classification can continue." not in html
+    assert "Back to analysis" not in html
+
+
 def test_scan_file_type_post_persists_in_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4513,6 +4549,14 @@ def _post_flow_proceed(
         packet_review_command_log=command_log,
         items=list(items or []),
     )
+    assert (
+        approve_packet_after_flow_diffs(
+            job,
+            actor_id="owner-1",
+            reason="flow_proceed",
+        )
+        is True
+    )
     if origin_country:
         apply_diff_value_pick(
             job,
@@ -4624,7 +4668,9 @@ def test_proceed_swaps_draft_pending_into_flow_root(
     assert "HX-Redirect" not in response.headers
     assert 'id="flow-root"' in response.text
     assert 'id="flow-draft-body"' in response.text
-    assert "flow-spinner" in response.text
+    assert "flow-pending" in response.text
+    assert 'hx-get="/batch/flow/flow-proceed-draft/draft/body"' in response.text
+    assert "The packet needs review before classification can continue." not in response.text
 
 
 def test_draft_body_uses_four_strip_tiles_not_kv_grid() -> None:
@@ -4884,8 +4930,8 @@ def test_draft_table_uses_eur_customs_value_and_line_measures() -> None:
     assert 'value="39600 kg"' in table
 
 
-def test_xml_export_modal_prefills_lodging_office_value() -> None:
-    """The lodging gate must submit the visible office code, not a placeholder."""
+def test_xml_export_modal_always_includes_xml_and_excel_hrefs() -> None:
+    """The lodging office value no longer gates Draft XML or Excel."""
 
     set_lang("en")
     html = to_xml(
@@ -4899,12 +4945,14 @@ def test_xml_export_modal_prefills_lodging_office_value() -> None:
             filename_hint="BG415A_job-xml_draft.xml",
         )
     )
-    assert 'value="BG003240"' in html
-    assert "Fill in and download XML" in html
+    assert "Download draft XML" in html
+    assert "/batch/flow/job-xml/export/xml" in html
+    assert "/batch/export/job-xml/excel" in html
+    assert "Fill in and download XML" not in html
 
 
-def test_xml_export_modal_lists_non_lodging_blockers_without_office_form() -> None:
-    """Leftover blockers stay visible after lodging is no longer the missing field."""
+def test_xml_export_modal_lists_non_lodging_blockers_without_hiding_downloads() -> None:
+    """Leftover blockers stay visible as warnings; downloads stay enabled."""
 
     set_lang("en")
     html = to_xml(
@@ -4918,9 +4966,10 @@ def test_xml_export_modal_lists_non_lodging_blockers_without_office_form() -> No
         )
     )
     assert "only the lodging" not in html.lower()
-    assert "remaining required fields" in html.lower()
-    assert "Fill in and download XML" not in html
     assert "declarant party" in html.lower()
+    assert "Download draft XML" in html
+    assert "/batch/export/job-xml/excel" in html
+    assert "Fill in and download XML" not in html
 
 
 def test_xml_export_modal_uses_draft_xml_readiness_flag(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4942,6 +4991,39 @@ def test_xml_export_modal_uses_draft_xml_readiness_flag(monkeypatch: pytest.Monk
     )
     assert "Download draft XML" in html
     assert "/batch/flow/job-xml-ready/export/xml" in html
+    assert "/batch/export/job-xml-ready/excel" in html
+    assert "Fill in and download XML" not in html
+
+
+def test_xml_export_modal_downloads_when_readiness_is_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blocked BG415A readiness must not hide Draft XML or Excel."""
+
+    set_lang("en")
+    readiness = SimpleNamespace(
+        can_generate_draft_xml=False,
+        can_generate_xml=False,
+        blocking_issues=(
+            SimpleNamespace(
+                issue_id="lodging_office",
+                message="Lodging customs office",
+                severity="blocking",
+            ),
+        ),
+        issues=(),
+    )
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._declaration_context",
+        lambda _job: (SimpleNamespace(readiness=readiness), {}, {}),
+    )
+    html = to_xml(
+        _export_modal(SimpleNamespace(job_id="job-xml-blocked", bg415a_export_state=None))
+    )
+    assert "Download draft XML" in html
+    assert "/batch/flow/job-xml-blocked/export/xml" in html
+    assert "/batch/export/job-xml-blocked/excel" in html
+    assert "Lodging customs office" in html
     assert "Fill in and download XML" not in html
 
 

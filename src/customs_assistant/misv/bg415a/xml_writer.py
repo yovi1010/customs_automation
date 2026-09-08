@@ -43,6 +43,18 @@ def write_bg415a_draft_xml(declaration: Bg415ADraftDeclaration) -> bytes:
     _append_message_header(root, declaration)
     _append_dechea(root, declaration)
     _append_cusdec_group(root, declaration)
+    return serialize_bg415a_root(root)
+
+
+def serialize_bg415a_root(root: etree._Element) -> bytes:
+    """Serialize a BG415A element tree as unsigned UTF-8 draft XML.
+
+    Args:
+        root: Populated ``BG415A`` root element.
+
+    Returns:
+        UTF-8 encoded XML bytes with the unsigned-draft comment.
+    """
 
     tree = etree.ElementTree(root)
     root.addprevious(etree.Comment(_DRAFT_COMMENT))
@@ -98,8 +110,11 @@ def _append_cusdec_group(parent: etree._Element, declaration: Bg415ADraftDeclara
 
 
 def _append_declarant(parent: etree._Element, party: Bg415AParty) -> None:
+    identifier = party.tin or party.eori
+    if not identifier:
+        return
     element = etree.SubElement(parent, "DECLARANT")
-    _append_text(element, "TIN", _required_party_identifier(party, "DECLARANT"))
+    _append_text(element, "TIN", identifier)
 
 
 def _append_trader(parent: etree._Element, tag: str, party: Bg415AParty) -> None:
@@ -309,15 +324,8 @@ def _format_datetime(value: datetime) -> str:
     return local_value.replace(tzinfo=None).isoformat(timespec="seconds")
 
 
-def _required_party_identifier(party: Bg415AParty, tag: str) -> str:
-    identifier = party.tin or party.eori
-    if identifier is None:
-        raise ValueError(f"{tag} requires a TIN or EORI value for BG415A XML serialization.")
-    return identifier
-
-
 def _has_goods_location(location: Bg415AGoodsLocation | None) -> bool:
     return bool(location and location.location_type and location.qualifier)
 
 
-__all__ = ["write_bg415a_draft_xml"]
+__all__ = ["serialize_bg415a_root", "write_bg415a_draft_xml"]

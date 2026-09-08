@@ -337,6 +337,7 @@
         "export_unsigned_note": "Неподписана локална чернова. Не е подаване.",
         "export_open_declaration": "Отвори пълната декларация",
         "export_warnings_note": "Предупрежденията от пакета остават в копието за преглед. Не спират изтеглянето.",
+        "export_incomplete_banner": "Неподписана, непълна и не е за подаване. Празните полета се пропускат.",
         "export_file_label": "Файл",
         "export_download_xml": "Изтегли XML чернова",
         "export_cancel": "Отказ",
