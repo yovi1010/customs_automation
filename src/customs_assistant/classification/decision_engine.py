@@ -579,6 +579,8 @@ def candidate_validation_summary(
 
     return {
         "selected_code": decision.selected_code,
+        "original_code": decision.original_code,
+        "proposed_code": decision.proposed_code,
         "decision": "clarification_required" if decision.needs_clarification else "selected",
         "confidence_cap": decision.confidence_cap,
         "high_confidence_allowed": decision.high_confidence_allowed,

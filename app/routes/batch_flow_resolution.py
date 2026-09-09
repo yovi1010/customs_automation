@@ -27,8 +27,13 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
 )
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    ReviewFieldCorrection,
+    project_review_corrections_with_outcomes,
+)
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
+    project_reviewed_packet,
 )
 
 if TYPE_CHECKING:
@@ -182,6 +187,8 @@ def flow_visible_diffs_resolved(job: BatchJob) -> bool:
         if status == "missing" and required and not selected:
             if field_key in DRAFT_DEFERRED_MISSING_FIELD_KEYS:
                 continue
+            if field_key == "country.origin_country" and origin_is_explicitly_unknown(job):
+                continue
             return False
     return True
 
@@ -199,6 +206,9 @@ def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
     bundle = job.document_bundle
     if bundle is None:
         return PacketComparisonMatrix()
+    ledger = job.packet_snapshot_ledger
+    if ledger is not None and ledger.snapshots:
+        bundle = project_reviewed_packet(bundle, ledger.current_snapshot)
     consistency_report = PacketConsistencyReviewer().review(bundle)
     return build_packet_comparison_matrix(
         bundle,
@@ -228,7 +238,55 @@ def matrix_selected_values(job: BatchJob) -> dict[str, str]:
             and command.after_value is not None
         ):
             selected[command.target_id] = command.after_value
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    if ledger is not None and len(ledger.current_snapshot.reviewed_rows) == 1:
+        row = ledger.current_snapshot.reviewed_rows[0]
+        for command in reversed(log.commands):
+            if (
+                command.command_type is ReviewCommandType.EDIT_GOODS_ROW
+                and command.target_id == row.line_id
+                and command.goods_row is not None
+            ):
+                selected["goods.description"] = command.goods_row.description
+                break
+    if origin_is_explicitly_unknown(job):
+        selected.pop("country.origin_country", None)
     return selected
+
+
+def origin_is_explicitly_unknown(job: BatchJob) -> bool:
+    """Return whether the packet-default origin was deliberately left absent."""
+
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    return bool(
+        ledger is not None
+        and ledger.snapshots
+        and ledger.current_snapshot.origin_unknown_decision is not None
+    )
+
+
+def apply_explicit_unknown_origin(
+    job: BatchJob,
+    *,
+    actor_id: str,
+) -> bool:
+    """Record an origin-only insufficient-evidence decision without a country."""
+
+    ensure_job_packet_review_state(job)
+    if origin_is_explicitly_unknown(job):
+        return False
+    log = job.packet_review_command_log
+    expected_revision = log.revision if log is not None else 0
+    return append_packet_review_command(
+        job,
+        actor_id=actor_id,
+        expected_revision=expected_revision,
+        command_type=ReviewCommandType.MARK_ORIGIN_UNKNOWN,
+        target_id="country.origin_country",
+        field_key="country.origin_country",
+        reason="flow_origin_insufficient_evidence",
+        idempotency_key=f"flow_origin_unknown:packet_default:r{expected_revision}",
+    )
 
 
 def apply_diff_value_pick(
@@ -267,6 +325,39 @@ def apply_diff_value_pick(
     log = job.packet_review_command_log
     expected_revision = log.revision if log is not None else 0
     pick_digest = hashlib.sha256(value.strip().encode("utf-8")).hexdigest()[:16]
+    snapshot = job.packet_snapshot_ledger.current_snapshot
+    if field_key == "goods.description":
+        if len(snapshot.reviewed_rows) != 1:
+            raise ValueError(
+                "Goods description picks require a specific source row; use the goods-row editor."
+            )
+        row = snapshot.reviewed_rows[0]
+        return append_packet_review_command(
+            job,
+            actor_id=actor_id,
+            expected_revision=expected_revision,
+            command_type=ReviewCommandType.EDIT_GOODS_ROW,
+            target_id=row.line_id,
+            description=value.strip(),
+            reason=reason,
+            idempotency_key=f"diff_pick:{field_key}:{row.line_id}:{pick_digest}:r{expected_revision}",
+        )
+    bundle = job.document_bundle
+    if bundle is not None:
+        projection = project_review_corrections_with_outcomes(
+            bundle,
+            [
+                ReviewFieldCorrection(
+                    field_key=field_key,
+                    corrected_value=value.strip(),
+                    reviewer_id=actor_id,
+                    source_document=bundle.primary_goods_document or "",
+                    correction_id=f"diff_pick:{field_key}:{pick_digest}",
+                )
+            ],
+        )
+        if projection.rejected_corrections:
+            raise ValueError(projection.rejected_corrections[0].reason)
     return append_packet_review_command(
         job,
         actor_id=actor_id,

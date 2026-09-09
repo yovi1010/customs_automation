@@ -507,6 +507,7 @@ class DocumentValidationEngine:
         issues.extend(self._ocr_quality_issues(bundle.documents))
         issues.extend(self._bundle_conflict_issues(bundle))
         issues.extend(self._invoice_fact_issues(bundle))
+        issues.extend(self._goods_identity_issues(bundle))
         issues.extend(self._totals_reconciliation_issues(bundle))
         issues.extend(self._origin_consistency_issues(bundle))
         issues.extend(self._certificate_completeness_issues(bundle.documents))
@@ -520,6 +521,39 @@ class DocumentValidationEngine:
             )
         )
         return self._report_from_issues(issues, document_checklist=document_checklist)
+
+    def _goods_identity_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
+        """Surface missing merchandise identity before any classification call."""
+        from customs_assistant.batch.declaration_lines import goods_identity_requires_review, normalize_declaration_lines
+
+        normalized = normalize_declaration_lines(
+            bundle.declaration_facts,
+            primary_goods_document=bundle.primary_goods_document,
+            document_links=bundle.document_links,
+            entity_graph=bundle.entity_graph,
+            document_records=bundle.documents,
+        )
+        descriptions = {line.source_line_id: line.description for line in normalized.lines}
+        issues: list[DocumentValidationIssue] = []
+        for line in bundle.declaration_facts.goods.lines:
+            if line.quantity is None and line.value is None:
+                continue
+            if line.source_document_type not in {DocumentType.COMMERCIAL_INVOICE, DocumentType.UNKNOWN}:
+                continue
+            description = descriptions.get(line.line_id, self._declaration_fact_value_text(line.description))
+            if not goods_identity_requires_review(description):
+                continue
+            anchors = line.description.anchors if line.description else []
+            issues.append(DocumentValidationIssue(
+                issue_id=f"goods.identity_requires_review:{line.line_id}",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="goods.description",
+                document=anchors[0].source_document if anchors else "",
+                page_range=sorted({a.page_number for a in anchors if a.page_number is not None}),
+                message="The merchandise description is missing or contains only packaging information.",
+                suggested_action="Confirm the goods description from invoice or uniquely linked source evidence.",
+            ))
+        return issues
 
     def _entity_graph_migration_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Expose failed historical filename-link migration as reviewable blockers."""

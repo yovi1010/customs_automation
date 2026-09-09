@@ -23,6 +23,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentShipmentLinkage,
     DocumentType,
+    FieldValueOrigin,
 )
 from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
@@ -1373,6 +1374,7 @@ class _FactObservation:
     confidence: float = 0.75
     line_id: str = ""
     material: bool = False
+    calculated: bool = False
 
 
 @dataclass(frozen=True)
@@ -2319,6 +2321,13 @@ def _observations_from_declaration_fact(
     *,
     line_id: str = "",
 ) -> list[_FactObservation]:
+    calculated = fact.value_origin == FieldValueOrigin.CALCULATED or (
+        fact.key in {"package.net_weight", "package.gross_weight"}
+        and fact.notes in {
+            "Promoted from commercial quantity.",
+            "Derived by summing all distinct linked container rows.",
+        }
+    )
     if not fact.anchors:
         return [
             _FactObservation(
@@ -2328,6 +2337,7 @@ def _observations_from_declaration_fact(
                 confidence=fact.confidence,
                 line_id=line_id or _line_id_from_key(fact.key),
                 material=fact.material,
+                calculated=calculated,
             )
         ]
 
@@ -2341,7 +2351,8 @@ def _observations_from_declaration_fact(
                 source_document=anchor.source_document or "bundle",
                 source_document_type=anchor.source_document_type,
                 page_range=page_range,
-                excerpt=_short_excerpt(anchor.excerpt),
+                excerpt="" if calculated else _short_excerpt(anchor.excerpt),
+                calculated=calculated,
                 confidence=min(fact.confidence, anchor.confidence),
                 line_id=line_id or _line_id_from_key(fact.key),
                 material=fact.material,

@@ -389,6 +389,8 @@ async def test_set8_rows_are_source_ordered_and_similar_descriptions_stay_distin
     result = await _extract(artifact, provider)
 
     assert result is not None
+    assert '"additionalProperties": false' in provider.prompts[0]
+    assert '"const": "commercial_invoice"' in provider.prompts[0]
     assert [item.description for item in result.line_items] == [
         "phosphoric acid 85 pct",
         "phosphoric acid 85 pct",

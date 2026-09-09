@@ -269,6 +269,18 @@ class ReviewCorrectionResult(BaseModel):
     validation_report: DocumentValidationReport
 
 
+class ReviewCorrectionProjection(BaseModel):
+    """Typed outcome of projecting corrections without validation.
+
+    This contract lets callers retain rejected corrections for packet review
+    instead of treating an unchanged source bundle as a successful projection.
+    """
+
+    updated_bundle: DocumentBundle
+    applied_corrections: list[ReviewCorrectionAuditRecord] = Field(default_factory=list)
+    rejected_corrections: list[ReviewCorrectionRejection] = Field(default_factory=list)
+
+
 _SUPPORTED_TARGETS: dict[str, _CorrectionTarget] = {
     "invoice.invoice_number": _CorrectionTarget(
         group_name="invoice",
@@ -685,6 +697,28 @@ def project_review_corrections(
 
     updated_bundle, _, _ = _project_correction_results(bundle, corrections)
     return updated_bundle
+
+
+def project_review_corrections_with_outcomes(
+    bundle: DocumentBundle,
+    corrections: Sequence[ReviewFieldCorrection | Mapping[str, object]],
+) -> ReviewCorrectionProjection:
+    """Project corrections and retain any explicit rejection outcomes.
+
+    Args:
+        bundle: Immutable source packet facts to copy before projection.
+        corrections: Reviewer correction values to apply to the copied bundle.
+
+    Returns:
+        The projected bundle plus deterministic applied and rejected outcomes.
+    """
+
+    updated_bundle, applied, rejected = _project_correction_results(bundle, corrections)
+    return ReviewCorrectionProjection(
+        updated_bundle=updated_bundle,
+        applied_corrections=applied,
+        rejected_corrections=rejected,
+    )
 
 
 def _project_correction_results(

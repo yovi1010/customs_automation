@@ -72,6 +72,25 @@ def test_mass_quantity_fills_empty_net_weight() -> None:
     assert facts.packages.package_count is None
 
 
+def test_mass_total_preserves_all_row_sources() -> None:
+    from customs_assistant.batch.document_intelligence.models import FieldValueOrigin
+    facts = DeclarationFactBundle(goods=GoodsDeclarationFacts(lines=[
+        _line(quantity="1000", unit="KG", line_id="one"),
+        _line(quantity="2000", unit="KG", line_id="two"),
+    ]))
+    promote_measurement_families(facts)
+    assert facts.packages.net_weight.value_origin == FieldValueOrigin.CALCULATED
+    assert len(facts.packages.net_weight.anchors) == 2
+
+
+def test_incomplete_mass_rows_do_not_become_a_shipment_total() -> None:
+    facts = DeclarationFactBundle(goods=GoodsDeclarationFacts(lines=[
+        _line(quantity="1000", unit="KG"), DeclarationGoodsLine(line_id="missing"),
+    ]))
+    promote_measurement_families(facts)
+    assert facts.packages.net_weight is None
+
+
 def test_count_quantity_does_not_become_net_weight() -> None:
     """Piece quantities stay on the goods line and never fill kg."""
 

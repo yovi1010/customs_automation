@@ -68,6 +68,28 @@ class ReviewedDocumentRole(_SnapshotModel):
     document_type: str = Field(min_length=1)
 
 
+class ReviewedDocumentInclusionDecision(_SnapshotModel):
+    """Latest reviewer inclusion decision for one immutable document or segment."""
+
+    schema_version: Literal["reviewed_document_inclusion.v1"] = "reviewed_document_inclusion.v1"
+    document_id: str = Field(min_length=1)
+    included: bool
+    actor_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    command_id: str = Field(min_length=1)
+
+
+class OriginUnknownDecision(_SnapshotModel):
+    """An explicit packet-default origin decision without a country value."""
+
+    schema_version: Literal["origin_unknown_decision.v1"] = "origin_unknown_decision.v1"
+    field_key: Literal["country.origin_country"] = "country.origin_country"
+    scope: Literal["packet_default"] = "packet_default"
+    actor_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    command_id: str = Field(min_length=1)
+
+
 class ReviewedOcrExcludedRow(_SnapshotModel):
     """One reviewer-excluded candidate bound to immutable OCR observations."""
 
@@ -160,6 +182,8 @@ class ReviewedPacketSnapshot(_SnapshotModel):
         "reviewed_packet_snapshot.v1",
         "reviewed_packet_snapshot.v2",
         "reviewed_packet_snapshot.v3",
+        "reviewed_packet_snapshot.v4",
+        "reviewed_packet_snapshot.v5",
     ] = "reviewed_packet_snapshot.v1"
     snapshot_id: str
     packet_id: str
@@ -177,8 +201,10 @@ class ReviewedPacketSnapshot(_SnapshotModel):
     reviewed_conflicts: tuple[EntityConflict, ...] = ()
     reviewed_conflict_field_keys: tuple[str, ...] = ()
     reviewed_document_roles: tuple[ReviewedDocumentRole, ...] = ()
+    reviewed_document_inclusions: tuple[ReviewedDocumentInclusionDecision, ...] = ()
     reviewed_missing_information: tuple[str, ...] = ()
     reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None
+    origin_unknown_decision: OriginUnknownDecision | None = None
     issues: tuple[SnapshotIssue, ...] = ()
     schema_versions: dict[str, str] = Field(default_factory=dict)
     actor_id: str
@@ -193,11 +219,24 @@ class ReviewedPacketSnapshot(_SnapshotModel):
             or self.reviewed_conflicts
             or self.reviewed_conflict_field_keys
             or self.reviewed_document_roles
+            or self.reviewed_document_inclusions
             or self.reviewed_missing_information
         ):
             raise ValueError("reviewed_packet_snapshot.v1 cannot contain reviewed graph evidence")
-        if self.reviewed_ocr_draft is not None and self.schema_version != "reviewed_packet_snapshot.v3":
+        if self.reviewed_ocr_draft is not None and self.schema_version not in {
+            "reviewed_packet_snapshot.v3",
+            "reviewed_packet_snapshot.v4",
+            "reviewed_packet_snapshot.v5",
+        }:
             raise ValueError("reviewed OCR draft projections require snapshot schema v3")
+        if (
+            self.reviewed_document_inclusions
+            and self.schema_version != "reviewed_packet_snapshot.v5"
+        ):
+            raise ValueError("reviewed document inclusion decisions require snapshot schema v5")
+        inclusion_document_ids = [item.document_id for item in self.reviewed_document_inclusions]
+        if len(inclusion_document_ids) != len(set(inclusion_document_ids)):
+            raise ValueError("reviewed document inclusion decisions must have unique document IDs")
         if self.content_sha256 != _snapshot_content_hash(self):
             raise ValueError("snapshot content hash does not match reviewed content")
         object.__setattr__(self, "base_artifact_hashes", _frozen_mapping(self.base_artifact_hashes))
@@ -226,8 +265,10 @@ class ReviewedPacketSnapshot(_SnapshotModel):
         reviewed_conflicts: tuple[EntityConflict, ...] = (),
         reviewed_conflict_field_keys: tuple[str, ...] = (),
         reviewed_document_roles: tuple[ReviewedDocumentRole, ...] = (),
+        reviewed_document_inclusions: tuple[ReviewedDocumentInclusionDecision, ...] = (),
         reviewed_missing_information: tuple[str, ...] = (),
         reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None,
+        origin_unknown_decision: OriginUnknownDecision | None = None,
         issues: tuple[SnapshotIssue, ...] = (),
         schema_versions: dict[str, str] | None = None,
     ) -> Self:
@@ -236,7 +277,11 @@ class ReviewedPacketSnapshot(_SnapshotModel):
         versions = schema_versions or {}
         provisional = cls.model_construct(
             schema_version=(
-                "reviewed_packet_snapshot.v3"
+                "reviewed_packet_snapshot.v5"
+                if reviewed_document_inclusions
+                else "reviewed_packet_snapshot.v4"
+                if origin_unknown_decision is not None
+                else "reviewed_packet_snapshot.v3"
                 if reviewed_ocr_draft is not None
                 else "reviewed_packet_snapshot.v2"
                 if (
@@ -278,8 +323,15 @@ class ReviewedPacketSnapshot(_SnapshotModel):
                     key=lambda role: (role.document_id, role.document_type),
                 )
             ),
+            reviewed_document_inclusions=tuple(
+                sorted(
+                    reviewed_document_inclusions,
+                    key=lambda decision: decision.document_id,
+                )
+            ),
             reviewed_missing_information=tuple(sorted(set(reviewed_missing_information))),
             reviewed_ocr_draft=reviewed_ocr_draft,
+            origin_unknown_decision=origin_unknown_decision,
             issues=tuple(sorted(issues, key=lambda issue: issue.issue_id)),
             schema_versions=dict(sorted(versions.items())),
             actor_id=actor_id,
@@ -767,10 +819,14 @@ def invalidate_for_snapshot_change(
         changed.add("conflict.graph")
     if previous.reviewed_document_roles != current.reviewed_document_roles:
         changed.add("document.roles")
+    if previous.reviewed_document_inclusions != current.reviewed_document_inclusions:
+        changed.add("document.inclusion")
     if previous.reviewed_missing_information != current.reviewed_missing_information:
         changed.add("document.missing_information")
     if previous.reviewed_ocr_draft != current.reviewed_ocr_draft:
         changed.add("document.base_artifacts")
+    if previous.origin_unknown_decision != current.origin_unknown_decision:
+        changed.add("origin.evidence")
     if previous.line_set_snapshot != current.line_set_snapshot:
         changed.add("goods.identity")
     if previous.issues != current.issues:
@@ -835,10 +891,22 @@ def _snapshot_content_hash(snapshot: ReviewedPacketSnapshot) -> str:
                 key=lambda role: (role.document_id, role.document_type),
             )
         ]
+    if snapshot.reviewed_document_inclusions:
+        payload["reviewed_document_inclusions"] = [
+            item.model_dump(mode="json")
+            for item in sorted(
+                snapshot.reviewed_document_inclusions,
+                key=lambda decision: decision.document_id,
+            )
+        ]
     if snapshot.reviewed_missing_information:
         payload["reviewed_missing_information"] = sorted(set(snapshot.reviewed_missing_information))
     if snapshot.reviewed_ocr_draft is not None:
         payload["reviewed_ocr_draft"] = snapshot.reviewed_ocr_draft.model_dump(mode="json")
+    if snapshot.origin_unknown_decision is not None:
+        payload["origin_unknown_decision"] = snapshot.origin_unknown_decision.model_dump(
+            mode="json"
+        )
     return _sha256(payload)
 
 

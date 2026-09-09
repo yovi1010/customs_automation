@@ -75,6 +75,7 @@ from customs_assistant.batch.domain_failures import DomainFailureOutcome
 from customs_assistant.batch.domain_readiness import build_batch_job_readiness
 from customs_assistant.batch.line_set_integrity import (
     LineSetIntegrityBlockedError,
+    LineSetIntegrityReport,
     LineSetIntegrityStatus,
 )
 from customs_assistant.batch.models import (
@@ -1194,10 +1195,28 @@ class BatchProcessor:
                 )
                 if job is None:
                     continue
+                if job.status is JobStatus.COMPLETE:
+                    approval = (
+                        job.packet_snapshot_ledger.active_approval
+                        if job.packet_snapshot_ledger is not None
+                        else None
+                    )
+                    handoff = job.approved_extraction_handoff
+                    if (
+                        approval is None
+                        or (
+                            handoff is not None
+                            and handoff.approval_id == approval.approval_id
+                            and handoff.snapshot_id == approval.snapshot_id
+                            and handoff.snapshot_sha256 == approval.snapshot_sha256
+                        )
+                    ):
+                        continue
                 if job.status not in {
                     JobStatus.AWAITING_REVIEW,
                     JobStatus.BLOCKED_BEFORE_DECISION,
                     JobStatus.PROCESSING,
+                    JobStatus.COMPLETE,
                 }:
                     continue
                 self._assert_resume_approval_matches(job, request)
@@ -1459,12 +1478,16 @@ class BatchProcessor:
             and self.job_repository is not None
             and retention_service is not None
         ):
-            return retention_service.touch_job(
+            job = retention_service.touch_job(
                 owner_id=owner_id,
                 tenant_id=tenant_id,
                 job_id=job_id,
                 accessed_at=datetime.now(UTC),
             )
+            if job is not None:
+                job.ensure_decision_outputs_current()
+                job.restore_failed_draft_inputs()
+            return job
         with self._lock:
             if owner_id is not None and self.job_repository is not None:
                 job = self.job_repository.touch_scoped(
@@ -1488,6 +1511,9 @@ class BatchProcessor:
                 job_id=job_id,
                 accessed_at=job.last_accessed,
             )
+        if job is not None:
+            job.ensure_decision_outputs_current()
+            job.restore_failed_draft_inputs()
         return job
 
     async def resume_approved_job(
@@ -1553,6 +1579,7 @@ class BatchProcessor:
             JobStatus.AWAITING_REVIEW,
             JobStatus.BLOCKED_BEFORE_DECISION,
             JobStatus.PROCESSING,
+            JobStatus.COMPLETE,
         }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.invalid_job_status",
@@ -1679,6 +1706,7 @@ class BatchProcessor:
             self._mark_approved_resume_reviewable(
                 request,
                 "Line-set integrity requires review before decisions resume.",
+                integrity_report=exc.report,
             )
             orchestrator.wait_for_review(attempt)
             issue_id = (
@@ -1803,6 +1831,7 @@ class BatchProcessor:
             JobStatus.AWAITING_REVIEW,
             JobStatus.BLOCKED_BEFORE_DECISION,
             JobStatus.PROCESSING,
+            JobStatus.COMPLETE,
         }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.invalid_job_status",
@@ -1880,6 +1909,8 @@ class BatchProcessor:
         self,
         request: ApprovedStageResumeRequest,
         safe_message: str,
+        *,
+        integrity_report: LineSetIntegrityReport | None = None,
     ) -> None:
         """Persist a retryable reviewer-visible error without reviving stale approval."""
 
@@ -1899,6 +1930,9 @@ class BatchProcessor:
             return
         latest.status = JobStatus.AWAITING_REVIEW
         latest.error = safe_message
+        if integrity_report is not None:
+            latest.line_set_integrity = integrity_report
+        latest.restore_failed_draft_inputs()
         self._save_reviewable_job(repository, latest)
 
     def _mark_changed_approval_reviewable(
@@ -1916,6 +1950,12 @@ class BatchProcessor:
             tenant_id=request.tenant_id,
         )
         if latest is None:
+            return
+        ledger = latest.packet_snapshot_ledger
+        if ledger is not None and ledger.active_approval is not None:
+            # A later approved revision is already responsible for its own
+            # stage. The older worker must not replace its pending state or
+            # reviewer-visible error while it exits as stale.
             return
         latest.status = JobStatus.AWAITING_REVIEW
         latest.error = "The approved packet revision changed; review is required."
@@ -2050,6 +2090,10 @@ class BatchProcessor:
         job.provider_report = result.provider_report
         job.line_set_integrity = result.line_set_integrity
         job.approved_extraction_handoff = result.approved_snapshot_handoff
+        if result.approved_snapshot_handoff is not None:
+            job.decision_output_snapshot_id = result.approved_snapshot_handoff.snapshot_id
+            job.decision_output_snapshot_sha256 = result.approved_snapshot_handoff.snapshot_sha256
+        job.decision_outputs_stale = False
         job.derived_snapshot_artifacts = result.derived_snapshot_artifacts
         job.items = result.processed_items
         job.total_items = len(result.normalized_lines)
@@ -2147,14 +2191,32 @@ class BatchProcessor:
             else:
                 self.jobs[job.job_id] = job
 
-    def save_authorized_item(self, job: BatchJob, *, item_index: int) -> None:
-        """Persist one scoped item mutation without replacing concurrent audit state."""
+    def save_authorized_item(
+        self, job: BatchJob, *, item_index: int,
+        expected_item: ProcessedLineItem | None = None,
+    ) -> bool:
+        """Persist an item, optionally checking the lookup's original input state."""
 
         with self._lock:
             if self.job_repository is not None:
-                self.job_repository.save_item(job, item_index=item_index)
+                return self.job_repository.save_item(
+                    job, item_index=item_index, expected_item=expected_item,
+                )
+            persisted = self.jobs.get(job.job_id)
+            if expected_item is not None and (
+                persisted is None
+                or item_index >= len(persisted.items)
+                or persisted.items[item_index].model_dump() != expected_item.model_dump()
+                or persisted.regulatory_context != job.regulatory_context
+                or persisted.regulatory_effective_date != job.regulatory_effective_date
+                or persisted.packet_snapshot_ledger != job.packet_snapshot_ledger
+            ):
+                return False
+            if expected_item is not None:
+                persisted.items[item_index] = job.items[item_index].model_copy(deep=True)
             else:
                 self.jobs[job.job_id] = job
+            return True
 
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:
         """Update a specific line item (user edit)."""
@@ -2449,6 +2511,10 @@ class BatchProcessor:
                     job.provider_report = result.provider_report
                     job.line_set_integrity = result.line_set_integrity
                     job.items = result.processed_items
+                    if result.approved_snapshot_handoff is not None:
+                        job.decision_output_snapshot_id = result.approved_snapshot_handoff.snapshot_id
+                        job.decision_output_snapshot_sha256 = result.approved_snapshot_handoff.snapshot_sha256
+                    job.decision_outputs_stale = False
                     job.total_items = len(result.normalized_lines)
                     job.processed_items = len(result.processed_items)
                     if not result.normalized_lines:

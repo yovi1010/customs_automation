@@ -48,6 +48,7 @@ from customs_assistant.batch.line_set_integrity import (
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.batch.document_intelligence.models import DeclarationSourceAnchor
 
 from .batch_set1_helpers import FakeClassifier, hostalen_classification_result
 
@@ -71,6 +72,75 @@ def test_extraction_snapshot_prefers_source_candidate_identity_over_values() -> 
 
     assert original_snapshot.entries[0].source_line_id == "candidate-source-row-1"
     assert corrected_snapshot.entries[0].source_line_id == "candidate-source-row-1"
+
+
+def test_corrected_description_keeps_identity_when_candidate_ids_were_regenerated() -> None:
+    """Absolute source line identity survives regenerated IDs and table row offsets."""
+    candidate = GoodsLineCandidate(
+        candidate_id="regenerated", description="/24 IBC DRUMS", quantity=2, value=20,
+        currency="EUR", provenance=[EvidenceProvenance(
+            source_document="synthetic.pdf", source_document_id="doc-1",
+            page_number=1, table_id="plain-table-1", row_number=3, line_number=40,
+        )],
+    )
+    line = DeclarationGoodsLine(line_id="goods-2", source_candidate_ids=["original"], description=DeclarationFact(
+        key="goods.description", category=DeclarationFactCategory.GOODS, value="CHEMICAL 85%",
+        anchors=[DeclarationSourceAnchor(
+            source_document="synthetic.pdf", source_document_id="doc-1", page_number=1,
+            table_id="plain-table-1", row_number=40, line_number=40,
+        )],
+    ))
+    snapshot = line_set_snapshot_from_goods_candidates([candidate], declaration_lines=[line])
+    assert snapshot.entries[0].source_line_id == "goods-2"
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_single_physical_html_line_matches_unique_commercial_rows(edited: bool) -> None:
+    """Legacy table anchors can share a text line without implying duplicate goods."""
+    candidates = []
+    lines = []
+    for index, quantity in enumerate((2, 3), 1):
+        candidate = _candidate(description="CHEMICAL 85%", quantity=Decimal(quantity),
+                               value=Decimal(quantity * 10), row_number=index + 1)
+        candidate.provenance[0].source_document_id = "doc-1"
+        candidate.provenance[0].line_number = 38
+        candidates.append(candidate)
+        line = DeclarationGoodsLine(
+            line_id=f"goods-{index}", description=_fact("goods.description", "CHEMICAL 85%"),
+            quantity=_fact("goods.quantity", str(quantity)), unit=_fact("goods.unit", "MT"),
+            value=_fact("goods.value", str(quantity * 10)), currency=_fact("goods.currency", "USD"),
+        )
+        line.description.anchors = [DeclarationSourceAnchor(
+            source_document="commercial_invoice.pdf", source_document_id="doc-1",
+            table_id="invoice-lines", line_number=38, row_number=index + 1 if edited else 38,
+        )]
+        if edited:
+            line.description.value = "Reviewed chemical identity"
+        lines.append(line)
+    snapshot = line_set_snapshot_from_goods_candidates(candidates, declaration_lines=lines)
+    assert [entry.source_line_id for entry in snapshot.entries] == ["goods-1", "goods-2"]
+
+
+def test_schema_handoff_preserves_table_row_separately_from_text_line() -> None:
+    from customs_assistant.batch.document_intelligence.models import SchemaLineItem
+    from customs_assistant.batch.document_intelligence.structured_extraction import DocumentObjectExtractionAgent
+    agent = object.__new__(DocumentObjectExtractionAgent)
+    item = SchemaLineItem(description="Synthetic chemical", source_provenance=[EvidenceProvenance(
+        source_document="invoice.pdf", source_document_id="doc-1", table_id="html-table-1",
+        row_number=3, line_number=38,
+    )])
+    anchors = agent._item_anchors(item, filename="invoice.pdf", source_type="ocr", field_path="goods.description")
+    assert anchors[0].row_number == 3
+    assert anchors[0].line_number == 38
+
+
+def test_ambiguous_identical_rows_are_not_assigned_by_list_order() -> None:
+    candidates = [_candidate(description="CHEMICAL", quantity=Decimal(2), value=Decimal(20), row_number=i) for i in (2, 3)]
+    lines = [DeclarationGoodsLine(line_id=f"goods-{i}", description=_fact("goods.description", "CHEMICAL"),
+             quantity=_fact("goods.quantity", "2"), unit=_fact("goods.unit", "MT"),
+             value=_fact("goods.value", "20"), currency=_fact("goods.currency", "USD")) for i in (1, 2)]
+    snapshot = line_set_snapshot_from_goods_candidates(candidates, declaration_lines=lines)
+    assert all(not entry.source_line_id.startswith("goods-") for entry in snapshot.entries)
 
 
 def test_set7_five_reviewed_grades_keep_identity_totals_and_hash_through_output() -> None:

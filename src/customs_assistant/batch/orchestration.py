@@ -743,8 +743,11 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 ),
             )
 
-    def save_item(self, job: BatchJob, *, item_index: int) -> None:
-        """Atomically replace one authorized item without overwriting job audit state."""
+    def save_item(
+        self, job: BatchJob, *, item_index: int,
+        expected_item: ProcessedLineItem | None = None,
+    ) -> bool:
+        """Replace an item, rejecting stale lookup results when an expected item is supplied."""
 
         with self._connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -763,6 +766,13 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 raise IndexError("batch item is not available")
             persisted_item = persisted.items[item_index]
             incoming_item = job.items[item_index]
+            if expected_item is not None and (
+                persisted_item.model_dump() != expected_item.model_dump()
+                or persisted.regulatory_context != job.regulatory_context
+                or persisted.regulatory_effective_date != job.regulatory_effective_date
+                or persisted.packet_snapshot_ledger != job.packet_snapshot_ledger
+            ):
+                return False
             has_source_identity = bool(
                 persisted_item.source_line_id or incoming_item.source_line_id
             )
@@ -802,6 +812,8 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                     job.tenant_id,
                 ),
             )
+
+        return True
 
     def clear_unprotected(self) -> int:
         removed = 0
@@ -1024,6 +1036,10 @@ class DurableStageOrchestrator:
                 raise ApprovalChangedError(
                     "approved packet revision changed before decision commit"
                 )
+            job.items = _preserve_manual_draft_overrides(
+                persisted.items,
+                job.items,
+            )
             connection.execute(
                 "INSERT OR IGNORE INTO artifacts VALUES(?,?,?)",
                 (digest, payload, now),
@@ -1059,6 +1075,7 @@ class DurableStageOrchestrator:
                 ),
             )
         return self.get(a.job_id, a.stage, a.input_key)
+
 
     def fail(self, a: StageAttempt, diagnostic: str, *, backoff_seconds: int = 0) -> StageAttempt:
         state = StageState.BLOCKED if a.attempt_count >= a.max_attempts else StageState.RETRYABLE_FAILURE
@@ -1218,6 +1235,100 @@ def _attempt(r: sqlite3.Row) -> StageAttempt:
         next_attempt_at=_parse(r["next_attempt_at"]),
         diagnostic=r["diagnostic"],
     )
+
+
+def _preserve_manual_draft_overrides(
+    persisted_items: list[ProcessedLineItem],
+    refreshed_items: list[ProcessedLineItem],
+) -> list[ProcessedLineItem]:
+    """Carry attributable reviewer overrides across an approval-bound refresh.
+
+    A worker may start before a reviewer changes one displayed line. The
+    approval is still current in that case, so committing its result must not
+    overwrite the later reviewer-owned values. Matching is strictly by the
+    source-row identity introduced for reviewed Draft rows; ambiguous or
+    legacy-unidentified rows are left untouched.
+    """
+
+    persisted_by_identity = _unique_processed_items_by_source_identity(persisted_items)
+    refreshed: list[ProcessedLineItem] = []
+    for item in refreshed_items:
+        identity = _processed_source_identity(item)
+        prior = persisted_by_identity.get(identity) if identity is not None else None
+        refreshed.append(
+            _apply_manual_draft_override_values(item, prior)
+            if prior is not None
+            else item
+        )
+    return refreshed
+
+
+def _unique_processed_items_by_source_identity(
+    items: list[ProcessedLineItem],
+) -> dict[str, ProcessedLineItem]:
+    """Return only source identities that map to exactly one persisted row."""
+
+    by_identity: dict[str, list[ProcessedLineItem]] = {}
+    for item in items:
+        identity = _processed_source_identity(item)
+        if identity is not None:
+            by_identity.setdefault(identity, []).append(item)
+    return {
+        identity: rows[0]
+        for identity, rows in by_identity.items()
+        if len(rows) == 1
+    }
+
+
+def _processed_source_identity(item: ProcessedLineItem) -> str | None:
+    """Return the exact stable identity usable for a refresh-time merge."""
+
+    source_line_id = str(item.source_line_id or "").strip()
+    if source_line_id:
+        return f"source:{source_line_id}"
+    line_id = str(item.line_id or "").strip()
+    return f"line:{line_id}" if line_id else None
+
+
+def _apply_manual_draft_override_values(
+    refreshed: ProcessedLineItem,
+    prior: ProcessedLineItem,
+) -> ProcessedLineItem:
+    """Apply only explicitly recorded reviewer-owned line values.
+
+    This is intentionally not an origin-precedence engine. It preserves the
+    existing per-line audit records and their exact source identity so ABF-006
+    can later define packet-default versus line-origin precedence separately.
+    """
+
+    origin_records = list(prior.origin_override_records)
+    valuation_records = list(prior.valuation_override_records)
+    field_paths = {record.field_path for record in (*origin_records, *valuation_records)}
+    if not field_paths:
+        return refreshed
+    updates: dict[str, object] = {
+        "user_edited": prior.user_edited or refreshed.user_edited,
+        "origin_override_records": origin_records,
+        "valuation_override_records": valuation_records,
+    }
+    if "origin_country" in field_paths:
+        updates["origin_country"] = prior.origin_country
+    if "taric_code" in field_paths:
+        updates["taric_code"] = prior.taric_code
+        updates["classification_candidate_confirmed"] = prior.classification_candidate_confirmed
+    if "customs_value" in field_paths:
+        updates["customs_value"] = prior.customs_value
+    if "duty_rate_override" in field_paths:
+        updates.update(
+            {
+                "duty_rate": prior.duty_rate,
+                "duty_rate_override": prior.duty_rate_override,
+                "duty_amount": prior.duty_amount,
+                "duty_amount_override": prior.duty_amount_override,
+                "duty_treatment_review_required": prior.duty_treatment_review_required,
+            }
+        )
+    return refreshed.model_copy(update=updates, deep=True)
 
 
 def _canon(value: object) -> bytes:

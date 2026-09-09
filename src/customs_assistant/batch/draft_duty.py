@@ -10,7 +10,9 @@ official TARIC API.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 
@@ -23,8 +25,13 @@ from customs_assistant.batch.duty_treatment import (
     eu_origin_no_import_duty_allowed,
     resolve_duty_treatment,
 )
-from customs_assistant.core.duty_service import TaricDutyLookupOutcome, TaricDutyService
+from customs_assistant.core.duty_service import (
+    TaricConditionEvidenceInput,
+    TaricDutyLookupOutcome,
+    TaricDutyService,
+)
 from customs_assistant.core.log_safety import log_safe_event
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
 if TYPE_CHECKING:
     from customs_assistant.batch.models import ProcessedLineItem
@@ -44,6 +51,9 @@ _LOOKUP_EU_EXEMPT = (
 )
 _LOOKUP_CU_ZERO = "Official TARIC customs-union duty for A.TR movement. Indicative 0%."
 _LOOKUP_PREFERENTIAL_ZERO = "Filing-ready preferential origin. Indicative 0%."
+_MANUAL_RATE_REVIEW_WARNING = (
+    "Manual duty rate requires review after the origin or tariff context changed."
+)
 
 _CLEARABLE_TREATMENT_BASES = {
     EU_ORIGIN_NO_IMPORT_DUTY,
@@ -59,8 +69,90 @@ class DutyRateLookup(Protocol):
         self,
         taric_code: str,
         origin_country: str,
+        language: str | None = None,
+        reference_date: date | str | None = None,
+        condition_evidence: TaricConditionEvidenceInput | None = None,
     ) -> DutyResult:
         """Return the official duty result for one code and origin."""
+
+
+@dataclass(frozen=True)
+class DutyLookupInputIdentity:
+    """Immutable input identity used to reject stale draft lookup responses.
+
+    The identity intentionally contains only fields used by the current
+    ``get_duty_rate_with_warnings`` boundary: code, product/lookup geography,
+    language, effective date, and typed condition evidence. Destination,
+    procedure, and preference remain richer-enrichment context and are not
+    invented as endpoint keyword arguments.
+    """
+
+    taric_code: str
+    origin_country: str
+    lookup_country: str
+    language: str
+    reference_date: str
+    condition_evidence: tuple[str, ...]
+
+
+def _condition_evidence_identity(
+    condition_evidence: TaricConditionEvidenceInput | None,
+) -> tuple[str, ...]:
+    """Return a deterministic, local identity for supported condition evidence."""
+
+    if condition_evidence is None:
+        return ()
+    if isinstance(condition_evidence, Mapping):
+        return tuple(
+            f"{str(key)}={bool(value)}"
+            for key, value in sorted(condition_evidence.items())
+        )
+    return tuple(item.model_dump_json() for item in condition_evidence)
+
+
+def _reference_date_for_refresh(
+    *,
+    regulatory_context: TaricRegulatoryContext | None,
+    reference_date: date | str | None,
+) -> date | str | None:
+    """Prefer the typed resolved context date without creating a date heuristic."""
+
+    if regulatory_context is not None and regulatory_context.effective_date is not None:
+        return regulatory_context.effective_date
+    return reference_date
+
+
+def _duty_lookup_input_identity(
+    item: ProcessedLineItem,
+    *,
+    taric_code: str,
+    origin_country: str,
+    lookup_country: str,
+    language: str | None,
+    regulatory_context: TaricRegulatoryContext | None,
+    reference_date: date | str | None,
+    condition_evidence: TaricConditionEvidenceInput | None,
+) -> DutyLookupInputIdentity:
+    """Capture the supported lookup inputs currently bound to a draft line."""
+
+    current_code = normalized_taric_code(item)
+    current_origin = normalized_origin_country(item)
+    effective_reference_date = _reference_date_for_refresh(
+        regulatory_context=regulatory_context,
+        reference_date=reference_date,
+    )
+    return DutyLookupInputIdentity(
+        taric_code=current_code or taric_code,
+        origin_country=current_origin or origin_country,
+        lookup_country=lookup_country,
+        language=str(language or ""),
+        reference_date=(
+            effective_reference_date.isoformat()
+            if isinstance(effective_reference_date, date)
+            else str(effective_reference_date or "")
+        ),
+        condition_evidence=_condition_evidence_identity(condition_evidence),
+    )
 
 
 def parse_duty_percent(raw: str) -> float | None:
@@ -136,6 +228,7 @@ def apply_manual_duty_percent(item: ProcessedLineItem, percent: float | None) ->
         percent: Ad valorem percent, or ``None`` to clear the rate.
     """
 
+    item._duty_refresh_generation += 1
     if percent is None:
         item.duty_rate = None
         item.duty_rate_override = None
@@ -147,6 +240,31 @@ def apply_manual_duty_percent(item: ProcessedLineItem, percent: float | None) ->
     item.duty_rate = float(percent)
     item.duty_treatment_review_required = False
     recalculate_line_duty_amount(item)
+
+
+def invalidate_line_duty(item: ProcessedLineItem) -> None:
+    """Invalidate calculated duty while retaining attributable manual amounts."""
+
+    item._duty_refresh_generation += 1
+    if item.duty_rate_override is None:
+        apply_looked_up_duty_rate(item, None)
+        item.duty_measure_source = None
+        item.duty_breakdown = "Duty not checked: current origin or tariff input is missing."
+    else:
+        mark_manual_duty_rate_for_review(item)
+    item.duty_treatment_review_required = True
+    if "taric_duty" not in item.missing_information:
+        item.missing_information.append("taric_duty")
+
+
+def mark_manual_duty_rate_for_review(item: ProcessedLineItem) -> None:
+    """Retain a reviewer rate while making changed lookup context reviewable."""
+
+    if item.duty_rate_override is None:
+        return
+    item.duty_treatment_review_required = True
+    if _MANUAL_RATE_REVIEW_WARNING not in item.regulatory_warnings:
+        item.regulatory_warnings.append(_MANUAL_RATE_REVIEW_WARNING)
 
 
 def apply_looked_up_duty_rate(item: ProcessedLineItem, rate: float | None) -> None:
@@ -178,6 +296,8 @@ def _mark_duty_lookup_unavailable(item: ProcessedLineItem) -> None:
         item.missing_information.append(_TARIC_DUTY_MISSING_KEY)
     if _RETRY_TARIC_WARNING not in item.regulatory_warnings:
         item.regulatory_warnings.append(_RETRY_TARIC_WARNING)
+    item.duty_lookup_failed = True
+    item.duty_review_reason = "Official TARIC lookup failed. Retry the lookup."
     item.duty_breakdown = _LOOKUP_FAILED
 
 
@@ -202,6 +322,10 @@ async def refresh_line_duty_from_taric(
     duty_service: DutyRateLookup | None = None,
     dispatch_country: str | None = None,
     proof_types: Sequence[str] | None = None,
+    language: str | None = None,
+    regulatory_context: TaricRegulatoryContext | None = None,
+    reference_date: date | str | None = None,
+    condition_evidence: TaricConditionEvidenceInput | None = None,
 ) -> DutyResult | None:
     """Look up duty for the current TARIC and proof-class geography.
 
@@ -215,14 +339,22 @@ async def refresh_line_duty_from_taric(
         duty_service: Injected TARIC client. Defaults to ``TaricDutyService``.
         dispatch_country: Extracted country of dispatch when known.
         proof_types: Detected A.TR / EUR.1 / statement labels for the packet.
+        language: UI language supported by the duty service.
+        regulatory_context: Typed job context resolved by the decision pipeline.
+        reference_date: Legacy compatible date fallback when the context lacks one.
+        condition_evidence: Typed review evidence for conditional measures.
 
     Returns:
         The lookup result when a call was made, otherwise ``None``.
     """
 
+    item._duty_refresh_generation += 1
+    generation = item._duty_refresh_generation
+    manual_state = (item.duty_rate_override, item.duty_amount_override, len(item.valuation_override_records))
     taric_code = normalized_taric_code(item)
     origin_country = normalized_origin_country(item)
     if taric_code is None or origin_country is None:
+        invalidate_line_duty(item)
         return None
 
     proofs = [str(value).strip() for value in (proof_types or ()) if str(value).strip()]
@@ -235,11 +367,53 @@ async def refresh_line_duty_from_taric(
         )
         or origin_country
     )
+    effective_reference_date = _reference_date_for_refresh(
+        regulatory_context=regulatory_context,
+        reference_date=reference_date,
+    )
+    input_identity = _duty_lookup_input_identity(
+        item,
+        taric_code=taric_code,
+        origin_country=origin_country,
+        lookup_country=lookup_country,
+        language=language,
+        regulatory_context=regulatory_context,
+        reference_date=reference_date,
+        condition_evidence=condition_evidence,
+    )
+
+    def input_is_current() -> bool:
+        """Reject a late response when a user has changed supported inputs."""
+
+        if generation != item._duty_refresh_generation:
+            return False
+        if manual_state != (item.duty_rate_override, item.duty_amount_override, len(item.valuation_override_records)):
+            return False
+        if normalized_taric_code(item) != taric_code or normalized_origin_country(item) != origin_country:
+            return False
+        return input_identity == _duty_lookup_input_identity(
+            item,
+            taric_code=taric_code,
+            origin_country=origin_country,
+            lookup_country=lookup_country,
+            language=language,
+            regulatory_context=regulatory_context,
+            reference_date=reference_date,
+            condition_evidence=condition_evidence,
+        )
 
     service = duty_service or TaricDutyService()
     try:
-        result = await service.get_duty_rate_with_warnings(taric_code, lookup_country)
+        result = await service.get_duty_rate_with_warnings(
+            taric_code,
+            lookup_country,
+            language=language,
+            reference_date=effective_reference_date,
+            condition_evidence=condition_evidence,
+        )
     except Exception as exc:
+        if not input_is_current():
+            return None
         log_safe_event(
             _logger,
             logging.WARNING,
@@ -250,6 +424,9 @@ async def refresh_line_duty_from_taric(
         _mark_duty_lookup_unavailable(item)
         return None
 
+    if not input_is_current():
+        return result
+
     if result.lookup_outcome is TaricDutyLookupOutcome.UPSTREAM_FAILURE and (
         result.rate is None or float(result.rate) < 0
     ):
@@ -257,6 +434,23 @@ async def refresh_line_duty_from_taric(
         _mark_duty_lookup_unavailable(item)
         return result
     _clear_duty_lookup_unavailable(item)
+
+    missing_context = regulatory_context.missing_required_inputs() if regulatory_context is not None else []
+    unresolved = result.lookup_outcome == TaricDutyLookupOutcome.CONDITIONAL_MEASURE or bool(missing_context)
+    item.duty_lookup_failed = False
+    if unresolved:
+        item.candidate_duty_rate = float(result.rate) if result.rate is not None and result.rate >= 0 else None
+        apply_looked_up_duty_rate(item, None)
+        item.duty_amount = None
+        item.duty_treatment_review_required = True
+        item.duty_review_reason = (
+            "Confirm TARIC applicability: " + ", ".join(value.replace("_", " ") for value in missing_context)
+            if missing_context else "Confirm the evidence required by the conditional TARIC measure."
+        )
+        item.duty_breakdown = item.duty_review_reason
+        item.duty_measure_source = result.source or None
+        return result
+    item.duty_review_reason = None
 
     measure = result.selected_measure
     default_rate: Decimal | None = None

@@ -32,18 +32,21 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
 )
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.snapshots import SnapshotIssue
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
 )
 from customs_assistant.batch.line_set_integrity import (
+    LineSetIntegrityBlockedError,
     LineSetIntegrityReport,
     LineSetIntegrityStatus,
 )
 from customs_assistant.batch.models import (
     ApprovedStageResumeStatus,
     BatchJob,
+    BatchReviewerOverrideRecord,
     ItemStatus,
     JobStatus,
     ProcessedLineItem,
@@ -57,6 +60,10 @@ from customs_assistant.batch.orchestration import (
 from customs_assistant.batch.processor import (
     ApprovedStageResumeBlockedError,
     BatchProcessor,
+)
+from app.routes.batch_review_surface import (
+    append_packet_review_command,
+    approve_packet_after_flow_diffs,
 )
 
 from .batch_set1_helpers import (
@@ -165,6 +172,28 @@ def _processor(repository: BatchJobRepository, result: BatchDecisionPipelineResu
     processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
     processor.decision_pipeline.run = AsyncMock(return_value=result)
     return processor
+
+
+@pytest.mark.asyncio
+async def test_blocked_refresh_persists_current_integrity_diagnostic(tmp_path) -> None:
+    """Failed refresh replaces any previous ready report with its actual blocker."""
+    from customs_assistant.batch.line_set_integrity import LineSetIntegrityIssue
+    repository = BatchJobRepository(tmp_path / "blocked.sqlite")
+    job, result = _approved_job("diagnostic-refresh")
+    job.line_set_integrity = LineSetIntegrityReport(status="ready")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    report = LineSetIntegrityReport(status="blocked", issues=(LineSetIntegrityIssue(
+        issue_id="synthetic.block", code="unmatched_source_rows", severity="blocking",
+        affected_source_line_ids=("goods-2",), reason="Missing source row.",
+        reviewer_action="Restore goods-2 before retry.",
+    ),))
+    processor.decision_pipeline.run = AsyncMock(side_effect=LineSetIntegrityBlockedError(report))
+    with pytest.raises(ApprovedStageResumeBlockedError):
+        await processor.resume_approved_job(job.job_id, owner_id="owner-1", tenant_id="tenant-1")
+    persisted = repository.get_scoped(job.job_id, owner_id="owner-1", tenant_id="tenant-1")
+    assert persisted.line_set_integrity == report
+    assert persisted.status == JobStatus.AWAITING_REVIEW
 
 
 @pytest.mark.asyncio
@@ -376,6 +405,24 @@ async def test_approved_resume_runs_real_pipeline_with_only_fake_domain_provider
     assert len(persisted.normalized_declaration_lines) == 1
     assert persisted.approved_extraction_handoff is not None
     assert persisted.approved_extraction_handoff.status == "ready"
+    prior_revision = persisted.packet_snapshot_ledger.current_snapshot
+    assert append_packet_review_command(
+        persisted, actor_id="reviewer-1", expected_revision=persisted.packet_review_command_log.revision,
+        command_type=ReviewCommandType.EDIT_GOODS_ROW,
+        target_id=persisted.items[0].source_line_id, field_key="description",
+        description="HDPE resin granules grade R85", reason="Correct product identity",
+        idempotency_key="real-pipeline-description-edit",
+    )
+    assert persisted.items[0].taric_code is None
+    approve_packet_after_flow_diffs(persisted, actor_id="reviewer-1", reason="Approve corrected source row")
+    repository[persisted.job_id] = persisted
+    await processor.resume_approved_job(persisted.job_id, owner_id="owner-1", tenant_id="tenant-1")
+    refreshed = repository.get_scoped(persisted.job_id, owner_id="owner-1", tenant_id="tenant-1")
+    assert refreshed.decision_output_snapshot_id != prior_revision.snapshot_id
+    assert refreshed.decision_output_snapshot_sha256 == refreshed.packet_snapshot_ledger.current_snapshot.content_sha256
+    assert not refreshed.decision_outputs_stale
+    assert refreshed.normalized_declaration_lines[0].description == "HDPE resin granules grade R85"
+    assert len(refreshed.decision_output_history) == 1
 
 
 @pytest.mark.asyncio
@@ -417,6 +464,120 @@ async def test_approved_resume_persists_once_and_survives_processor_restart(tmp_
     assert duplicate.status is ApprovedStageResumeStatus.ALREADY_COMPLETED
     assert duplicate.job_status is JobStatus.COMPLETE
     restarted.decision_pipeline.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_completed_draft_can_refresh_against_a_current_approval(tmp_path) -> None:
+    """A completed job remains runnable when its current approved input is new."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("completed-revision-refresh")
+    job.status = JobStatus.COMPLETE
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+
+    refreshed = await processor.resume_approved_job(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+
+    assert refreshed.status is ApprovedStageResumeStatus.COMPLETED
+    assert refreshed.job_status is JobStatus.COMPLETE
+    processor.decision_pipeline.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_item_overrides_arriving_during_worker_survive_result_commit(tmp_path) -> None:
+    """A worker result cannot erase a reviewer override saved after it started."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("manual-override-during-refresh")
+    job.items = [result.processed_items[0].model_copy(deep=True)]
+    job.items[0].status = ItemStatus.SUCCESS
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_run(**_: object) -> BatchDecisionPipelineResult:
+        started.set()
+        await release.wait()
+        return result
+
+    processor.decision_pipeline.run = AsyncMock(side_effect=blocked_run)
+    worker = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    await started.wait()
+
+    revised = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert revised is not None
+    item = revised.items[0]
+    item.origin_country = "JP"
+    item.customs_value = 420.0
+    item.duty_rate = 3.0
+    item.duty_rate_override = 3.0
+    item.duty_amount = 12.6
+    item.user_edited = True
+    item.origin_override_records.append(
+        BatchReviewerOverrideRecord(
+            override_id="origin-during-worker",
+            field_path="origin_country",
+            new_value="JP",
+            reviewer_identity="reviewer-1",
+            reason="flow_draft_manual_override",
+        )
+    )
+    item.valuation_override_records.extend(
+        (
+            BatchReviewerOverrideRecord(
+                override_id="value-during-worker",
+                field_path="customs_value",
+                new_value="420",
+                reviewer_identity="reviewer-1",
+                reason="flow_draft_manual_override",
+            ),
+            BatchReviewerOverrideRecord(
+                override_id="duty-during-worker",
+                field_path="duty_rate_override",
+                new_value="3",
+                reviewer_identity="reviewer-1",
+                reason="flow_draft_manual_override",
+            ),
+        )
+    )
+    repository.save_item(revised, item_index=0)
+
+    release.set()
+    await worker
+
+    persisted = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert persisted is not None
+    preserved = persisted.items[0]
+    assert preserved.origin_country == "JP"
+    assert preserved.customs_value == 420.0
+    assert preserved.duty_rate_override == 3.0
+    assert preserved.duty_amount == 12.6
+    assert {record.override_id for record in preserved.origin_override_records} == {
+        "origin-during-worker"
+    }
+    assert {record.override_id for record in preserved.valuation_override_records} == {
+        "value-during-worker",
+        "duty-during-worker",
+    }
 
 
 def test_schedule_retries_review_wait_approved_stage(tmp_path) -> None:
@@ -491,6 +652,77 @@ async def test_scheduled_approval_survives_restart_before_worker_launch(tmp_path
     restarted.decision_pipeline.run.assert_awaited_once()
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_revised_completed_draft_recovers_only_its_current_input_key(tmp_path, legacy: bool) -> None:
+    """Restart recovery ignores N and relaunches the distinct current N+1 key."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("revised-complete-recovery")
+    assert result.approved_snapshot_handoff is not None
+    job.status = JobStatus.COMPLETE
+    job.approved_extraction_handoff = None if legacy else result.approved_snapshot_handoff
+    repository[job.job_id] = job
+    first = _processor(repository, result)
+    first._launch_approved_job_resume = lambda _request: False
+    old_request = first._approved_stage_resume_request(job)
+    old_stage = first.stage_orchestrator.enqueue(
+        job.job_id,
+        "approved_decision_pipeline",
+        old_request,
+        stage_version="approved_decision_pipeline.v1",
+    )
+
+    revised = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert revised is not None
+    assert revised.packet_snapshot_ledger is not None
+    assert revised.packet_review_command_log is not None
+    row = revised.packet_snapshot_ledger.current_snapshot.reviewed_rows[0]
+    assert append_packet_review_command(
+        revised,
+        actor_id="reviewer-1",
+        expected_revision=revised.packet_review_command_log.revision,
+        command_type=ReviewCommandType.EDIT_GOODS_ROW,
+        target_id=row.line_id,
+        field_key="description",
+        description="Restart-safe revised synthetic item",
+        reason="flow_draft_goods_edit",
+        idempotency_key="revised-complete-recovery-edit",
+    )
+    assert approve_packet_after_flow_diffs(
+        revised, actor_id="reviewer-1", reason="flow_draft_refresh"
+    )
+    current_approval = revised.packet_snapshot_ledger.active_approval
+    assert current_approval is not None
+    repository[revised.job_id] = revised
+    scheduled = first.schedule_approved_job_resume(
+        revised.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert scheduled.status is ApprovedStageResumeStatus.IN_PROGRESS
+    current_stage = first.stage_orchestrator.enqueue(
+        revised.job_id,
+        "approved_decision_pipeline",
+        first._approved_stage_resume_request(revised),
+        stage_version="approved_decision_pipeline.v1",
+    )
+    assert current_stage.input_key != old_stage.input_key
+
+    restarted = _processor(repository, result)
+    launch = Mock(return_value=True)
+    restarted._launch_approved_job_resume = launch
+
+    assert restarted.recover_pending_jobs() == 1
+    launch.assert_called_once()
+    request = launch.call_args.args[0]
+    assert request.approval_id == current_approval.approval_id
+    assert request.snapshot_sha256 == current_approval.snapshot_sha256
+
+
 def test_recovery_does_not_relaunch_queued_approval_for_completed_job(tmp_path) -> None:
     """A duplicate queued approval must not revive a packet that already completed."""
 
@@ -505,6 +737,7 @@ def test_recovery_does_not_relaunch_queued_approval_for_completed_job(tmp_path) 
         tenant_id="tenant-1",
     )
     job.status = JobStatus.COMPLETE
+    job.approved_extraction_handoff = result.approved_snapshot_handoff
     repository[job.job_id] = job
 
     restarted = _processor(repository, result)
@@ -860,6 +1093,116 @@ async def test_approval_change_during_provider_work_cannot_commit_stale_results(
     assert persisted.packet_snapshot_ledger is not None
     assert persisted.packet_snapshot_ledger.active_approval is None
     assert persisted.normalized_declaration_lines == []
+
+
+@pytest.mark.asyncio
+async def test_stale_worker_does_not_replace_newer_approved_refresh_state(tmp_path) -> None:
+    """Revision N cannot mark N+1 stale or commit after N+1 is approved."""
+
+    repository = BatchJobRepository(tmp_path / "batch.sqlite")
+    job, result = _approved_job("approval-refresh-race")
+    repository[job.job_id] = job
+    processor = _processor(repository, result)
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+    calls = 0
+
+    async def staged_run(**_: object) -> BatchDecisionPipelineResult:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            first_started.set()
+            await release_first.wait()
+            return result
+        second_started.set()
+        await release_second.wait()
+        return next_result
+
+    processor.decision_pipeline.run = AsyncMock(side_effect=staged_run)
+    first = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    await first_started.wait()
+
+    revised = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert revised is not None
+    assert revised.packet_snapshot_ledger is not None
+    assert revised.packet_review_command_log is not None
+    row = revised.packet_snapshot_ledger.current_snapshot.reviewed_rows[0]
+    assert append_packet_review_command(
+        revised,
+        actor_id="reviewer-2",
+        expected_revision=revised.packet_review_command_log.revision,
+        command_type=ReviewCommandType.EDIT_GOODS_ROW,
+        target_id=row.line_id,
+        field_key="description",
+        description="Revision N plus one synthetic item",
+        reason="flow_draft_goods_edit",
+        idempotency_key="approval-refresh-race-edit",
+    )
+    assert approve_packet_after_flow_diffs(
+        revised,
+        actor_id="reviewer-2",
+        reason="flow_draft_refresh",
+    )
+    current_approval = revised.packet_snapshot_ledger.active_approval
+    assert current_approval is not None
+    assert result.approved_snapshot_handoff is not None
+    next_result = result.model_copy(
+        update={
+            "approved_snapshot_handoff": result.approved_snapshot_handoff.model_copy(
+                update={
+                    "approval_id": current_approval.approval_id,
+                    "snapshot_id": current_approval.snapshot_id,
+                    "snapshot_sha256": current_approval.snapshot_sha256,
+                }
+            )
+        }
+    )
+    repository[revised.job_id] = revised
+
+    second = asyncio.create_task(
+        processor.resume_approved_job(
+            job.job_id,
+            owner_id="owner-1",
+            tenant_id="tenant-1",
+        )
+    )
+    await second_started.wait()
+    release_first.set()
+    with pytest.raises(ApprovedStageResumeBlockedError) as stale:
+        await first
+    assert stale.value.issue_id == "approved_resume.stale_approval"
+
+    pending = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert pending is not None
+    assert pending.status is JobStatus.PROCESSING
+    assert pending.error is None
+
+    release_second.set()
+    completed = await second
+    assert completed.status is ApprovedStageResumeStatus.COMPLETED
+    persisted = repository.get_scoped(
+        job.job_id,
+        owner_id="owner-1",
+        tenant_id="tenant-1",
+    )
+    assert persisted is not None
+    assert persisted.status is JobStatus.COMPLETE
 
 
 @pytest.mark.asyncio

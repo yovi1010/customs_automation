@@ -14,9 +14,11 @@ from typing import TYPE_CHECKING, Protocol
 from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.batch.declaration_lines import (
+    goods_identity_requires_review,
     classification_eligible_line_hs_code,
     document_code_may_support_classification,
 )
+from customs_assistant.classification.decision_models import CandidateValidationResult
 from customs_assistant.classification.attribute_schema import (
     AttributeRequirement,
     AttributeSchemaRegistry,
@@ -327,6 +329,11 @@ class DeclarationClassificationComparison(BaseModel):
     """Persisted explanation of selected and rejected classification candidates."""
 
     selected_code: str | None = None
+    original_code: str | None = None
+    proposed_code: str | None = None
+    selection_decision_source: str | None = None
+    validation_notes: list[str] = Field(default_factory=list)
+    validation_evidence: list[CandidateValidationResult] = Field(default_factory=list)
     selected_reasoning: str = ""
     accepted_facts: list[str] = Field(default_factory=list)
     rejected_facts: list[str] = Field(default_factory=list)
@@ -441,6 +448,20 @@ class DeclarationClassificationProvider(Protocol):
         """
 
 
+def _identity_review_workbench(line: NormalizedDeclarationLine) -> DeclarationClassificationWorkbench:
+    reason = "Confirm the merchandise description from source evidence; packaging alone does not identify its contents."
+    return DeclarationClassificationWorkbench(
+        line_id=line.line_id, source_line_id=line.source_line_id,
+        description=line.description, clarification_required=True,
+        clarification_question=reason,
+        missing_classification_attributes=["goods.description"],
+        review_actions=[DeclarationClassificationReviewAction(
+            action_id="goods.identity_requires_review", label="Review product identity", reason=reason,
+        )],
+        can_advance_to_taric_enrichment=False,
+    )
+
+
 async def classify_declaration_line(
     line: NormalizedDeclarationLine,
     *,
@@ -462,6 +483,8 @@ async def classify_declaration_line(
         Declaration classification workbench state.
     """
 
+    if goods_identity_requires_review(line.description):
+        return _identity_review_workbench(line)
     provider = classifier or TARICClassifier()
     line_regulatory_context = _line_regulatory_context(line, regulatory_context)
     source_codes = _source_codes_for_line(line)
@@ -581,6 +604,8 @@ async def _classify_declaration_line_group(
     representative = next(
         line for line in group.lines if line.line_id == group.representative_line_id
     )
+    if any(goods_identity_requires_review(line.description) for line in group.lines):
+        return [_identity_review_workbench(line) for line in group.lines]
     source_codes = list(
         dict.fromkeys(
             digits
@@ -722,7 +747,14 @@ def build_declaration_classification_workbench(
             )
         )
     comparison = comparison.model_copy(
-        update={"review_requirements": [action.reason for action in review_actions]},
+        update={
+            "review_requirements": [action.reason for action in review_actions],
+            "original_code": result.candidate_validation_summary.get("original_code"),
+            "proposed_code": result.candidate_validation_summary.get("proposed_code"),
+            "selection_decision_source": result.selection_decision_source,
+            "validation_notes": list(result.candidate_validation_summary.get("rule_notes", [])),
+            "validation_evidence": [CandidateValidationResult.model_validate(value) for value in result.candidate_validation_summary.get("candidates", [])],
+        },
         deep=True,
     )
     return DeclarationClassificationWorkbench(

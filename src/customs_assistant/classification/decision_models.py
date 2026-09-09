@@ -174,6 +174,8 @@ class CandidateSelectionDecision(BaseModel):
 
     Args:
         selected_code: Selected TARIC code, when classification can continue.
+        original_code: Recommendation before deterministic candidate validation.
+        proposed_code: Candidate proposed by validation, including rejected replacements.
         needs_clarification: Whether targeted clarification is required.
         clarification_need: Missing facts and prompt, when blocked.
         confidence_cap: Maximum confidence permitted by validation.
@@ -192,6 +194,8 @@ class CandidateSelectionDecision(BaseModel):
     """
 
     selected_code: str | None = None
+    original_code: str | None = None
+    proposed_code: str | None = None
     needs_clarification: bool = False
     clarification_need: ClarificationNeed | None = None
     confidence_cap: str = "high"

@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import pytest
 from starlette.testclient import TestClient
 
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.document_intelligence.models import (
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DocumentBundle,
+    IncotermDeclarationFacts,
+    TransportDeclarationFacts,
+)
+from customs_assistant.batch.document_intelligence.snapshots import (
+    PacketSnapshotLedger,
+    ReviewedPacketSnapshot,
+)
 from customs_assistant.batch.models import BatchJob, JobStatus
 from customs_assistant.core.config import get_config, set_config
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
@@ -44,6 +58,48 @@ def test_bg415a_job_adapter_builds_export_inputs_from_batch_state() -> None:
     assert context.default_procedure.requested_procedure == "40"
     assert context.parties is not None
     assert context.parties.importer.tin == "BGIMPTIN001"
+
+
+def test_bg415a_job_adapter_uses_reviewed_header_facts_without_mutating_source() -> None:
+    """Mapping context must read the current reviewed packet, not raw headers."""
+
+    job = _complete_job()
+    source_bundle = DocumentBundle(
+        bundle_id=job.job_id,
+        declaration_facts=DeclarationFactBundle(
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact("incoterm.code", DeclarationFactCategory.INCOTERM, "DAP"),
+            ),
+            transport=TransportDeclarationFacts(
+                mode=_fact("transport.mode", DeclarationFactCategory.TRANSPORT, "1"),
+            ),
+        ),
+    )
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="bg415a-reviewed-header",
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        revision=0,
+        base_artifact_hashes={"synthetic": "a" * 64},
+        command_log_position=0,
+        reviewed_values={"incoterm.code": "FOB", "transport.mode": "3"},
+        actor_id="reviewer",
+        created_at=datetime(2026, 9, 9, tzinfo=UTC),
+    )
+    job.document_bundle = source_bundle
+    job.packet_snapshot_ledger = PacketSnapshotLedger.empty(
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+    ).add_snapshot(snapshot)
+
+    context = build_bg415a_mapping_context_for_job(job)
+
+    assert context.delivery_terms is not None
+    assert context.delivery_terms.incoterm == "FOB"
+    assert context.transport is not None
+    assert context.transport.mode == "3"
+    assert source_bundle.declaration_facts.incoterms.incoterm.value == "DAP"
+    assert source_bundle.declaration_facts.transport.mode.value == "1"
 
 
 def test_bg415a_job_adapter_requires_a_reviewed_unique_message_id() -> None:
@@ -474,7 +530,7 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     assert route_readiness["taric_ntm"] == "not_checked"
 
     snapshot_request = {
-        "snapshot_id": "declaration:bg415a-job-001:browser-replay",
+        "snapshot_id": f"declaration:{job.job_id}:browser-replay:{uuid4().hex}",
         "snapshot_generated_at": "2000-01-01T00:00:00+00:00",
     }
     metadata_calls_before_snapshot = len(metadata_timestamps)
@@ -641,7 +697,7 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
 
 
 @pytest.fixture()
-def bg415a_app_client(tmp_path) -> Iterator[tuple[TestClient, object]]:
+def bg415a_app_client(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, object]]:
     """Return the FastHTML app client with BG415A export enabled."""
 
     previous_config = get_config()
@@ -655,12 +711,22 @@ def bg415a_app_client(tmp_path) -> Iterator[tuple[TestClient, object]]:
     )
 
     import app.main as app_main
+    from app.state import build_batch_processor
 
-    app_main.batch_processor.clear_jobs()
-    with TestClient(app_main.app) as client:
-        yield client, app_main.batch_processor
-    app_main.batch_processor.clear_jobs()
-    set_config(previous_config)
+    # The route keeps a module-level processor reference created at app import.
+    # Rebuild and patch that reference after the test configuration is installed
+    # so both the batch job and immutable declaration snapshots use this test's
+    # isolated database.  Clearing the former shared processor could delete a
+    # developer's durable jobs and still leaves declaration snapshots elsewhere.
+    isolated_processor = build_batch_processor(get_config())
+    monkeypatch.setattr(app_main, "batch_processor", isolated_processor)
+    isolated_processor.clear_jobs()
+    try:
+        with TestClient(app_main.app) as client:
+            yield client, isolated_processor
+    finally:
+        isolated_processor.clear_jobs()
+        set_config(previous_config)
 
 
 def _complete_job() -> BatchJob:
@@ -699,3 +765,13 @@ def _complete_job() -> BatchJob:
             ),
         ),
     )
+
+
+def _fact(
+    key: str,
+    category: DeclarationFactCategory,
+    value: str,
+) -> DeclarationFact:
+    """Return one synthetic declaration header fact."""
+
+    return DeclarationFact(key=key, category=category, value=value, material=True)

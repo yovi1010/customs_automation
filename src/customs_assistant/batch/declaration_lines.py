@@ -916,8 +916,9 @@ def normalize_declaration_lines(
             allow_shipment_package_fallback=allow_shipment_package_fallback,
         )
         for index, goods_line in enumerate(selected_goods_lines, 1)
-        if goods_line.description is not None
     ]
+    _recover_unique_packing_descriptions(lines, fact_bundle, links_by_source)
+    _attach_unique_packing_weights(lines, fact_bundle, links_by_source)
     duplicate_groups = _apply_duplicate_controls(lines)
     split_merge_controls = _line_level_controls(lines)
     missing_source_warnings = [warning.model_copy(deep=True) for warning in fact_bundle.missing_source_warnings]
@@ -1216,6 +1217,17 @@ def _goods_line_candidate_issue(goods_line: DeclarationGoodsLine) -> str | None:
     )
     if _FOOTER_GOODS_LINE_RE.search(text):
         return "footer_or_certification_text"
+    if (
+        goods_line.source_document_type == DocumentType.COMMERCIAL_INVOICE
+        and goods_identity_requires_review(description)
+        and goods_line.quantity is not None
+        and goods_line.value is not None
+        and _money_amount_for_goods_line(goods_line) is not None
+        and _goods_line_currency(goods_line, DeclarationFactBundle())
+    ):
+        # A priced invoice row is still part of the commercial line set even
+        # when its identity needs correction. Do not silently drop its value.
+        return None
     if _is_fragmentary_goods_description(description):
         return "fragmentary_description"
     if _is_package_only_goods_line(goods_line, normalized_description):
@@ -1850,10 +1862,10 @@ def _normalize_goods_line(
         None,
     )
     line_currency = _goods_line_currency(goods_line, fact_bundle)
-    line_net_mass = _inline_mass_text(raw_description, "net") or _mass_from_goods_quantity(goods_line)
+    line_net_mass = _first_fact_text(goods_line.supporting_facts, ("goods.net_weight", "package.net_weight")) or _inline_mass_text(raw_description, "net") or _mass_from_goods_quantity(goods_line)
     if not line_net_mass and allow_shipment_package_fallback:
         line_net_mass = _fact_text(fact_bundle.packages.net_weight)
-    line_gross_mass = _inline_mass_text(raw_description, "gross")
+    line_gross_mass = _first_fact_text(goods_line.supporting_facts, ("goods.gross_weight", "package.gross_weight")) or _inline_mass_text(raw_description, "gross")
     if not line_gross_mass and allow_shipment_package_fallback:
         line_gross_mass = _fact_text(fact_bundle.packages.gross_weight)
     line_package_count = _fact_text(goods_line.package_count) or _first_fact_text(
@@ -1920,6 +1932,124 @@ def _normalize_goods_line(
             )
         )
     return line
+
+
+def goods_identity_requires_review(description: str) -> bool:
+    """Identify missing descriptions and quantity/packaging-only OCR fragments.
+
+    Explicit descriptions of containers sold as goods are not inferred to be
+    packaging fragments. No material or product identity is invented here.
+    """
+    text = re.split(r"\b(?:CIF|CFR|FOB|EXW|DAP|FCA)\b", description, maxsplit=1, flags=re.IGNORECASE)[0]
+    text = re.sub(r"\b(?:MT|KG|KGS|PCS|IBC|DRUMS?|BAGS?|PALLETS?|CARTONS?|PACKAGES?)\b", "", text, flags=re.IGNORECASE)
+    return not re.search(r"[^\W\d_]", text, flags=re.UNICODE)
+
+
+def _recover_unique_packing_descriptions(
+    lines: list[NormalizedDeclarationLine],
+    facts: DeclarationFactBundle,
+    links: dict[str, DocumentLink],
+) -> None:
+    """Recover product identity only from a uniquely associated packing row."""
+    matches: dict[int, list[DeclarationGoodsLine]] = {}
+    for support in facts.goods.lines:
+        description = _fact_text(support.description) or ""
+        if support.source_document_type != DocumentType.PACKING_LIST or goods_identity_requires_review(description):
+            continue
+        count = _fact_float(support.package_count)
+        net = _mass_from_goods_quantity(support)
+        if count is None or net is None:
+            continue
+        source_keys = {_anchor_source_identity(a) for a in support.description.anchors}
+        if not source_keys:
+            continue
+        for index, line in enumerate(lines):
+            if not all(
+                key in links and _classification_status_for_link(links[key]) == "linked"
+                and links[key].shipment_linkage == DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+                and links[key].target_filename in {ref.source_document_id or ref.source_document for ref in line.document_references}
+                for key in source_keys
+            ):
+                continue
+            try:
+                line_count = float(line.package_count or "")
+            except ValueError:
+                continue
+            if line_count == count and to_kg(line.net_mass, line.net_mass) == to_kg(net, net):
+                matches.setdefault(index, []).append(support)
+    for index, supports in matches.items():
+        if len(supports) != 1 or not goods_identity_requires_review(lines[index].description):
+            continue
+        support = supports[0]
+        if sum(any(other.line_id == support.line_id for other in values) for values in matches.values()) != 1:
+            continue
+        lines[index].description = _fact_text(support.description) or ""
+        lines[index].document_references.extend(_document_references_for_line(support))
+
+
+def _attach_unique_packing_weights(
+    lines: list[NormalizedDeclarationLine],
+    facts: DeclarationFactBundle,
+    links: dict[str, DocumentLink],
+) -> None:
+    """Attach detail weights only with linked, unique count-and-net matches."""
+    matches: dict[int, list[int]] = {}
+    for index, row in enumerate(facts.packages.rows):
+        if row.semantic_level.value != "line" or not row.complete or row.gross_weight is None:
+            continue
+        net = _fact_text(row.net_weight)
+        net_kg = to_kg(net, f"{net} {_fact_text(row.weight_unit) or ''}") if net else None
+        count = _fact_float(row.package_count)
+        if net_kg is None or count is None:
+            continue
+        anchors = [anchor for fact in row.facts() for anchor in fact.anchors]
+        if not anchors:
+            continue
+        for line_index, line in enumerate(lines):
+            invoice_sources = {ref.source_document_id or ref.source_document for ref in line.document_references}
+            source_keys = {_anchor_source_identity(anchor) for anchor in anchors}
+            if not all(
+                key in invoice_sources or (
+                    key in links
+                    and _classification_status_for_link(links[key]) == "linked"
+                    and links[key].shipment_linkage == DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+                    and links[key].target_filename in invoice_sources
+                ) for key in source_keys
+            ):
+                continue
+            try:
+                line_count = float(line.package_count or "")
+            except ValueError:
+                continue
+            if line_count == count and to_kg(line.net_mass, line.net_mass) == net_kg:
+                matches.setdefault(line_index, []).append(index)
+    for line_index, row_indexes in matches.items():
+        line = lines[line_index]
+        unique = len(row_indexes) == 1 and sum(row_indexes[0] in values for values in matches.values()) == 1
+        row = facts.packages.rows[row_indexes[0]]
+        gross_text = _fact_text(row.gross_weight)
+        gross = to_kg(gross_text, f"{gross_text or ''} {_fact_text(row.weight_unit) or ''}")
+        current = to_kg(line.gross_mass, line.gross_mass) if line.gross_mass else None
+        if not unique or gross is None or (current is not None and current != gross):
+            line.missing_source_warnings.append(DeclarationMissingSourceWarning(
+                field_key="goods.gross_weight", severity="review_required",
+                message="Packing weights have an ambiguous row association or conflict; review the source rows.",
+                expected_sources=[DocumentType.PACKING_LIST],
+            ))
+            continue
+        if line.gross_mass is None:
+            line.gross_mass = format_kg(gross)
+            for fact in row.facts():
+                for anchor in fact.anchors:
+                    reference = DeclarationDocumentReference(
+                        source_document=anchor.source_document,
+                        source_document_id=anchor.source_document_id or anchor.source_segment_id,
+                        field_path=anchor.field_path, excerpt=anchor.excerpt,
+                        page_number=anchor.page_number, row_number=anchor.row_number,
+                        line_number=anchor.line_number, confidence=anchor.confidence,
+                    )
+                    if reference not in line.document_references:
+                        line.document_references.append(reference)
 
 
 def _single_line_invoice_total_value(

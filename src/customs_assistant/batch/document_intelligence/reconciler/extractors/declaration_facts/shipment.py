@@ -33,6 +33,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    FieldValueOrigin,
     LogisticsFactRejection,
     PackageContainerRow,
     TransportEvidence,
@@ -302,6 +303,8 @@ class ShipmentFactExtractorMixin:
             document_type=document_record.document_type,
             language_codes=applied_language_codes,
         )
+        if document_record.document_type == DocumentType.PACKING_LIST:
+            self._attach_structured_package_rows(bundle, goods_candidates)
         self._resolve_package_totals(bundle)
 
         self._extract_invoice_header_table_facts(
@@ -1453,6 +1456,34 @@ class ShipmentFactExtractorMixin:
                 )
             )
 
+    def _attach_structured_package_rows(
+        self, bundle: DeclarationFactBundle, candidates: list[GoodsLineCandidate],
+    ) -> None:
+        """Preserve semantic packing-table detail rows with their original anchors."""
+        for candidate in candidates:
+            facts = {fact.key: fact for fact in candidate.supporting_facts}
+            net = facts.get("goods.net_weight")
+            gross = facts.get("goods.gross_weight")
+            count = facts.get("goods.package_count")
+            if net is None or gross is None or count is None:
+                continue
+            if any(
+                row.net_weight and row.net_weight.value == net.value
+                and row.gross_weight and row.gross_weight.value == gross.value
+                and row.package_count and row.package_count.value == count.value
+                and row.net_weight.anchors == net.anchors
+                for row in bundle.packages.rows
+            ):
+                continue
+            bundle.packages.rows.append(PackageContainerRow(
+                row_id=f"packing:{candidate.candidate_id}",
+                net_weight=net.model_copy(deep=True), gross_weight=gross.model_copy(deep=True),
+                package_count=count.model_copy(deep=True),
+                package_type=facts.get("goods.package_form") or facts.get("goods.package_type"),
+                complete=True,
+                notes="Detail row from the structured packing table; no packet-total allocation.",
+            ))
+
     def _package_row_weight_match(
         self,
         line: str,
@@ -2235,6 +2266,7 @@ class ShipmentFactExtractorMixin:
             material=True,
             requires_confirmation=True,
             notes="Derived by summing all distinct linked container rows.",
+            value_origin=FieldValueOrigin.CALCULATED,
         )
 
     @staticmethod

@@ -261,6 +261,13 @@ def _observation_allowed(
     source_linkages: Mapping[str, DocumentShipmentLinkage] | None = None,
 ) -> bool:
     document_type = observation.source_document_type
+    if field_key in {"package.gross_weight", "package.net_weight"} and (
+        observation.field_key.startswith(("goods.", "goods["))
+        or observation.field_key.startswith("package.row.")
+    ):
+        # Shipment totals and their component rows are different measurements.
+        # Complete row sums are promoted separately by package reconciliation.
+        return False
     is_primary = source_is_user_primary(observation.source_document, primary_documents)
     if (
         field_key in _GATED_CURRENT_SHIPMENT_FIELDS
@@ -290,6 +297,12 @@ def _observation_allowed(
     if field_key in _PARTY_FIELDS:
         if _party_value_is_placeholder(observation.value):
             return False
+        if (
+            field_key == "party.seller"
+            and observation.field_key == "party.exporter"
+            and document_type == DocumentType.CERTIFICATE_OF_ORIGIN
+        ):
+            return True
         if is_primary or document_type in _INVOICE_PARTY_TYPES:
             return True
         return document_type in _TRANSPORT_PARTY_TYPES

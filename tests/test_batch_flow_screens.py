@@ -111,7 +111,13 @@ from customs_assistant.batch.duty_treatment import (
     EU_ORIGIN_NO_IMPORT_DUTY,
     EU_TR_CUSTOMS_UNION_ATR,
 )
-from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.batch.models import (
+    BatchJob,
+    BatchReviewerOverrideRecord,
+    ItemStatus,
+    JobStatus,
+    ProcessedLineItem,
+)
 from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.misv.bg415a.field_catalog import get_bg415a_field_catalog
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
@@ -2469,6 +2475,53 @@ def test_draft_origin_cell_overlays_reviewed_matrix_origin() -> None:
     assert "Germany" not in named_cell
 
 
+def test_draft_origin_cell_keeps_explicit_line_override_over_packet_default() -> None:
+    """An explicit line origin must win over a selected packet default."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Resin",
+        taric_code="3904100025",
+        origin_country="JP",
+        customs_value=100.0,
+        currency="EUR",
+        origin_override_records=[
+            BatchReviewerOverrideRecord(
+                override_id="origin-jp",
+                field_path="origin_country",
+                old_value="DE",
+                new_value="JP",
+                reason="flow_draft_manual_override",
+            )
+        ],
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-draft",
+            items=[item],
+            matrix=_matrix(
+                _field(
+                    "country.origin_country",
+                    ComparisonFieldStatus.MATCH,
+                    agreed_value="DE",
+                    selected_value="DE",
+                )
+            ),
+            worksheet=None,
+            flagged=False,
+            lodging_office="BG003240",
+            reviewed_values={"country.origin_country": "DE"},
+        )
+    )
+
+    origin_at = html.index('hx-get="/batch/flow/job-draft/sheet/origin/1"')
+    origin_cell = html[origin_at : origin_at + 160]
+    assert ">JP<" in origin_cell or ">JP</" in origin_cell
+    assert ">DE<" not in origin_cell
+
+
 def test_blocked_draft_pending_is_localized_without_poll() -> None:
     """Gated classification shows localized copy and does not keep polling."""
 
@@ -4564,6 +4617,17 @@ def _post_flow_proceed(
             value=origin_country,
             actor_id="owner-1",
         )
+    if status == JobStatus.COMPLETE:
+        from customs_assistant.batch.approved_snapshot_handoff import ApprovedExtractionSnapshotHandoff
+        approve_packet_after_flow_diffs(job, actor_id="owner-1", reason="Reviewed fixture")
+        approval = job.packet_snapshot_ledger.active_approval
+        assert approval is not None
+        job.approved_extraction_handoff = ApprovedExtractionSnapshotHandoff(
+            status="ready", snapshot_id=approval.snapshot_id,
+            snapshot_sha256=approval.snapshot_sha256, approval_id=approval.approval_id,
+        )
+        job.decision_output_snapshot_id = approval.snapshot_id
+        job.decision_output_snapshot_sha256 = approval.snapshot_sha256
     with TestClient(app_main.app) as client:
         job = bind_job_to_client(client, job)
         processor.jobs[job.job_id] = job
@@ -4578,6 +4642,69 @@ def _post_flow_proceed(
         if stored is not None:
             job.items[:] = list(stored.items)
     return response, resume_calls, duty_calls
+
+
+def test_proceed_applies_packet_origin_only_to_inheriting_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Continue must not overwrite explicit or source-specific product origins."""
+
+    explicit = ProcessedLineItem(
+        line_number=1,
+        line_id="decl-line-001",
+        source_line_id="goods-001",
+        description="Line one",
+        taric_code="3917211090",
+        origin_country="JP",
+        customs_value=100.0,
+        currency="EUR",
+        origin_override_records=[
+            BatchReviewerOverrideRecord(
+                override_id="origin-jp",
+                field_path="origin_country",
+                old_value="DE",
+                new_value="JP",
+                reason="flow_draft_manual_override",
+            )
+        ],
+        status=ItemStatus.SUCCESS,
+    )
+    inherited = ProcessedLineItem(
+        line_number=2,
+        line_id="decl-line-002",
+        source_line_id="goods-002",
+        description="Line two",
+        taric_code="3917211090",
+        origin_country=None,
+        customs_value=100.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+    source = ProcessedLineItem(
+        line_number=3,
+        line_id="decl-line-003",
+        source_line_id="goods-003",
+        description="Line three",
+        taric_code="3917211090",
+        origin_country="CN",
+        customs_value=100.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+    )
+
+    response, resume_calls, duty_calls = _post_flow_proceed(
+        monkeypatch,
+        job_id="flow-proceed-origin-precedence",
+        status=JobStatus.COMPLETE,
+        items=[explicit, inherited, source],
+        origin_country="DE",
+    )
+
+    assert resume_calls == []
+    assert duty_calls == [("3917211090", "DE")]
+    assert response.status_code == 200
+    assert "JP" in response.text
+    assert "CN" in response.text
 
 
 def test_proceed_skips_resume_when_complete_job_already_has_items(
@@ -4615,14 +4742,10 @@ def test_proceed_skips_resume_when_complete_job_already_has_items(
     assert "6.5" in response.text
 
 
-def test_proceed_skips_resume_when_awaiting_review_job_already_has_items(
+def test_proceed_refreshes_unbound_results_while_keeping_draft_visible(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Partial decision results are already a draft; do not resume classification.
-
-    The golden packet already has origin DE in reviewed values, so proceed
-    still looks up TARIC duty for that origin without restarting the pipeline.
-    """
+    """Existing rows stay visible while an approval-bound refresh is scheduled."""
 
     item = ProcessedLineItem(
         line_number=1,
@@ -4640,8 +4763,9 @@ def test_proceed_skips_resume_when_awaiting_review_job_already_has_items(
         items=[item],
     )
 
-    assert resume_calls == []
-    assert duty_calls == [("3917211090", "DE")]
+    assert resume_calls == [True]
+    assert duty_calls == []
+    assert "3917211090" not in response.text
     assert response.status_code == 200
     assert response.headers["HX-Retarget"] == "#flow-root"
     assert 'id="flow-draft-body"' in response.text

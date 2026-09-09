@@ -30,6 +30,19 @@ def _happy_bundle() -> DocumentBundle:
     return build_happy_path_golden_packet().document_bundle.model_copy(deep=True)
 
 
+def test_shipment_weights_do_not_compete_with_goods_row_weights() -> None:
+    from customs_assistant.batch.document_intelligence.models import DeclarationGoodsLine
+    bundle = DocumentBundle(documents=[DocumentRecord(filename="packing.pdf", document_type=DocumentType.PACKING_LIST)])
+    bundle.declaration_facts.packages.gross_weight = _fact("package.gross_weight", DeclarationFactCategory.PACKAGE, "3300 KG", "packing.pdf")
+    bundle.declaration_facts.goods.lines = [DeclarationGoodsLine(line_id=f"row-{i}", supporting_facts=[
+        _fact("goods.gross_weight", DeclarationFactCategory.GOODS, str(weight) + " KG", "packing.pdf")
+    ]) for i, weight in enumerate((1100, 2200))]
+    field = _field(build_packet_comparison_matrix(bundle), "package.gross_weight")
+    assert field.status is ComparisonFieldStatus.NOT_CHECKED
+    assert not field.options
+    assert [source.value_text for source in field.sources] == ["3300 KG"]
+
+
 def _fact(
     key: str,
     category: DeclarationFactCategory,
@@ -52,6 +65,38 @@ def _fact(
             )
         ],
     )
+
+
+def test_calculated_weight_is_not_presented_as_a_printed_row_quote() -> None:
+    from customs_assistant.batch.document_intelligence.models import FieldValueOrigin
+    bundle = DocumentBundle(documents=[DocumentRecord(
+        filename="packing.pdf", document_type=DocumentType.PACKING_LIST)])
+    fact = _fact("package.gross_weight", DeclarationFactCategory.PACKAGE, "3300 KG", "packing.pdf")
+    fact.value_origin = FieldValueOrigin.CALCULATED
+    fact.anchors[0].excerpt = "First row 1100 KG"
+    bundle.declaration_facts.packages.gross_weight = fact
+    source = _field(build_packet_comparison_matrix(bundle), "package.gross_weight").sources[0]
+    assert source.calculated is True
+    assert not source.excerpt
+    # Older saved facts already recorded the derivation in their notes.
+    fact.value_origin = FieldValueOrigin.PRINTED
+    fact.notes = "Promoted from commercial quantity."
+    legacy_source = _field(build_packet_comparison_matrix(bundle), "package.gross_weight").sources[0]
+    assert legacy_source.calculated is True
+    assert not legacy_source.excerpt
+
+
+def test_certificate_exporter_is_a_role_review_candidate_not_missing_seller() -> None:
+    bundle = DocumentBundle(documents=[DocumentRecord(
+        filename="origin.pdf", document_type=DocumentType.CERTIFICATE_OF_ORIGIN)])
+    bundle.declaration_facts.parties.exporter = _fact(
+        "party.exporter", DeclarationFactCategory.PARTY, "Synthetic Export Ltd", "origin.pdf")
+    field = _field(build_packet_comparison_matrix(bundle), "party.seller")
+    assert field.status is ComparisonFieldStatus.MISMATCH
+    assert field.review_reason == "party_role_confirmation"
+    assert field.sources[0].evidence_role == "party.exporter"
+    assert field.options and not field.suggested_option_id
+    assert not field.agreed_value
 
 
 def _evidence(key: str, value: str, source_document: str) -> EvidenceFact:
@@ -803,9 +848,7 @@ def test_matrix_promoted_mt_quantity_is_net_weight_match() -> None:
     line = bundle.declaration_facts.goods.lines[0]
     line.quantity.value = "23.375"
     line.unit.value = "MT"
-    for extra in bundle.declaration_facts.goods.lines[1:]:
-        extra.quantity = None
-        extra.unit = None
+    bundle.declaration_facts.goods.lines = [line]
     promote_measurement_families(bundle.declaration_facts)
 
     field = _field(build_packet_comparison_matrix(bundle), "package.net_weight")

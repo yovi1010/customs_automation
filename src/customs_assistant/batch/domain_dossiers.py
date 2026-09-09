@@ -18,6 +18,9 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
     GraphEntity,
     LinkDecision,
 )
+from customs_assistant.batch.document_intelligence.review_state import (
+    excluded_document_ids_for_snapshot,
+)
 
 # Runtime import is required for Pydantic schema resolution.
 from customs_assistant.core.observations import ExactCustomsNumber  # noqa: TC001
@@ -242,6 +245,78 @@ class DossierValidationContext(BaseModel):
     allowed_values: set[str] = Field(default_factory=set)
 
 
+def _effective_snapshot_graph_evidence(
+    snapshot: ReviewedPacketSnapshot,
+    bundle: DocumentBundle,
+) -> tuple[
+    tuple[GraphEntity, ...],
+    tuple[EntityGraphLink, ...],
+    tuple[EntityConflict, ...],
+    tuple[ChargeAllocationResult, ...],
+    tuple[ReviewedDocumentRole, ...],
+]:
+    """Filter snapshot-bound graph evidence using immutable inclusion decisions."""
+
+    excluded_document_ids = excluded_document_ids_for_snapshot(snapshot)
+    if not excluded_document_ids:
+        return (
+            snapshot.reviewed_entities,
+            snapshot.reviewed_links,
+            snapshot.reviewed_conflicts,
+            snapshot.reviewed_charge_allocations,
+            snapshot.reviewed_document_roles,
+        )
+    source_by_entity = {
+        entity.entity_id: entity.source_document_id
+        for entity in (*snapshot.reviewed_entities, *bundle.entity_graph.entities)
+        if entity.source_document_id
+    }
+    removed_entity_ids = {
+        entity_id
+        for entity_id, document_id in source_by_entity.items()
+        if document_id in excluded_document_ids
+    }
+    reviewed_entities = tuple(
+        entity
+        for entity in snapshot.reviewed_entities
+        if entity.entity_id not in removed_entity_ids
+    )
+    entity_ids = {entity.entity_id for entity in reviewed_entities}
+    reviewed_links = tuple(
+        link
+        for link in snapshot.reviewed_links
+        if {
+            link.source_entity_id,
+            link.target_entity_id,
+            *link.covered_entity_ids,
+        }
+        <= entity_ids
+    )
+    reviewed_conflicts = tuple(
+        conflict
+        for conflict in snapshot.reviewed_conflicts
+        if set(conflict.entity_ids) <= entity_ids and set(conflict.affected_entity_ids) <= entity_ids
+    )
+    reviewed_allocations = tuple(
+        allocation
+        for allocation in snapshot.reviewed_charge_allocations
+        if allocation.charge_entity_id in entity_ids
+        and all(item.target_entity_id in entity_ids for item in allocation.allocations)
+    )
+    reviewed_document_roles = tuple(
+        role
+        for role in snapshot.reviewed_document_roles
+        if role.document_id not in excluded_document_ids
+    )
+    return (
+        reviewed_entities,
+        reviewed_links,
+        reviewed_conflicts,
+        reviewed_allocations,
+        reviewed_document_roles,
+    )
+
+
 def build_snapshot_bound_domain_dossiers(
     *,
     snapshot: ReviewedPacketSnapshot,
@@ -255,7 +330,13 @@ def build_snapshot_bound_domain_dossiers(
 
     lines = tuple(sorted(set(line_ids)))
     groups = tuple(sorted(set(group_ids)))
-    reviewed_entities = snapshot.reviewed_entities
+    (
+        reviewed_entities,
+        reviewed_links,
+        reviewed_conflicts,
+        reviewed_allocations,
+        reviewed_document_roles,
+    ) = _effective_snapshot_graph_evidence(snapshot, bundle)
     scope_entity_ids = _scope_entity_ids(
         reviewed_entities,
         lines,
@@ -267,7 +348,7 @@ def build_snapshot_bound_domain_dossiers(
     links_by_domain: dict[str, tuple[EntityGraphLink, ...]] = {}
     ambiguous_links_by_domain: dict[str, tuple[str, ...]] = {}
     for domain in ("classification", "origin", "valuation"):
-        domain_links = tuple(link for link in snapshot.reviewed_links if _link_is_usable_for_domain(link, domain))
+        domain_links = tuple(link for link in reviewed_links if _link_is_usable_for_domain(link, domain))
         approved = tuple(link for link in domain_links if link.decision is LinkDecision.APPROVED)
         reachable = _reachable_entity_ids(
             approved,
@@ -307,7 +388,7 @@ def build_snapshot_bound_domain_dossiers(
                     ),
                     *(
                         link.link_id
-                        for link in snapshot.reviewed_links
+                        for link in reviewed_links
                         if not link.usable_for
                         and _link_in_scope(
                             link,
@@ -337,7 +418,7 @@ def build_snapshot_bound_domain_dossiers(
         )
         for domain in ("classification", "origin", "valuation")
     }
-    unresolved_entity_conflicts = tuple(item for item in snapshot.reviewed_conflicts if not item.resolved)
+    unresolved_entity_conflicts = tuple(item for item in reviewed_conflicts if not item.resolved)
     unresolved_conflict_keys = tuple(
         [
             *snapshot.reviewed_conflict_field_keys,
@@ -353,7 +434,6 @@ def build_snapshot_bound_domain_dossiers(
         for domain in ("classification", "origin", "valuation")
     }
 
-    reviewed_allocations = snapshot.reviewed_charge_allocations
     allocation_links = links_by_domain["valuation"]
     allocation_reachable = _reachable_entity_ids(
         allocation_links,
@@ -397,7 +477,7 @@ def build_snapshot_bound_domain_dossiers(
     )
     potential_valuation_links = tuple(
         link
-        for link in snapshot.reviewed_links
+        for link in reviewed_links
         if link.decision is not LinkDecision.REJECTED and _link_is_potentially_usable_for_valuation(link)
     )
     potential_allocation_reachable = _reachable_entity_ids(
@@ -472,7 +552,7 @@ def build_snapshot_bound_domain_dossiers(
                     item,
                     links_by_domain["origin"],
                     reviewed_entities=reviewed_entities,
-                    reviewed_document_roles=snapshot.reviewed_document_roles,
+                    reviewed_document_roles=reviewed_document_roles,
                     line_id_mapping=line_id_mapping,
                 )
                 for item in routed["origin"]

@@ -3086,6 +3086,7 @@ class GoodsExtractorMixin:
             filename=filename,
             source_type=source_type,
             table_id=table_id,
+            header_cells=header_cells,
         )
         confidence = 0.86 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.74
         return self._build_goods_candidate(
@@ -3240,6 +3241,7 @@ class GoodsExtractorMixin:
         filename: str,
         source_type: str,
         table_id: str,
+        header_cells: Sequence[str] | None = None,
     ) -> list[DeclarationFact]:
         """Return row-scoped facts that should not overwrite line basics."""
 
@@ -3261,6 +3263,12 @@ class GoodsExtractorMixin:
                 value = re.sub(r"\s+", " ", row.cells[index]).strip(" |,.;:-")
                 if not value:
                     continue
+                if role in {"net_weight", "gross_weight"} and re.fullmatch(r"[\d., ]+", value):
+                    header = header_cells[index] if header_cells and index < len(header_cells) else ""
+                    unit = self._unit_from_weight_header(header)
+                    if unit is None:
+                        continue
+                    value = f"{value} {unit}"
                 if key == "goods.document_hs_code":
                     code = re.sub(r"\D", "", value)
                     if not code:
@@ -3316,6 +3324,11 @@ class GoodsExtractorMixin:
             material=True,
             requires_confirmation=True,
         )
+        for role in ("net_weight", "gross_weight", "package_count", "package_type"):
+            append_cell_fact(
+                role=role, key=f"goods.{role}", label=role.replace("_", " ").title(),
+                confidence=0.82, material=True, requires_confirmation=True,
+            )
         return facts
 
     def _goods_candidates_from_plain_table(
@@ -3474,16 +3487,19 @@ class GoodsExtractorMixin:
         row_currency = self._currency_from_text(working) or currency
         working = f"{working[: amount_match.start()]} {working[amount_match.end() :]}".strip()
         unit_price: float | None = None
+        has_financial_percent = bool(re.search(r"\b(?:VAT|TAX|DISCOUNT|ДДС|ОТСТЪПКА)\b", header, re.IGNORECASE))
         if has_unit_price:
             for _index in range(max(1, unit_price_column_count)):
-                working = self._remove_rightmost_percent_token(working)
+                if has_financial_percent:
+                    working = self._remove_rightmost_percent_token(working)
                 unit_price_match = self._rightmost_precise_amount_match(working)
                 if unit_price_match is None:
                     break
                 if unit_price is None:
                     unit_price = self._parse_decimal_amount(unit_price_match.group("amount"))
                 working = f"{working[: unit_price_match.start()]} {working[unit_price_match.end() :]}".strip()
-        working = self._remove_rightmost_percent_token(working)
+        if has_financial_percent:
+            working = self._remove_rightmost_percent_token(working)
         quantity, unit = self._quantity_unit_from_text(working)
         if quantity is not None:
             quantity_match = self._rightmost_quantity_unit_match(working)
@@ -3765,7 +3781,7 @@ class GoodsExtractorMixin:
     def _remove_rightmost_percent_token(self, text: str) -> str:
         """Remove a rightmost VAT/tax percentage token from a row fragment."""
 
-        matches = list(re.finditer(r"(?<![A-Za-z0-9-])\d+(?:[.,]\d+)?\s*%(?![A-Za-z0-9-])", text))
+        matches = list(re.finditer(r"(?<![A-Za-z0-9-])\d+(?:[.,]\d+)?\s*%\s*$", text))
         if not matches:
             return text
         match = matches[-1]
@@ -3871,7 +3887,8 @@ class GoodsExtractorMixin:
         description = self._description_from_cells(row, roles)
         if description is None or self._non_goods_description(description):
             return False
-        return self._value_from_structured_cells(row, roles) is None
+        quantity, _unit = self._quantity_unit_from_structured_cells(row, roles)
+        return self._value_from_structured_cells(row, roles) is None and quantity is None
 
     def _plain_row_is_continuation(self, text: str) -> bool:
         """Return whether a plain text row should extend the previous line."""
@@ -4017,7 +4034,7 @@ class GoodsExtractorMixin:
 
         match = re.search(
             r"/\s*(?P<count>\d+(?:[.,]\d+)?)\s*"
-            r"(?P<form>IBC(?:\s+DRUMS?)?|DRUMS?)\b",
+            r"(?P<form>IBC(?:\s+DRUMS?)?|DRUMS?|BAGS?|CARTONS?|BOXES|BOX|PALLETS?|CRATES?)\b",
             source_row,
             flags=re.IGNORECASE,
         )
@@ -4026,7 +4043,7 @@ class GoodsExtractorMixin:
         raw_count = match.group("count").replace(",", ".")
         count = raw_count[:-2] if raw_count.endswith(".0") else raw_count
         raw_form = " ".join(match.group("form").upper().split())
-        package_form = "IBC" if raw_form.startswith("IBC") else "drums"
+        package_form = "IBC" if raw_form.startswith("IBC") else "drums" if raw_form.startswith("DRUM") else raw_form.casefold()
         facts: list[DeclarationFact] = []
         for key, value, label, category in (
             (

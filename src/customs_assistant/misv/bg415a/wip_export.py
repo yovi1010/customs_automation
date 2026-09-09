@@ -8,7 +8,6 @@ already-generated draft message ids / LRNs stored on the job.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -17,10 +16,16 @@ from typing import TYPE_CHECKING
 from lxml import etree
 
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.document_intelligence.review_state import effective_reviewed_rows
+from customs_assistant.batch.origin_precedence import (
+    effective_origin,
+    latest_explicit_origin_override,
+)
 from customs_assistant.misv.bg415a.job_adapter import (
     bg415a_export_state_for_job,
     build_bg415a_mapping_context_for_job,
     build_bg415a_metadata_profile_payload_for_job,
+    effective_document_bundle_for_job,
 )
 from customs_assistant.misv.bg415a.mapper import map_batch_to_bg415a_draft_declaration
 from customs_assistant.misv.bg415a.metadata_profile import load_bg415a_metadata_profile
@@ -34,7 +39,8 @@ from customs_assistant.misv.bg415a.xml_writer import (
 )
 
 if TYPE_CHECKING:
-    from customs_assistant.batch.models import ProcessedLineItem
+    from collections.abc import Iterable, Sequence
+
     from customs_assistant.misv.bg415a.export_state import Bg415AExportJobState
     from customs_assistant.misv.bg415a.mapper import Bg415AMappingContext
 
@@ -95,9 +101,10 @@ def build_work_in_progress_bg415a_xml(
     else:
         prepared_at = prepared_at.astimezone(UTC)
 
-    xml_bytes = _try_mapped_xml(job, generated_at=prepared_at)
+    lines = current_draft_xml_lines(job)
+    xml_bytes = _try_mapped_xml(job, lines=lines, generated_at=prepared_at)
     if xml_bytes is None:
-        xml_bytes = _serialize_from_job(job, generated_at=prepared_at)
+        xml_bytes = _serialize_from_job(job, lines=lines, generated_at=prepared_at)
     return WorkInProgressBg415AXml(
         xml_bytes=xml_bytes,
         filename=work_in_progress_bg415a_filename(job),
@@ -105,11 +112,19 @@ def build_work_in_progress_bg415a_xml(
     )
 
 
-def _try_mapped_xml(job: object, *, generated_at: datetime) -> bytes | None:
-    payload = build_bg415a_metadata_profile_payload_for_job(job, generated_at=generated_at)
+def _try_mapped_xml(
+    job: object,
+    *,
+    lines: Sequence[NormalizedDeclarationLine],
+    generated_at: datetime,
+) -> bytes | None:
+    payload = build_bg415a_metadata_profile_payload_for_job(
+        job,
+        generated_at=generated_at,
+        lines=lines,
+    )
     if payload is None:
         return None
-    lines = _normalized_lines(job)
     metadata_result = load_bg415a_metadata_profile(
         payload,
         batch_id=str(getattr(job, "job_id", "job")),
@@ -120,7 +135,7 @@ def _try_mapped_xml(job: object, *, generated_at: datetime) -> bytes | None:
     mapping = map_batch_to_bg415a_draft_declaration(
         metadata_profile=metadata_result.profile,
         lines=lines or None,
-        context=build_bg415a_mapping_context_for_job(job),
+        context=build_bg415a_mapping_context_for_job(job, lines=lines),
     )
     if mapping.declaration is None:
         return None
@@ -130,19 +145,24 @@ def _try_mapped_xml(job: object, *, generated_at: datetime) -> bytes | None:
         return None
 
 
-def _serialize_from_job(job: object, *, generated_at: datetime) -> bytes:
+def _serialize_from_job(
+    job: object,
+    *,
+    lines: Sequence[NormalizedDeclarationLine],
+    generated_at: datetime,
+) -> bytes:
     state = bg415a_export_state_for_job(job)
-    context = build_bg415a_mapping_context_for_job(job)
+    context = build_bg415a_mapping_context_for_job(job, lines=lines)
     profile = state.reviewer_profile
     template = state.procedure_template
-    goods = _goods_snapshots(job)
+    goods = _goods_snapshots(lines)
     lrn = _clean_text(state.lrn) or _clean_text(state.generated_lrn)
     message_id = _clean_text(state.message_id)
     lodging_code = _clean_text(state.lodging_office_code) or _clean_text(
         profile.lodging_office_code
     )
     invoice_currency = _clean_text(state.invoice_currency) or _first_currency(goods)
-    total_invoiced = _sum_decimals(item.invoice_value for item in goods)
+    total_invoiced = _invoice_total_in_currency(goods, invoice_currency)
     total_gross = _sum_decimals(item.gross_mass_kg for item in goods)
     mapped_parties = getattr(context, "parties", None)
 
@@ -214,41 +234,10 @@ class _GoodsSnapshot:
     currency: str | None
 
 
-def _goods_snapshots(job: object) -> tuple[_GoodsSnapshot, ...]:
-    items = [item for item in (getattr(job, "items", None) or []) if item is not None]
-    if items:
-        return tuple(
-            _snapshot_from_processed(item, index)
-            for index, item in enumerate(items, start=1)
-        )
-    lines = _normalized_lines(job)
+def _goods_snapshots(lines: Sequence[NormalizedDeclarationLine]) -> tuple[_GoodsSnapshot, ...]:
     return tuple(
         _snapshot_from_normalized(line, index)
         for index, line in enumerate(lines, start=1)
-    )
-
-
-def _snapshot_from_processed(item: ProcessedLineItem, index: int) -> _GoodsSnapshot:
-    quantity = _as_decimal(getattr(item, "quantity", None))
-    unit = _clean_text(getattr(item, "unit", None))
-    supplementary = quantity if unit and unit.lower() not in {"kg", "kgs", "kilogram", "kilograms"} else None
-    invoice_value = _as_decimal(getattr(item, "customs_value", None))
-    if invoice_value is None:
-        invoice_value = _as_decimal(getattr(item, "invoice_value", None))
-    return _GoodsSnapshot(
-        goods_item_no=int(getattr(item, "line_number", None) or index),
-        description=_clean_text(getattr(item, "description", None)),
-        taric_digits=_digits(getattr(item, "taric_code", None)),
-        gross_mass_kg=_as_decimal(getattr(item, "gross_mass", None)),
-        net_mass_kg=_as_decimal(getattr(item, "net_mass", None)),
-        supplementary_units=supplementary,
-        origin_country=_country(getattr(item, "origin_country", None)),
-        preferential=bool(getattr(item, "preference_eligible", False)),
-        package_count=_clean_text(getattr(item, "package_count", None)),
-        package_type=None,
-        shipping_marks=None,
-        invoice_value=invoice_value,
-        currency=_clean_text(getattr(item, "currency", None)),
     )
 
 
@@ -419,6 +408,260 @@ def _draft_line_sources(job: object) -> Sequence[object]:
     return _normalized_lines(job)
 
 
+def current_draft_xml_lines(job: object) -> tuple[NormalizedDeclarationLine, ...]:
+    """Project the single current Draft goods view used by both XML paths.
+
+    Current processed items define membership and declaration order whenever
+    they exist.  Their stable normalized/source identity selects one richer
+    normalized line for provenance, package type, and document references;
+    current item values then replace the declaration fields they carry.  This
+    intentionally leaves normalized-only jobs unchanged.
+
+    Raises:
+        WorkInProgressBg415AExportError: If a current item could otherwise be
+            paired with a different stale normalized line.
+    """
+
+    normalized = _normalized_lines(job)
+    items = [item for item in (getattr(job, "items", None) or []) if item is not None]
+    reviewed_rows = _reviewed_rows_by_source_id(job)
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    snapshot = getattr(ledger, "current_snapshot", None)
+    original_rows = {row.line_id: row for row in getattr(snapshot, "reviewed_rows", ())}
+    inactive_ids = set(original_rows) - set(reviewed_rows)
+    if not items:
+        return tuple(line for line in normalized if line.source_line_id not in inactive_ids)
+
+    normalized_by_line_id = _lines_by_identity(normalized, "line_id")
+    normalized_by_source_id = _lines_by_identity(normalized, "source_line_id")
+    reviewed_rows = _reviewed_rows_by_source_id(job)
+    packet_default = _effective_packet_origin(job)
+    current: list[NormalizedDeclarationLine] = []
+    selected_line_ids: set[str] = set()
+
+    for index, item in enumerate(items, start=1):
+        source_line = _matching_normalized_line(
+            item,
+            normalized_by_line_id=normalized_by_line_id,
+            normalized_by_source_id=normalized_by_source_id,
+            normalized_present=bool(normalized),
+        )
+        line = source_line or _minimal_line_from_item(item, index)
+        if line.source_line_id in inactive_ids:
+            continue
+        if line.line_id in selected_line_ids:
+            raise WorkInProgressBg415AExportError(
+                "Draft export cannot reconcile duplicate current item identity "
+                f"for line '{line.line_id}'."
+            )
+        selected_line_ids.add(line.line_id)
+        reviewed_row = reviewed_rows.get(line.source_line_id)
+        current.append(
+            _overlay_current_item(
+                line,
+                item,
+                reviewed_row=reviewed_row,
+                excluded_fields=_excluded_row_fields(original_rows.get(line.source_line_id), reviewed_row),
+                packet_default=packet_default,
+            )
+        )
+    return tuple(current)
+
+
+def _lines_by_identity(
+    lines: Sequence[NormalizedDeclarationLine],
+    attribute_name: str,
+) -> dict[str, tuple[NormalizedDeclarationLine, ...]]:
+    by_identity: dict[str, list[NormalizedDeclarationLine]] = {}
+    for line in lines:
+        identity = _clean_text(getattr(line, attribute_name, None))
+        if identity is not None:
+            by_identity.setdefault(identity, []).append(line)
+    return {identity: tuple(candidates) for identity, candidates in by_identity.items()}
+
+
+def _matching_normalized_line(
+    item: object,
+    *,
+    normalized_by_line_id: dict[str, tuple[NormalizedDeclarationLine, ...]],
+    normalized_by_source_id: dict[str, tuple[NormalizedDeclarationLine, ...]],
+    normalized_present: bool,
+) -> NormalizedDeclarationLine | None:
+    """Resolve one current item without depending on presentation position."""
+
+    line_id = _clean_text(getattr(item, "line_id", None))
+    source_line_id = _clean_text(getattr(item, "source_line_id", None))
+    candidates: dict[str, NormalizedDeclarationLine] = {}
+    for identity, lookup in (
+        (line_id, normalized_by_line_id),
+        (source_line_id, normalized_by_source_id),
+    ):
+        if identity is None:
+            continue
+        for line in lookup.get(identity, ()):
+            candidates[line.line_id] = line
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+    if len(candidates) > 1:
+        raise WorkInProgressBg415AExportError(
+            "Draft export cannot reconcile current item identity to one normalized line."
+        )
+    if normalized_present:
+        identity = source_line_id or line_id or "missing"
+        raise WorkInProgressBg415AExportError(
+            "Draft export cannot reconcile current item identity "
+            f"'{identity}' to the normalized declaration lines."
+        )
+    return None
+
+
+def _minimal_line_from_item(item: object, index: int) -> NormalizedDeclarationLine:
+    """Build a legacy normalized fallback only when no normalized lines exist."""
+
+    line_id = _clean_text(getattr(item, "line_id", None))
+    source_line_id = _clean_text(getattr(item, "source_line_id", None)) or line_id
+    if line_id is None or source_line_id is None:
+        raise WorkInProgressBg415AExportError(
+            "Draft export requires a stable line or source identity for each current item."
+        )
+    return NormalizedDeclarationLine(
+        line_id=line_id,
+        source_line_id=source_line_id,
+        description=str(getattr(item, "description", "") or "").strip(),
+        quantity=getattr(item, "quantity", None),
+        unit=_clean_text(getattr(item, "unit", None)),
+        net_mass=_clean_text(getattr(item, "net_mass", None)),
+        gross_mass=_clean_text(getattr(item, "gross_mass", None)),
+        package_count=_clean_text(getattr(item, "package_count", None)),
+        value=_decimal_text(getattr(item, "invoice_value", None)),
+        currency=_clean_text(getattr(item, "currency", None)) or "",
+        origin_country=_country(getattr(item, "origin_country", None)),
+        hs_code=_clean_text(getattr(item, "taric_code", None)),
+    )
+
+
+def _overlay_current_item(
+    line: NormalizedDeclarationLine,
+    item: object,
+    *,
+    reviewed_row: object | None,
+    packet_default: str | None,
+    excluded_fields: frozenset[str] = frozenset(),
+) -> NormalizedDeclarationLine:
+    """Overlay declaration values while retaining normalized metadata."""
+
+    updates: dict[str, object] = {}
+    for item_attribute, line_attribute in (
+        ("description", "description"),
+        ("taric_code", "hs_code"),
+        ("quantity", "quantity"),
+        ("unit", "unit"),
+        ("gross_mass", "gross_mass"),
+        ("net_mass", "net_mass"),
+        ("package_count", "package_count"),
+    ):
+        value = getattr(item, item_attribute, None)
+        if value is not None and (not isinstance(value, str) or value.strip()):
+            updates[line_attribute] = value
+
+    invoice_value = _as_decimal(getattr(item, "invoice_value", None))
+    if invoice_value is not None:
+        updates["value"] = _decimal_text(invoice_value)
+    currency = _clean_text(getattr(item, "currency", None))
+    if currency is not None:
+        updates["currency"] = currency.upper()
+
+    _overlay_reviewed_row(updates, reviewed_row)
+    for field in excluded_fields:
+        target = "value" if field == "line_value" else field
+        updates[target] = "" if target in {"description", "currency"} else None
+        if field == "quantity":
+            updates["exact_quantity"] = None
+        elif field == "line_value":
+            updates["exact_value"] = None
+    explicit_origin = latest_explicit_origin_override(item)
+    origin_source = _clean_text(getattr(item, "origin_country_source", None))
+    item_origin = _country(getattr(item, "origin_country", None))
+    if explicit_origin is not None or origin_source == "packet_default" or (item_origin is not None and "origin_country" not in excluded_fields):
+        updates["origin_country"] = effective_origin(
+            item,
+            packet_default=packet_default,
+        ).country
+    return line.model_copy(update=updates, deep=True)
+
+
+def _overlay_reviewed_row(updates: dict[str, object], row: object | None) -> None:
+    """Apply field-scoped reviewed-row decisions, including explicit clears."""
+
+    if row is None:
+        return
+    description = _clean_text(getattr(row, "description", None))
+    if description is not None:
+        updates["description"] = description
+    quantity = getattr(row, "quantity", None)
+    quantity_value = getattr(quantity, "value", None)
+    if quantity_value is not None:
+        updates["exact_quantity"] = quantity
+        updates["quantity"] = float(quantity_value)
+    unit = _clean_text(getattr(row, "unit", None))
+    if unit is not None:
+        updates["unit"] = unit
+    currency = _clean_text(getattr(row, "currency", None))
+    line_value = getattr(row, "line_value", None)
+    line_value_amount = getattr(line_value, "value", None)
+    line_value_currency = _clean_text(getattr(line_value, "currency", None))
+    if line_value_amount is not None:
+        updates["exact_value"] = line_value
+        updates["value"] = _decimal_text(line_value_amount)
+    if currency is not None or line_value_currency is not None:
+        updates["currency"] = (currency or line_value_currency or "").upper()
+    row_origin = _country(getattr(row, "origin_country", None))
+    if row_origin is not None:
+        updates["origin_country"] = row_origin
+    cleared_fields = set(getattr(row, "cleared_fields", ()) or ())
+    for field_name in ("package_count", "net_mass", "gross_mass"):
+        row_value = getattr(row, field_name, None)
+        if field_name in cleared_fields:
+            updates[field_name] = None
+        elif row_value is not None:
+            updates[field_name] = row_value
+
+
+def _excluded_row_fields(original: object | None, effective: object | None) -> frozenset[str]:
+    """Identify source values removed by inclusion, without clearing reviewer edits."""
+
+    if original is None or effective is None:
+        return frozenset()
+    return frozenset(
+        field for field in (
+            "description", "quantity", "unit", "line_value", "currency",
+            "origin_country", "package_count", "net_mass", "gross_mass",
+        )
+        if getattr(original, field, None) not in (None, "")
+        and getattr(effective, field, None) in (None, "")
+    )
+
+
+def _reviewed_rows_by_source_id(job: object) -> dict[str, object]:
+    ledger = getattr(job, "packet_snapshot_ledger", None)
+    snapshot = getattr(ledger, "current_snapshot", None)
+    rows = getattr(snapshot, "reviewed_rows", ()) if snapshot is not None else ()
+    bundle = effective_document_bundle_for_job(job)
+    if snapshot is not None and bundle is not None:
+        rows = effective_reviewed_rows(snapshot, bundle)
+    return {
+        row.line_id: row
+        for row in rows
+        if _clean_text(getattr(row, "line_id", None)) is not None
+    }
+
+
+def _effective_packet_origin(job: object) -> str | None:
+    bundle = effective_document_bundle_for_job(job)
+    fact = getattr(getattr(getattr(bundle, "declaration_facts", None), "countries", None), "origin_country", None)
+    return _country(getattr(fact, "value", None))
+
+
 def _normalized_lines(job: object) -> list[NormalizedDeclarationLine]:
     lines = getattr(job, "normalized_declaration_lines", None) or []
     return [line for line in lines if isinstance(line, NormalizedDeclarationLine)]
@@ -439,6 +682,27 @@ def _first_currency(goods: Sequence[_GoodsSnapshot]) -> str | None:
         if item.currency:
             return item.currency.upper()
     return None
+
+
+def _invoice_total_in_currency(
+    goods: Sequence[_GoodsSnapshot],
+    invoice_currency: str | None,
+) -> Decimal | None:
+    """Return a complete invoice-only total when all line currencies agree."""
+
+    expected_currency = _currency_key(invoice_currency)
+    if expected_currency is None:
+        return None
+    if any(item.invoice_value is None for item in goods):
+        return None
+    if any(_currency_key(item.currency) != expected_currency for item in goods):
+        return None
+    return _sum_decimals(item.invoice_value for item in goods)
+
+
+def _currency_key(value: str | None) -> str | None:
+    cleaned = _clean_text(value)
+    return cleaned.upper() if cleaned else None
 
 
 def _sum_decimals(values: Iterable[Decimal | None]) -> Decimal | None:
@@ -467,6 +731,13 @@ def _as_decimal(value: object | None) -> Decimal | None:
         return Decimal(token)
     except InvalidOperation:
         return None
+
+
+def _decimal_text(value: object | None) -> str | None:
+    """Return a non-scientific decimal string for normalized line fields."""
+
+    decimal_value = _as_decimal(value)
+    return format(decimal_value, "f") if decimal_value is not None else None
 
 
 def _digits(value: object | None) -> str:

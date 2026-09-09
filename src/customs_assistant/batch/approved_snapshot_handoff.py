@@ -176,8 +176,20 @@ def build_approved_extraction_snapshot_handoff(
             action="Restore the command log through the approved snapshot revision and retry.",
         )
 
+    from customs_assistant.batch.document_intelligence.review_state import effective_reviewed_rows
+
+    rows = effective_reviewed_rows(snapshot, bundle)
+    if not rows:
+        return _blocked(
+            **common,
+            issue_id="approved_handoff.no_active_rows",
+            reason="Document inclusion leaves no active reviewed goods rows.",
+            action="Review the excluded sources or add attributable goods evidence.",
+        )
+    persisted_line_set = line_set_snapshot_from_reviewed_rows(rows, stage=LineSetStage.REVIEW)
+
     commands = () if command_log is None else command_log.commands[: snapshot.command_log_position]
-    command_ids_by_row: dict[str, list[str]] = {row.line_id: [] for row in snapshot.reviewed_rows}
+    command_ids_by_row: dict[str, list[str]] = {row.line_id: [] for row in rows}
     for command in commands:
         referenced = {
             command.target_id,
@@ -202,14 +214,14 @@ def build_approved_extraction_snapshot_handoff(
             action="Resolve the duplicate row lineage and approve a refreshed line set.",
         )
     approved_base_lines = [
-        raw_by_source[row.line_id][0] for row in snapshot.reviewed_rows if raw_by_source.get(row.line_id)
+        raw_by_source[row.line_id][0] for row in rows if raw_by_source.get(row.line_id)
     ]
     lines = apply_reviewed_rows_to_normalized_lines(
         approved_base_lines,
-        snapshot.reviewed_rows,
+        rows,
         change_events=change_events,
     )
-    if len(lines) != len(snapshot.reviewed_rows) or {line.source_line_id for line in lines} != set(command_ids_by_row):
+    if len(lines) != len(rows) or {line.source_line_id for line in lines} != set(command_ids_by_row):
         return _blocked(
             **common,
             issue_id="approved_handoff.row_lineage_incomplete",
@@ -217,7 +229,7 @@ def build_approved_extraction_snapshot_handoff(
             action="Repair the reviewed-row lineage and approve a refreshed line set.",
         )
 
-    rows_by_id = {row.line_id: row for row in snapshot.reviewed_rows}
+    rows_by_id = {row.line_id: row for row in rows}
     bound_lines: list[NormalizedDeclarationLine] = []
     lineage: list[ApprovedLineLineage] = []
     for line in lines:
@@ -258,9 +270,9 @@ def build_approved_extraction_snapshot_handoff(
         **common,
         status="ready",
         line_set_sha256=persisted_line_set.line_set_sha256,
-        approved_row_ids=tuple(row.line_id for row in snapshot.reviewed_rows),
+        approved_row_ids=tuple(row.line_id for row in rows),
         approved_link_ids=approved_links,
-        observation_ids=tuple(sorted({item for row in snapshot.reviewed_rows for item in row.observation_ids})),
+        observation_ids=tuple(sorted({item for row in rows for item in row.observation_ids})),
         review_command_ids=tuple(command.command_id for command in commands),
         extraction_run_ids=tuple(trace.run_id for trace in traces),
         prompt_versions=tuple(sorted({trace.prompt_version for trace in traces})),

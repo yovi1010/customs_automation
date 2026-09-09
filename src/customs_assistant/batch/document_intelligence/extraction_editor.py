@@ -591,6 +591,16 @@ def _apply_one_edit(
             source_excerpt=edit.source_excerpt,
         )
     proposed = " ".join(str(edit.value or "").split()).strip()
+    if spec.field_type is ReviewFieldType.COUNTRY and not is_markdown_span(proposed, markdown):
+        printed_country = " ".join(edit.source_excerpt.split()).strip()
+        country_code = normalize_country_code(proposed)
+        if (
+            country_code
+            and country_code == normalize_country_code(printed_country)
+            and is_markdown_span(printed_country, markdown)
+        ):
+            # Preserve the printed country, not a model's normalized spelling.
+            proposed = printed_country
     if not proposed or _value_fails_field_gates(proposed, spec, markdown, require_span=True):
         if draft_value and _value_fails_field_gates(
             draft_value,

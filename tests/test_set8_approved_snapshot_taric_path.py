@@ -196,7 +196,8 @@ async def test_approved_set8_rows_reach_dated_taric_without_fabricating_duty() -
     assert {call[:2] for call in provider.calls} == {("2809200010", "CN")}
     assert all(call[2] == date(2020, 10, 2) for call in provider.calls)
     assert len(provider.calls) == 1
-    assert all(item.duty_rate == 5.5 for item in result.processed_items)
+    assert all(item.duty_rate is None for item in result.processed_items)
+    assert all(item.candidate_duty_rate == 5.5 for item in result.processed_items)
     assert all(item.duty_amount is None for item in result.processed_items)
     assert all(item.duty_treatment_review_required is True for item in result.processed_items)
     assert all("classification.approval" in item.missing_information for item in result.processed_items)

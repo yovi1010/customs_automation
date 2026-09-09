@@ -10,6 +10,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFactCategory,
     DeclarationGoodsLine,
     DeclarationSourceAnchor,
+    FieldValueOrigin,
 )
 from customs_assistant.core.measurement_units import (
     COMMERCIAL_FAMILIES,
@@ -84,6 +85,7 @@ def _promoted_fact(
         material=True,
         requires_confirmation=True,
         notes=notes,
+        value_origin=FieldValueOrigin.CALCULATED,
     )
 
 
@@ -127,6 +129,7 @@ def promote_measurement_families(facts: DeclarationFactBundle) -> None:
     mass_total = Decimal("0")
     mass_source: DeclarationFact | None = None
     mass_found = False
+    mass_sources: list[DeclarationFact] = []
     package_total = Decimal("0")
     package_source: DeclarationFact | None = None
     package_types: set[str] = set()
@@ -143,6 +146,7 @@ def promote_measurement_families(facts: DeclarationFactBundle) -> None:
                 continue
             mass_total += kilograms
             mass_found = True
+            mass_sources.append(quantity)
             if mass_source is None:
                 mass_source = quantity
             continue
@@ -155,7 +159,7 @@ def promote_measurement_families(facts: DeclarationFactBundle) -> None:
             if package_source is None:
                 package_source = quantity
 
-    if mass_found and facts.packages.net_weight is None:
+    if mass_found and len(mass_sources) == len(facts.goods.lines) and facts.packages.net_weight is None:
         facts.packages.net_weight = _promoted_fact(
             key="package.net_weight",
             label="Net weight",
@@ -163,6 +167,12 @@ def promote_measurement_families(facts: DeclarationFactBundle) -> None:
             source=mass_source,
             notes=_PROMOTION_NET_NOTE,
         )
+        facts.packages.net_weight.anchors = [
+            anchor
+            for source in mass_sources
+            for anchor in _copy_anchors(source, field_path="package.net_weight")
+        ]
+        facts.packages.net_weight.confidence = min(source.confidence for source in mass_sources)
 
     if package_source is not None and facts.packages.package_count is None:
         count_text = format(package_total.normalize(), "f")

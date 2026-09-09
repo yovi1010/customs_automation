@@ -286,6 +286,12 @@ class DeclarationTaricEnrichment(BaseModel):
 
         if self.status not in {"checked", "provisional_not_approved"}:
             return self
+        if self.candidate_duty_rate is None:
+            self.candidate_duty_rate = self.effective_duty_rate if self.effective_duty_rate is not None else self.mfn_duty_rate
+        if self.lookup_outcome == TaricDutyLookupOutcome.CONDITIONAL_MEASURE or self.applicability_status == "needs_review":
+            self.status = "not_checked"
+            self.applicability_status = "needs_review"
+            return self
         missing_inputs = self.regulatory_context.missing_required_inputs()
         if not missing_inputs:
             if self.mfn_duty_rate is not None and self.mfn_duty_rate >= 0:
@@ -345,6 +351,15 @@ class DeclarationTaricEnrichment(BaseModel):
                 )
             )
         self.blocking_action_count = sum(1 for action in self.review_actions if action.blocking)
+        return self
+
+    @model_validator(mode="after")
+    def separate_candidate_and_effective_rates(self) -> DeclarationTaricEnrichment:
+        """Keep discovery evidence without publishing unresolved rates as effective."""
+        if self.candidate_duty_rate is None:
+            self.candidate_duty_rate = self.effective_duty_rate if self.effective_duty_rate is not None else self.mfn_duty_rate
+        if self.status != "checked" or self.applicability_status != "resolved":
+            self.effective_duty_rate = None
         return self
 
     @model_validator(mode="after")

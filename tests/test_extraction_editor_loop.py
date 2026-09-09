@@ -717,3 +717,45 @@ async def test_editor_layout_join_flags_prompt_truncation() -> None:
     assert "input_truncated" in trace.issue_codes
     assert "text_truncated_for_llm" in enriched.missing_information
     assert trace.terminal_status == ExtractionRunStatus.NEEDS_REVIEW
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("country_value", ["China", "CN"])
+async def test_short_certificate_keeps_complete_text_when_layout_metadata_overflows(country_value: str) -> None:
+    """Evidence metadata must not crowd out a short certificate's country field."""
+    from customs_assistant.batch.ocr_quality import OcrLayoutBlock
+    lines = ["Certificate of origin", "Exporter Synthetic Export Ltd"]
+    lines.extend(f"Administrative field {index}" for index in range(25))
+    lines.extend(["Country of origin", "China"])
+    text = "\n".join(lines)
+    bundle = _coo_bundle()
+    bundle.declaration_facts.countries.origin_country = None
+    provider = SequenceEditorProvider([_editor_payload(
+        document_type="certificate_of_origin", verdict="confirm", fields=[{
+            "key": "country.origin_country", "verdict": "replace",
+            "value": country_value, "source_excerpt": "China", "confidence": 0.9,
+        }],
+    )])
+    agent = DocumentObjectExtractionAgent(llm_provider=provider, enabled=True,
+                                         repair_enabled=False, verify_material_fields=False)
+    agent.max_chars = 4000
+    template = _long_layout_artifact()
+    page = template.pages[0].model_copy(update={
+        "tables": [], "blocks": [OcrLayoutBlock(block_id=f"block-{i}", text=line)
+                                    for i, line in enumerate(lines)],
+    })
+    layout = template.model_copy(update={"normalized_text": text, "pages": [page]})
+    enriched = await agent.enrich_bundle(
+        ocr_text=text, base_bundle=bundle, filename="origin.pdf", layout_artifact=layout,
+        document_type_override=DocumentType.CERTIFICATE_OF_ORIGIN,
+    )
+    assert text in provider.prompts[0]
+    assert enriched.declaration_facts.countries.origin_country.value == "China"
+    field = next(field for field in build_packet_comparison_matrix(enriched).fields
+                 if field.field_key == "country.origin_country")
+    assert field.status is ComparisonFieldStatus.MATCH
+    enriched.declaration_facts.countries.origin_country = None
+    enriched.origin_evidence.claimed_origin = None
+    missing = next(field for field in build_packet_comparison_matrix(enriched).fields
+                   if field.field_key == "country.origin_country")
+    assert missing.review_reason == "origin_evidence_truncated"

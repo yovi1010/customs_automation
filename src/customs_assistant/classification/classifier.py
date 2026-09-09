@@ -1659,6 +1659,48 @@ class TARICClassifier:
         )
         decision_selected_code = self._digits(decision.selected_code or "")
         current_selected_code = self._digits(result.taric_code)
+        decision.original_code = current_selected_code
+        decision.proposed_code = decision_selected_code or None
+        rejected_codes = {
+            self._digits(alternative.code)
+            for alternative in result.alternatives
+            if alternative.reason_rejected
+        }
+        # Only the explicit primary-form guardrail supplies a cross-heading
+        # correction rule. Token scores and rejected alternatives are not rules.
+        explicit_rule = decision.decision_source == "chapter39_primary_form_guardrail"
+        validation = next((entry for entry in decision.validation_results if entry.taric_code == decision_selected_code), None)
+        supported_sibling = bool(
+            validation and validation.passed
+            and (validation.numeric_matches > 0 or (validation.fact_matches > 0 and validation.attribute_matches))
+            and decision_selected_code[:4] == current_selected_code[:4]
+        )
+        same_branch = bool(
+            decision_selected_code and current_selected_code
+            and (decision_selected_code.startswith(current_selected_code) or current_selected_code.startswith(decision_selected_code))
+        )
+        if (
+            decision_selected_code
+            and decision_selected_code != current_selected_code
+            and not explicit_rule
+            and (
+                decision_selected_code[:4] != current_selected_code[:4]
+                or decision_selected_code in rejected_codes
+                or (not same_branch and not supported_sibling)
+            )
+        ):
+            note = (
+                "Candidate validation proposed an unsupported classification replacement; "
+                "the original recommendation is retained provisionally pending evidence review."
+            )
+            decision = decision.model_copy(update={
+                "selected_code": current_selected_code,
+                "needs_clarification": True,
+                "confidence_cap": "medium",
+                "high_confidence_allowed": False,
+                "decision_source": "classification_replacement_requires_review",
+                "rule_notes": [*decision.rule_notes, note],
+            }, deep=True)
         if (
             len(current_selected_code) == 10
             and decision_selected_code
@@ -1687,6 +1729,8 @@ class TARICClassifier:
         result.candidate_validation_summary = candidate_validation_summary(decision)
         result.selection_decision_source = decision.decision_source
         result.clarification_blockers = decision.clarification_blockers
+        if decision.decision_source == "classification_replacement_requires_review":
+            result.clarification_blockers = ["classification evidence disagreement"]
         result.debug_metadata["deterministic_candidate_pipeline"] = {
             "decision": "clarification_required" if decision.needs_clarification else "selected",
             "candidate_count": len(candidates),
@@ -1727,7 +1771,7 @@ class TARICClassifier:
                 ]
             )
             result.clarification_question = self._deterministic_clarification_question(
-                decision.clarification_blockers,
+                result.clarification_blockers,
                 item.language,
             )
             result.requires_final_confirmation = True
@@ -1755,6 +1799,7 @@ class TARICClassifier:
                 None,
             )
             if selected_candidate is not None:
+                original_reasoning = result.reasoning
                 self._apply_child_resolution(
                     result,
                     item,
@@ -1771,6 +1816,9 @@ class TARICClassifier:
                 result.fact_validation_notes.append(
                     "Deterministic candidate validation changed the selected official child."
                 )
+                if selected_code[:4] != resolved_code[:4]:
+                    result.debug_metadata["original_classification_reasoning"] = original_reasoning
+                    result.reasoning = "\n".join(decision.rule_notes)
                 if decision.decision_source == "chapter39_primary_form_guardrail" and decision.rule_notes:
                     for alternative in result.alternatives:
                         if self._digits(alternative.code).startswith("3917"):
@@ -4005,6 +4053,23 @@ Respond with JSON:
             )
             self._children_cache[children_cache_key] = children
             logger.info(f"SOAP lookup for 8-digit prefix {code_8}: {len(children)} children found")
+
+        outside_branch = [child for child in children if not self._digits(child[0]).startswith(code_8)]
+        if outside_branch:
+            result.needs_clarification = True
+            result.requires_final_confirmation = True
+            result.confidence = ConfidenceLevel.MEDIUM
+            result.fact_validation_notes.append("Additional-digit lookup returned a code outside the selected branch; review the disagreement.")
+            result.debug_metadata["additional_digit_disagreement"] = {
+                "original_code": code, "proposed_codes": [child[0] for child in outside_branch],
+                "reason": "Lookup candidates are not descendants of the selected CN code.",
+            }
+            result.selection_decision_source = "classification_replacement_requires_review"
+            result.candidate_validation_summary = {
+                "original_code": code, "proposed_code": outside_branch[0][0],
+                "rule_notes": [result.fact_validation_notes[-1]],
+            }
+            return result
 
         if len(children) == 0:
             # No children: only keep the conventional 00 suffix if the exact

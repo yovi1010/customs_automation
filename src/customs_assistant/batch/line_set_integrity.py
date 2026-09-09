@@ -291,14 +291,29 @@ def line_set_snapshot_from_goods_candidates(
     entries: list[LineSetEntry] = []
     for sequence, candidate in enumerate(candidates, start=1):
         candidate_signature = _candidate_measure_signature(candidate)
-        matched_index = next(
-            (
-                index
-                for index in sorted(unmatched_line_indexes)
-                if _goods_line_measure_signature(declaration_lines[index]) == candidate_signature
-            ),
-            None,
+        lineage_matches = [
+            index for index in sorted(unmatched_line_indexes)
+            if _candidate_has_lineage(candidate, declaration_lines[index])
+        ]
+        matched_index = (
+            lineage_matches[0]
+            if len(lineage_matches) == 1 and sum(
+                _candidate_has_lineage(other, declaration_lines[lineage_matches[0]])
+                for other in candidates
+            ) == 1 else None
         )
+        if matched_index is None:
+            # A minified HTML table can put every row on one physical text
+            # line. Recover legacy anchors only when commercial facts identify
+            # exactly one row in both directions, never by list order.
+            measure_matches = [
+                index for index in (lineage_matches or sorted(unmatched_line_indexes))
+                if _goods_line_measure_signature(declaration_lines[index]) == candidate_signature
+            ]
+            if len(measure_matches) == 1 and sum(
+                _candidate_measure_signature(other) == candidate_signature for other in candidates
+            ) == 1:
+                matched_index = measure_matches[0]
         if matched_index is not None:
             unmatched_line_indexes.remove(matched_index)
             source_line_id = declaration_lines[matched_index].line_id
@@ -319,6 +334,41 @@ def line_set_snapshot_from_goods_candidates(
             )
         )
     return LineSetSnapshot.build(stage=stage, entries=tuple(entries))
+
+
+def _candidate_has_lineage(candidate: GoodsLineCandidate, line: DeclarationGoodsLine) -> bool:
+    """Match immutable IDs or a precise source location, never edited values."""
+    if candidate.candidate_id and candidate.candidate_id in line.source_candidate_ids:
+        return True
+    if set(candidate.observation_ids) & set(line.observation_ids):
+        return True
+    for provenance in candidate.provenance:
+        source = provenance.source_document_id or provenance.source_segment_id
+        if not source:
+            continue
+        for fact in line.facts():
+            for anchor in fact.anchors:
+                if source != (anchor.source_document_id or anchor.source_segment_id):
+                    continue
+                if provenance.page_number != anchor.page_number:
+                    continue
+                if (
+                    provenance.table_id and provenance.table_id == anchor.table_id
+                    and provenance.row_number is not None and anchor.row_number is not None
+                    and anchor.row_number != anchor.line_number
+                ):
+                    # Table rows remain distinct even when all HTML shares one
+                    # physical line. Legacy anchors copied line_number into row_number.
+                    if provenance.row_number == anchor.row_number:
+                        return True
+                    continue
+                if provenance.line_number is not None and anchor.line_number is not None:
+                    if provenance.line_number == anchor.line_number:
+                        return True
+                elif provenance.table_id and provenance.table_id == anchor.table_id:
+                    if provenance.row_number is not None and provenance.row_number == anchor.row_number:
+                        return True
+    return False
 
 
 def line_set_snapshot_from_reviewed_rows(
@@ -672,6 +722,15 @@ def apply_reviewed_rows_to_normalized_lines(
             existing is None or row.origin_country != existing.origin_country
         ):
             updates["origin_country"] = row.origin_country
+        for field_name in ("package_count", "net_mass", "gross_mass"):
+            row_value = getattr(row, field_name)
+            if field_name in row.cleared_fields:
+                if existing is not None and getattr(existing, field_name) is not None:
+                    updates[field_name] = None
+            elif row_value is not None and (
+                existing is None or row_value != getattr(existing, field_name)
+            ):
+                updates[field_name] = row_value
         if existing is not None:
             reviewed.append(existing.model_copy(update=updates, deep=True))
             continue

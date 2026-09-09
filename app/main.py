@@ -3202,7 +3202,9 @@ def _inputs_with_reviewed_goods(
     updated = list(inputs)
     updated[target_index] = target.model_copy(
         update={
-            "text": f"{target.text.rstrip()}\n\n{table}",
+            # A complete explicit reviewer row set replaces the source table;
+            # keep its text as context, not a second set of structured goods.
+            "text": f"{normalize_ocr_review_text(target.text).rstrip()}\n\n{table}",
             "reviewer_confirmed": True,
         }
     )
@@ -3863,7 +3865,7 @@ def _segment_inputs_from_verified_context(
             segments = build_document_page_segments(
                 file_id=file_id,
                 filename=str(file_record["filename"]),
-                full_text=normalized_text,
+                full_text=text,
                 page_texts=page_texts,
                 page_results=page_results,
                 triage_result=triage_result,
@@ -3891,7 +3893,7 @@ def _segment_inputs_from_verified_context(
             continue
         document_input = DocumentInput(
             filename=str(file_record["filename"]),
-            text=normalized_text,
+            text=text,
             file_id=file_id,
             is_primary=False,
             tentative_primary=bool(file_record.get("is_primary")),
@@ -4092,7 +4094,7 @@ def _document_inputs_from_verified_context(
         )
         document_input = DocumentInput(
             filename=str(file_record["filename"]),
-            text=normalized_text,
+            text=text,
             file_id=file_id,
             is_primary=(
                 confirmed_document_type == DocumentType.COMMERCIAL_INVOICE
@@ -10507,9 +10509,14 @@ def _bg415a_export_readiness_for_job(job: BatchJob):
 def _canonical_bg415a_readiness_for_job(job: BatchJob, readiness_check, *, xsd_validation=None):
     """Merge BG415A mapper/XSD checks into the one packet readiness response."""
 
-    from customs_assistant.batch.domain_readiness import adapt_bg415a, replace_readiness_states
+    from customs_assistant.batch.domain_readiness import (
+        adapt_bg415a,
+        preserve_current_snapshot_readiness,
+        replace_readiness_states,
+    )
 
-    aggregate = job.domain_readiness
+    prior_aggregate = job.domain_readiness
+    aggregate = prior_aggregate
     ledger = job.packet_snapshot_ledger
     if ledger is not None:
         snapshot = ledger.current_snapshot
@@ -10517,6 +10524,7 @@ def _canonical_bg415a_readiness_for_job(job: BatchJob, readiness_check, *, xsd_v
         # remains the same.  Always rebuild so XML gating consumes the latest
         # exact, snapshot-bound approvals instead of a cached producer state.
         aggregate = build_batch_job_readiness(job, snapshot)
+        aggregate = preserve_current_snapshot_readiness(aggregate, prior_aggregate)
         job.domain_readiness = aggregate
     if aggregate is None:
         return None

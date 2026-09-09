@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from customs_assistant.batch.draft_duty import (
@@ -16,8 +18,19 @@ from customs_assistant.batch.duty_treatment import (
     EU_TR_CUSTOMS_UNION_ATR,
     PREFERENTIAL_AGREEMENT,
 )
-from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
-from customs_assistant.core.duty_service import DutyResult, TaricDutyLookupOutcome, TaricDutyMeasure
+from customs_assistant.batch.models import (
+    BatchReviewerOverrideRecord,
+    ItemStatus,
+    ProcessedLineItem,
+)
+from customs_assistant.batch.origin_precedence import apply_effective_origin
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.core.duty_service import (
+    DutyResult,
+    TaricConditionEvidenceInput,
+    TaricDutyLookupOutcome,
+    TaricDutyMeasure,
+)
 
 
 def _item(**overrides: object) -> ProcessedLineItem:
@@ -49,7 +62,11 @@ class _FakeDutyService:
         self,
         taric_code: str,
         origin_country: str,
+        language: str | None = None,
+        reference_date: date | str | None = None,
+        condition_evidence: TaricConditionEvidenceInput | None = None,
     ) -> DutyResult:
+        _ = language, reference_date, condition_evidence
         self.calls.append((taric_code, origin_country))
         if self.error is not None:
             raise self.error
@@ -83,6 +100,7 @@ async def test_lookup_applies_rate_and_amount_for_taric_and_origin() -> None:
 
 @pytest.mark.asyncio
 async def test_lookup_skips_when_origin_missing() -> None:
+    """Missing origin skips the provider and invalidates an old calculated rate."""
     item = _item(origin_country=None, duty_rate=5.0)
     service = _FakeDutyService()
 
@@ -90,7 +108,73 @@ async def test_lookup_skips_when_origin_missing() -> None:
 
     assert result is None
     assert service.calls == []
-    assert item.duty_rate == 5.0
+    assert item.duty_rate is None
+    assert item.duty_treatment_review_required
+
+
+@pytest.mark.asyncio
+async def test_explicit_unknown_origin_does_not_fall_back_or_query_taric() -> None:
+    """An explicit unknown remains null even where a packet default exists."""
+
+    item = _item(origin_country="DE")
+    item.origin_override_records.append(
+        BatchReviewerOverrideRecord(
+            override_id="origin-unknown",
+            field_path="origin_country",
+            old_value="DE",
+            new_value=None,
+            reason="flow_draft_manual_override",
+        )
+    )
+    service = _FakeDutyService()
+
+    changed = apply_effective_origin(item, packet_default="DE")
+    result = await refresh_line_duty_from_taric(item, duty_service=service)
+
+    assert changed is True
+    assert item.origin_country is None
+    assert item.origin_country_source == "explicit"
+    assert result is None
+    assert service.calls == []
+
+
+def test_pipeline_precedence_keeps_explicit_and_source_origins() -> None:
+    """Pipeline inputs use explicit/source origin before the packet default."""
+
+    from customs_assistant.batch.decision_pipeline import (
+        _apply_prior_line_origin_precedence,
+    )
+
+    explicit = _item(line_id="decl-1", source_line_id="goods-1", origin_country="JP")
+    explicit.origin_override_records.append(
+        BatchReviewerOverrideRecord(
+            override_id="origin-jp",
+            field_path="origin_country",
+            old_value="DE",
+            new_value="JP",
+            reason="flow_draft_manual_override",
+        )
+    )
+    inherited = _item(
+        line_id="decl-2",
+        source_line_id="goods-2",
+        origin_country="DE",
+        origin_country_source="packet_default",
+    )
+    source = _item(line_id="decl-3", source_line_id="goods-3", origin_country="CN")
+    lines = [
+        NormalizedDeclarationLine(line_id="decl-1", source_line_id="goods-1", description="A", origin_country="DE"),
+        NormalizedDeclarationLine(line_id="decl-2", source_line_id="goods-2", description="B", origin_country="DE"),
+        NormalizedDeclarationLine(line_id="decl-3", source_line_id="goods-3", description="C", origin_country="CN"),
+    ]
+
+    projected = _apply_prior_line_origin_precedence(
+        lines,
+        prior_items=[explicit, inherited, source],
+        packet_default="TR",
+    )
+
+    assert [line.origin_country for line in projected] == ["JP", "TR", "CN"]
 
 
 @pytest.mark.asyncio

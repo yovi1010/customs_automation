@@ -179,6 +179,57 @@ async def test_pipeline_never_calls_domain_provider_for_unapproved_snapshot() ->
     classifier.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_pipeline_normalizes_the_reviewed_packet_scalar_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Domain input starts from reviewed scalars while the source bundle stays raw."""
+
+    bundle = hostalen_document_bundle()
+    source_origin = bundle.declaration_facts.countries.origin_country
+    source_incoterm = bundle.declaration_facts.incoterms.incoterm
+    assert source_origin is not None
+    assert source_incoterm is not None
+    captured: dict[str, str] = {}
+
+    def capture_normalization(facts: object, **_kwargs: object) -> DeclarationLineNormalizationResult:
+        countries = getattr(facts, "countries")
+        incoterms = getattr(facts, "incoterms")
+        captured["origin"] = str(getattr(getattr(countries, "origin_country"), "value"))
+        captured["incoterm"] = str(getattr(getattr(incoterms, "incoterm"), "value"))
+        return DeclarationLineNormalizationResult()
+
+    monkeypatch.setattr(pipeline_module, "normalize_declaration_lines", capture_normalization)
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="scalar-projection",
+        packet_id=bundle.bundle_id,
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={
+            "country.origin_country": "JP",
+            "incoterm.code": "FOB",
+        },
+        actor_id="reviewer",
+        created_at=datetime(2026, 9, 9, tzinfo=UTC),
+    )
+    job = BatchJob(
+        job_id=bundle.bundle_id,
+        owner_id="owner-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id=bundle.bundle_id,
+            owner_id="owner-1",
+        ).add_snapshot(snapshot),
+    )
+
+    await BatchDecisionPipeline().run(job=job, document_bundle=bundle)
+
+    assert captured == {"origin": "JP", "incoterm": "FOB"}
+    assert source_origin.value != "JP"
+    assert source_incoterm.value != "FOB"
+
+
 def test_stage_identity_uses_wrapper_configured_provider_and_model() -> None:
     """Classifier/orchestrator wrappers report their actual configured LLM identity."""
 
@@ -244,9 +295,10 @@ def test_provisional_taric_keeps_candidate_duty_rate_until_classification_approv
 
     BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
 
-    assert item.duty_rate == 5.5
-    assert item.duty_amount == 3851.17
-    assert item.duty_treatment_basis != UNRESOLVED_DUTY_RATE
+    assert item.duty_rate is None
+    assert item.candidate_duty_rate == 5.5
+    assert item.duty_amount is None
+    assert item.duty_treatment_basis == UNRESOLVED_DUTY_RATE
     assert item.duty_treatment_review_required is True
     assert "classification.approval" in item.missing_information
     assert enrichment.component_statuses.calculation.status == "not_checked"
@@ -328,15 +380,11 @@ def test_provisional_atr_customs_union_keeps_zero_candidate_before_approval() ->
         bundle=bundle,
     )
 
-    assert item.duty_rate == 0.0
-    assert item.duty_amount == 0.0
-    assert item.duty_treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert item.duty_rate is None
+    assert item.candidate_duty_rate == 0.0
+    assert item.duty_amount is None
+    assert item.duty_treatment_basis == UNRESOLVED_DUTY_RATE
     assert item.duty_treatment_review_required is True
-    assert item.duty_treatment_result is not None
-    assert item.duty_treatment_result.status == "requires_review"
-    assert item.duty_treatment_result.treatment_basis == EU_TR_CUSTOMS_UNION_ATR
-    assert item.duty_treatment_result.review_required is True
-    assert "classification_approval" in item.duty_treatment_result.required_actions
     assert "classification.approval" in item.missing_information
     assert enrichment.component_statuses.calculation.status == "not_checked"
 
@@ -485,8 +533,9 @@ def test_lookup_failed_with_official_rate_still_stores_percent() -> None:
 
     BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
 
-    assert item.duty_rate == 6.5
-    assert item.duty_amount == pytest.approx(650.0)
+    assert item.duty_rate is None
+    assert item.candidate_duty_rate == 6.5
+    assert item.duty_amount is None
     assert enrichment.component_statuses.calculation.status == "not_checked"
 
 
@@ -1316,7 +1365,7 @@ def test_pipeline_promotes_selected_generic_taric_without_source_hs() -> None:
 
 @pytest.mark.asyncio
 async def test_batch_job_state_exposes_decision_line_groups() -> None:
-    """Completed legacy document-bundle jobs retain line groups for UI/export readers."""
+    """Unbound legacy results retain line groups in history, requiring refresh."""
 
     processor = BatchProcessor(
         requests_per_minute=999,
@@ -1340,19 +1389,22 @@ async def test_batch_job_state_exposes_decision_line_groups() -> None:
 
     job = processor.get_job(job_id)
     assert job is not None
-    assert job.status == JobStatus.COMPLETE
-    assert len(job.declaration_line_groups) == 1
-    assert job.declaration_line_groups[0].line_ids == [
-        job.normalized_declaration_lines[0].line_id
+    assert job.status == JobStatus.AWAITING_REVIEW
+    assert job.decision_outputs_stale
+    assert job.declaration_line_groups == []
+    archive = job.decision_output_history[-1]
+    assert len(archive.groups) == 1
+    assert archive.groups[0].line_ids == [
+        archive.normalized_lines[0].line_id
     ]
-    assert job.declaration_line_groups[0].grouping_code == "3901209000"
+    assert archive.groups[0].grouping_code == "3901209000"
 
     snapshot = next(
         snapshot for snapshot in processor.snapshot_jobs() if snapshot.job_id == job_id
     )
     serialized = snapshot.model_dump(mode="json")
-    assert serialized["declaration_line_groups"][0]["line_ids"] == ["decl-line-001"]
-    assert serialized["declaration_line_groups"][0]["grouping_code"] == "3901209000"
+    assert serialized["decision_output_history"][-1]["groups"][0]["line_ids"] == ["decl-line-001"]
+    assert serialized["decision_output_history"][-1]["groups"][0]["grouping_code"] == "3901209000"
 
 
 async def _run_set1_pipeline() -> BatchDecisionPipelineResult:

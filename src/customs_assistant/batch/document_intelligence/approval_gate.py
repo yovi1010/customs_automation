@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict
 
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
-from customs_assistant.batch.document_intelligence.review_state import project_reviewed_packet
+from customs_assistant.batch.document_intelligence.review_state import (
+    project_reviewed_packet_with_outcomes,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
     DocumentValidationSeverity,
@@ -121,7 +123,22 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
     current_validation_issue_ids: set[str] = set()
     current_validation_severity_by_id: dict[str, DocumentValidationSeverity] = {}
     if bundle is not None:
-        effective_bundle = project_reviewed_packet(bundle, snapshot)
+        projection = project_reviewed_packet_with_outcomes(bundle, snapshot)
+        effective_bundle = projection.effective_bundle
+        for rejection in projection.rejected_corrections:
+            blockers.append(
+                MaterialApprovalBlocker(
+                    issue_id=f"reviewed_projection.rejected:{rejection.field_key}",
+                    severity="blocking",
+                    blocks_stage="evidence_approval",
+                    field_key=rejection.field_key,
+                    affected_ids=(rejection.field_key,),
+                    message=rejection.reason,
+                    suggested_action=(
+                        "Correct the field using its supported packet or source-row review control."
+                    ),
+                )
+            )
         report = DocumentValidationEngine().validate_for_approval(
             effective_bundle,
             existing_report=job.document_validation_report,

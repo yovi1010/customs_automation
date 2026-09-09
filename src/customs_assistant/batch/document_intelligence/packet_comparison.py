@@ -75,6 +75,8 @@ class ComparisonSourceValue(BaseModel):
         value_text: Normalized display text of the stated value.
         excerpt: Short safe evidence excerpt from the source.
         suggested: Whether this source supports the suggested value.
+        calculated: Whether the value was calculated rather than printed.
+        evidence_role: Original party role, retained for role confirmation.
     """
 
     source_document: str = Field(min_length=1)
@@ -82,6 +84,8 @@ class ComparisonSourceValue(BaseModel):
     value_text: str = ""
     excerpt: str = ""
     suggested: bool = False
+    calculated: bool = False
+    evidence_role: str = ""
 
 
 class ComparisonValueOption(BaseModel):
@@ -117,6 +121,7 @@ class PacketComparisonField(BaseModel):
         suggested_option_id: Deterministically suggested option when mismatched.
         selected_value: Reviewer-chosen value text when already resolved.
         agreed_value: The single agreed value when the field matches.
+        review_reason: Optional reason for confirmation beyond numeric disagreement.
     """
 
     field_key: str = Field(min_length=1)
@@ -130,6 +135,7 @@ class PacketComparisonField(BaseModel):
     suggested_option_id: str = ""
     selected_value: str = ""
     agreed_value: str = ""
+    review_reason: str = ""
 
 
 class PacketComparisonMatrix(BaseModel):
@@ -591,6 +597,23 @@ def build_packet_comparison_matrix(
             )
         )
 
+    for field in fields:
+        if field.status != ComparisonFieldStatus.MISSING:
+            continue
+        for trace in bundle.extraction_run_traces:
+            if (
+                field.field_key == "country.origin_country"
+                and trace.schema_document_type == DocumentType.CERTIFICATE_OF_ORIGIN
+                and "input_truncated" in trace.issue_codes
+            ):
+                field.review_reason = "origin_evidence_truncated"
+            elif (
+                field.field_key == "party.seller"
+                and trace.schema_document_type == DocumentType.COMMERCIAL_INVOICE
+                and "coverage_failed" in trace.issue_codes
+            ):
+                field.review_reason = "invoice_extraction_incomplete"
+
     return PacketComparisonMatrix(
         fields=fields,
         match_count=sum(
@@ -661,7 +684,13 @@ def _build_field(
         )
 
     groups = _group_observations(spec, field_observations)
+    role_review = spec.field_key == "party.seller" and any(
+        observation.field_key == "party.exporter"
+        and observation.source_document_type == DocumentType.CERTIFICATE_OF_ORIGIN
+        for observation in field_observations
+    ) and not any(observation.field_key == "party.seller" for observation in field_observations)
     is_mismatch = len(groups) > 1 and (not spec.conservative or bool(related_issue_ids))
+    is_mismatch = is_mismatch or role_review
     if (
         not is_mismatch
         and related_issue_ids
@@ -704,10 +733,18 @@ def _build_field(
         issue_ids=related_issue_ids,
         sources=sources,
         selected_value=selected_value,
+        review_reason="party_role_confirmation" if role_review else "",
     )
     if is_mismatch:
         field.options = _options_from_groups(spec, groups, suggested_key, primary_documents)
         field.suggested_option_id = f"{spec.field_key}:{suggested_key}"
+        if role_review:
+            field.suggested_option_id = ""
+            for option in field.options:
+                option.suggested = False
+                option.note = ""
+            for source in field.sources:
+                source.suggested = False
     elif status == ComparisonFieldStatus.MATCH:
         field.agreed_value = _display_value_for_spec(spec, groups[suggested_key][0])
     return field
@@ -936,6 +973,8 @@ def _sources_from_groups(
                 value_text=_display_value_for_spec(spec, observation),
                 excerpt=_short_excerpt(observation.excerpt),
                 suggested=suggested,
+                calculated=observation.calculated,
+                evidence_role=observation.field_key if observation.field_key.startswith("party.") else "",
             )
         )
     return sources

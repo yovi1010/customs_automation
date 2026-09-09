@@ -261,11 +261,10 @@ def map_batch_to_bg415a_draft_declaration(
         return _result(None, issues, source_references)
 
     goods_items: list[Bg415AGoodsItem] = []
-    total_amount = Decimal("0")
     total_gross_mass = Decimal("0")
     total_net_mass: Decimal | None = Decimal("0")
     total_packages = 0
-    saw_invoice_amount = False
+    invoice_entries: list[_InvoiceTotalEntry] = []
     saw_net_mass = False
     saw_package_count = False
 
@@ -279,9 +278,13 @@ def map_batch_to_bg415a_draft_declaration(
         if item_totals.net_mass is not None:
             saw_net_mass = True
             total_net_mass = (total_net_mass or Decimal("0")) + item_totals.net_mass
-        if item_totals.invoice_value is not None:
-            saw_invoice_amount = True
-            total_amount += item_totals.invoice_value
+        invoice_entries.append(
+            _InvoiceTotalEntry(
+                amount=item_totals.invoice_value,
+                currency=line.currency,
+                source_references=line.source_references,
+            )
+        )
         if item_totals.package_count is not None:
             saw_package_count = True
             total_packages += item_totals.package_count
@@ -292,13 +295,33 @@ def map_batch_to_bg415a_draft_declaration(
         return _result(None, issues, source_references)
     if parties is None:
         raise AssertionError("blocking party issues must prevent declaration construction")
+    total_amount = _complete_invoice_total(
+        invoice_entries,
+        invoice_currency=profile.declaration_metadata.invoice_currency,
+    )
+    if total_amount is None:
+        issues.append(
+            _warning(
+                issue_id="bg415a_mapper_invoice_total_unavailable",
+                field_key="DECHEA.total_amount_invoiced",
+                message=(
+                    "Total invoice amount is omitted because every invoice line must "
+                    "have a known amount in the declaration invoice currency."
+                ),
+                source_references=tuple(
+                    reference
+                    for entry in invoice_entries
+                    for reference in entry.source_references
+                ),
+            )
+        )
 
     dechea = Bg415ADecHea(
         declaration_code=profile.declaration_metadata.declaration_code,
         lrn=profile.declaration_metadata.lrn,
         declaration_type=profile.declaration_metadata.declaration_type,
         additional_declaration_type=profile.declaration_metadata.additional_declaration_type,
-        total_amount_invoiced=total_amount if saw_invoice_amount else None,
+        total_amount_invoiced=total_amount,
         invoice_currency=profile.declaration_metadata.invoice_currency,
         total_gross_mass_kg=total_gross_mass,
         total_net_mass_kg=total_net_mass if saw_net_mass else None,
@@ -359,6 +382,15 @@ class _ItemTotals:
     net_mass: Decimal | None
     invoice_value: Decimal | None
     package_count: int | None
+
+
+@dataclass(frozen=True)
+class _InvoiceTotalEntry:
+    """One invoice value/currency pair used for declaration-level aggregation."""
+
+    amount: Decimal | None
+    currency: str | None
+    source_references: tuple[str, ...]
 
 
 def _goods_item(
@@ -971,6 +1003,44 @@ def _issue(
         message=message,
         source_references=tuple(source_references),
     )
+
+
+def _warning(
+    *,
+    issue_id: str,
+    field_key: str,
+    message: str,
+    source_references: Sequence[str] = (),
+) -> Bg415AMappingIssue:
+    return Bg415AMappingIssue(
+        issue_id=issue_id,
+        severity="warning",
+        field_key=field_key,
+        message=message,
+        source_references=tuple(source_references),
+    )
+
+
+def _complete_invoice_total(
+    entries: Sequence[_InvoiceTotalEntry],
+    *,
+    invoice_currency: str,
+) -> Decimal | None:
+    """Return a total only when every line has the declared invoice currency."""
+
+    expected_currency = _currency_key(invoice_currency)
+    if expected_currency is None or not entries:
+        return None
+    if any(entry.amount is None for entry in entries):
+        return None
+    if any(_currency_key(entry.currency) != expected_currency for entry in entries):
+        return None
+    return sum((entry.amount for entry in entries if entry.amount is not None), Decimal("0"))
+
+
+def _currency_key(value: str | None) -> str | None:
+    cleaned = _clean_optional_string(value)
+    return cleaned.upper() if cleaned else None
 
 
 def _result(

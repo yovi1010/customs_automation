@@ -48,6 +48,7 @@ from customs_assistant.batch.duty_treatment import (
     EU_ORIGIN_NO_IMPORT_DUTY,
     EU_TR_CUSTOMS_UNION_ATR,
 )
+from customs_assistant.batch.origin_precedence import effective_origin
 from customs_assistant.core.countries import normalize_country_code
 
 _TYPED_ORIGIN_REASONS = frozenset(
@@ -823,6 +824,8 @@ def render_flow_draft_pending(
 
 
 def _duty_percent_display(item: object) -> str:
+    if getattr(item, "duty_review_reason", None):
+        return ""
     duty_rate = getattr(item, "duty_rate", None)
     if duty_rate is None or float(duty_rate) < 0:
         return ""
@@ -832,6 +835,8 @@ def _duty_percent_display(item: object) -> str:
 def _duty_taric_lookup_failed(item: object) -> bool:
     """Return whether duty is empty because official TARIC lookup failed."""
 
+    if getattr(item, "duty_review_reason", None):
+        return bool(getattr(item, "duty_lookup_failed", False))
     missing = {
         str(value).casefold()
         for value in getattr(item, "missing_information", ()) or ()
@@ -874,7 +879,10 @@ def _duty_cell(job_id: str, item: object) -> object:
         meta = t("flow.draft_duty_no_rate")
     digits = _taric_digits(item)
     retry = None
-    if len(digits) == 10 and (failed or not percent):
+    review_reason = getattr(item, "duty_review_reason", None)
+    if review_reason and not failed:
+        meta = review_reason
+    if len(digits) == 10 and (failed or (not percent and not review_reason)):
         retry = Form(
             Input(type="hidden", name="value", value=digits),
             Input(type="hidden", name="kind", value="taric"),
@@ -923,11 +931,10 @@ def _line_row(
     quantity = getattr(item, "quantity", None)
     unit = getattr(item, "unit", "") or ""
     quantity_text = f"{quantity:g} {unit}".strip() if quantity is not None else ""
-    origin = (
-        _usable_origin(_display_value(matrix, reviewed_values, "country.origin_country"))
-        or _usable_origin(getattr(item, "origin_country", ""))
-        or "—"
+    packet_default = _usable_origin(
+        _display_value(matrix, reviewed_values, "country.origin_country")
     )
+    origin = effective_origin(item, packet_default=packet_default).country or "—"
     customs_value = getattr(item, "customs_value", None)
     currency = _customs_display_currency(item, worksheet=worksheet)
     packages = str(getattr(item, "package_count", "") or "").strip()
@@ -1070,6 +1077,8 @@ def render_flow_draft_body(
     diffs_seen: bool = False,
     show_atr_note: bool = False,
     job: object | None = None,
+    refresh_state: str = "fresh",
+    origin_explicitly_unknown: bool = False,
 ) -> object:
     """Render the draft body: summary cards, line table, footer.
 
@@ -1084,6 +1093,8 @@ def render_flow_draft_body(
         diffs_seen: Whether the diffs screen ran for this job.
         show_atr_note: Unused. A.TR copy stays on the origin sheet.
         job: Batch job when origin provenance should inspect the command log.
+        refresh_state: Current input/output freshness for visible old results.
+        origin_explicitly_unknown: Whether packet-default origin remains absent by review.
 
     Returns:
         FastHTML div with id ``flow-draft-body``.
@@ -1096,6 +1107,19 @@ def render_flow_draft_body(
         banners.append(flow_banner(t("flow.draft_banner_flagged"), "warn"))
     elif diffs_seen:
         banners.append(flow_banner(t("flow.draft_banner_resolved"), "ok"))
+    if refresh_state == "refreshing":
+        banners.append(flow_banner(t("flow.draft_refreshing"), "warn"))
+    elif refresh_state == "failed":
+        banners.append(flow_banner(t("flow.draft_refresh_failed"), "err"))
+        integrity = getattr(job, "line_set_integrity", None)
+        for issue in getattr(integrity, "issues", ()):
+            if issue.severity == "blocking":
+                rows = ", ".join(issue.affected_source_line_ids)
+                banners.append(flow_banner(f"{rows}: {issue.reason} {issue.reviewer_action}".lstrip(": "), "err"))
+    elif refresh_state == "stale":
+        banners.append(flow_banner(t("flow.draft_refresh_stale"), "warn"))
+    if origin_explicitly_unknown:
+        banners.append(flow_banner(t("flow.draft_origin_unknown"), "warn"))
 
     shipment = getattr(worksheet, "shipment", None)
     freight = getattr(shipment, "freight_to_eu_border", None) if shipment else None
@@ -1438,10 +1462,22 @@ def render_flow_draft_body(
     back_href = f"/batch/flow/{job_id}/diffs" if diffs_seen else "/batch/flow/scan"
     back_label = t("flow.draft_back_diffs") if diffs_seen else t("flow.draft_back_scan")
     export_label = t("flow.draft_export_xml")
+    refresh_retry = (
+        Button(
+            t("flow.draft_refresh_retry"),
+            cls="flow-btn flow-btn-secondary",
+            hx_post=f"/batch/flow/{job_id}/draft/refresh",
+            hx_target="#flow-draft-body",
+            hx_swap="outerHTML",
+        )
+        if refresh_state == "failed"
+        else None
+    )
     footer = flow_footer(
         Span(t("flow.draft_footer_hint"), cls="flow-hint"),
         Span(id="flow-draft-save-status", cls="flow-hint"),
         Div(cls="flow-spacer"),
+        refresh_retry,
         A(
             back_label,
             href=back_href,
@@ -1458,6 +1494,16 @@ def render_flow_draft_body(
         ),
     )
 
+    refresh_poll = (
+        {
+            "hx_get": f"/batch/flow/{job_id}/draft/body",
+            "hx_trigger": "every 1.5s",
+            "hx_target": "#flow-draft-body",
+            "hx_swap": "outerHTML",
+        }
+        if refresh_state == "refreshing"
+        else {}
+    )
     return Div(
         Div(
             H1(t("flow.draft_title")),
@@ -1470,6 +1516,7 @@ def render_flow_draft_body(
         ),
         footer,
         id="flow-draft-body",
+        **refresh_poll,
     )
 
 
@@ -1741,11 +1788,12 @@ def render_origin_sheet(
     *,
     job: object | None = None,
     dispatch_country: str | None = None,
+    packet_default: str | None = None,
 ) -> object:
     """Render the origin dossier side sheet (origin vs proof vs dispatch)."""
 
     line_number = int(getattr(item, "line_number", 0) or 0)
-    origin = str(getattr(item, "origin_country", "") or "—")
+    origin = effective_origin(item, packet_default=packet_default).country or "—"
     form_id = f"flow-sheet-form-origin-{line_number}"
     reasoning = str(getattr(item, "origin_reasoning", "") or "")
     evidence = list(getattr(item, "origin_evidence", ()) or ())

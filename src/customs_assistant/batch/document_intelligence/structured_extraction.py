@@ -2586,6 +2586,11 @@ class DocumentObjectExtractionAgent:
                     max_chars=self.max_chars,
                 )
                 trace_builder.truncated = evidence_pack.truncated or join_truncated
+                if join_truncated and len(ocr_text) <= self.max_chars:
+                    # Layout metadata can exceed the budget even for a short
+                    # certificate. Keep every printed field available to the
+                    # editor; span validation still uses the original text.
+                    prompt_input = ocr_text
                 evidence_issues = list(evidence_pack.issue_codes)
                 if join_truncated and "input_truncated" not in evidence_issues:
                     evidence_issues.append("input_truncated")
@@ -6219,6 +6224,10 @@ Generate non-authoritative commercial-invoice extraction candidates.
 
 Response schema version: {CANDIDATE_RESPONSE_VERSION}
 Chunk ID: {chunk.chunk_id}
+Exact response JSON schema (including nested field and row shapes):
+{json.dumps(CandidateChunkResponse.model_json_schema(), ensure_ascii=False)}
+Use document_type="commercial_invoice" and role="primary_goods_invoice".
+Put goods fields inside each row response's candidate object, never beside disposition.
 Allowed header/total keys: {json.dumps(fields, ensure_ascii=False)}
 Allowed candidate row keys: {json.dumps(columns, ensure_ascii=False)}
 Existing deterministic values (retain these; conflicting model values are alternatives):
@@ -9678,7 +9687,7 @@ OCR text:
                 page_number=provenance.page_number,
                 table_id=provenance.table_id,
                 line_number=provenance.line_number,
-                row_number=provenance.line_number,
+                row_number=provenance.row_number if provenance.row_number is not None else provenance.line_number,
                 confidence=min(provenance.confidence, confidence, value.confidence),
                 authority_reason=self._currency_authority_reason(value, spec),
             )
@@ -9882,7 +9891,7 @@ OCR text:
                 page_number=provenance.page_number,
                 table_id=provenance.table_id,
                 line_number=provenance.line_number,
-                row_number=provenance.line_number,
+                row_number=provenance.row_number if provenance.row_number is not None else provenance.line_number,
                 confidence=min(provenance.confidence, calibrated_confidence),
                 authority_reason=(
                     "Currency normalized from visible line-item source evidence."

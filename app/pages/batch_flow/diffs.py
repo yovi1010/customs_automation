@@ -75,6 +75,10 @@ def _source_card(source: object) -> object:
             cls="doc",
         ),
         Div(humanize_fact_value(getattr(source, "value_text", "")) or "—", cls="val"),
+        Div(t("flow.diffs_calculated_weight"), cls="flow-muted")
+        if getattr(source, "calculated", False) else None,
+        Div(t("flow.diffs_exporter_role"), cls="flow-muted")
+        if getattr(source, "evidence_role", "") == "party.exporter" else None,
         Div(f"„{getattr(source, 'excerpt', '')}“", cls="quote")
         if getattr(source, "excerpt", "")
         else None,
@@ -129,14 +133,15 @@ def _conflict_card(job_id: str, field_item: object) -> object:
     sources = list(getattr(field_item, "sources", ()) or ())
     options = list(getattr(field_item, "options", ()) or ())
     singleton = len(options) <= 1
-    title_key = "flow.diffs_confirm_title" if singleton else "flow.diffs_conflict_title"
+    role_review = getattr(field_item, "review_reason", "") == "party_role_confirmation"
+    title_key = "flow.diffs_confirm_title" if singleton or role_review else "flow.diffs_conflict_title"
     note = (
         P(
-            t("flow.diffs_confirm_note"),
+            t("flow.diffs_party_role_note" if role_review else "flow.diffs_confirm_note"),
             cls="flow-pad",
             style="padding-top:0;margin:0 0 8px",
         )
-        if singleton
+        if singleton or role_review
         else None
     )
     return Div(
@@ -213,10 +218,18 @@ def _localize_option_note(note: str) -> str:
     return ""
 
 
-def _missing_card(job_id: str, field_item: object) -> object:
+def _missing_card(
+    job_id: str,
+    field_item: object,
+    *,
+    origin_explicitly_unknown: bool = False,
+) -> object:
     label = _field_label(field_item)
     field_key = str(getattr(field_item, "field_key", "") or "")
     origin_ux = None
+    reviewer_origin = field_key == "country.origin_country" and bool(
+        getattr(field_item, "selected_value", "")
+    ) and not origin_explicitly_unknown
     if field_key == "country.origin_country":
         saved = str(
             getattr(field_item, "selected_value", "")
@@ -240,22 +253,40 @@ def _missing_card(job_id: str, field_item: object) -> object:
                 hx_swap="none",
             ),
             P(
-                t("flow.diffs_origin_saved") if saved else "",
+                (
+                    t("flow.diffs_origin_unknown_saved")
+                    if origin_explicitly_unknown
+                    else t("flow.diffs_origin_saved")
+                    if saved
+                    else ""
+                ),
                 cls="flow-muted",
                 style="margin:8px 0 0",
                 id="flow-diffs-origin-status",
+            ),
+            Button(
+                t("flow.diffs_origin_unknown_action"),
+                type="button",
+                cls="flow-btn flow-btn-secondary",
+                style="margin-top:8px",
+                hx_post=f"/batch/flow/{job_id}/diffs/origin/unknown",
+                hx_target="#flow-diffs-origin-status",
+                hx_swap="none",
+                **flow_click_only_attrs(),
             ),
             cls="flow-pad",
             style="padding-top:0",
         )
     return Div(
         Div(
-            flow_badge(f"{t('flow.diffs_missing_badge')} · {label}", "err"),
-            Strong(_fill_flow_template("flow.diffs_missing_title", field=label)),
+            flow_badge(label if reviewer_origin else f"{t('flow.diffs_missing_badge')} · {label}",
+                       "warn" if reviewer_origin else "err"),
+            Strong(t("flow.diffs_reviewer_origin_title") if reviewer_origin
+                   else _fill_flow_template("flow.diffs_missing_title", field=label)),
             cls="flow-conflict-h",
         ),
         P(
-            t(_missing_note_key(field_item)),
+            t("flow.diffs_reviewer_origin_note" if reviewer_origin else _missing_note_key(field_item)),
             cls="flow-pad",
             style="padding-top:0;margin:0",
         ),
@@ -266,6 +297,9 @@ def _missing_card(job_id: str, field_item: object) -> object:
 
 
 def _missing_note_key(field_item: object) -> str:
+    reason = getattr(field_item, "review_reason", "")
+    if reason in {"origin_evidence_truncated", "invoice_extraction_incomplete"}:
+        return f"flow.diffs_{reason}"
     field_key = str(getattr(field_item, "field_key", "") or "")
     return {
         "invoice.total_amount": "flow.diffs_missing_note_invoice",
@@ -343,7 +377,11 @@ def _is_displayed_missing(field_item: object) -> bool:
     return bool(getattr(field_item, "required", True))
 
 
-def _missing_field_blocks_draft(field_item: object) -> bool:
+def _missing_field_blocks_draft(
+    field_item: object,
+    *,
+    origin_explicitly_unknown: bool = False,
+) -> bool:
     """Return whether a missing diffs card must be filled before To-draft."""
 
     status = str(getattr(field_item, "status", "") or "")
@@ -353,6 +391,8 @@ def _missing_field_blocks_draft(field_item: object) -> bool:
         return False
     key = str(getattr(field_item, "field_key", "") or "")
     if key in DRAFT_DEFERRED_MISSING_FIELD_KEYS:
+        return False
+    if key == "country.origin_country" and origin_explicitly_unknown:
         return False
     if str(getattr(field_item, "selected_value", "") or "").strip():
         return False
@@ -364,6 +404,8 @@ def _missing_field_blocks_draft(field_item: object) -> bool:
 def _unresolved_diff_fields(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+    *,
+    origin_explicitly_unknown: bool = False,
 ) -> list[object]:
     """Return mismatch/missing/unknown items that still need a reviewer choice."""
 
@@ -378,7 +420,13 @@ def _unresolved_diff_fields(
         f
         for f in mismatches
         if not str(getattr(f, "selected_value", "") or "").strip()
-    ] + [f for f in fields if _missing_field_blocks_draft(f)] + pending_unknown
+    ] + [
+        f
+        for f in fields
+        if _missing_field_blocks_draft(
+            f, origin_explicitly_unknown=origin_explicitly_unknown
+        )
+    ] + pending_unknown
 
 
 def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:
@@ -421,6 +469,7 @@ def origin_pick_status_partial(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
+    origin_explicitly_unknown: bool = False,
     message: str | None = None,
 ) -> str:
     """Return top-level OOB nodes that refresh origin status and the footer.
@@ -433,13 +482,24 @@ def origin_pick_status_partial(
 
     footer = Div(
         _diffs_footer_bar(
-            job_id, _unresolved_diff_fields(matrix, unknown_documents)
+            job_id,
+            _unresolved_diff_fields(
+                matrix,
+                unknown_documents,
+                origin_explicitly_unknown=origin_explicitly_unknown,
+            ),
         ),
         id="flow-diffs-footer",
         hx_swap_oob="outerHTML",
     )
     status = P(
-        message if message is not None else t("flow.diffs_origin_saved"),
+        (
+            message
+            if message is not None
+            else t("flow.diffs_origin_unknown_saved")
+            if origin_explicitly_unknown
+            else t("flow.diffs_origin_saved")
+        ),
         cls="flow-muted",
         style="margin:8px 0 0",
         id="flow-diffs-origin-status",
@@ -453,6 +513,8 @@ def render_flow_diffs_body(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     error_message: str = "",
+    *,
+    origin_explicitly_unknown: bool = False,
 ) -> object:
     """Render the diffs questions partial (conflict cards, matched list).
 
@@ -522,7 +584,14 @@ def render_flow_diffs_body(
                 for card in unknown_documents
             ),
             *(_conflict_card(job_id, field_item) for field_item in mismatches),
-            *(_missing_card(job_id, field_item) for field_item in missing),
+            *(
+                _missing_card(
+                    job_id,
+                    field_item,
+                    origin_explicitly_unknown=origin_explicitly_unknown,
+                )
+                for field_item in missing
+            ),
             matched_section,
             cls="flow-stack",
         ),
@@ -542,11 +611,16 @@ def render_flow_diffs_footer(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
+    origin_explicitly_unknown: bool = False,
     oob: bool = False,
 ) -> object:
     """Render the Diffs footer as a sibling of ``#flow-diffs-body``."""
 
-    unresolved = _unresolved_diff_fields(matrix, unknown_documents)
+    unresolved = _unresolved_diff_fields(
+        matrix,
+        unknown_documents,
+        origin_explicitly_unknown=origin_explicitly_unknown,
+    )
     attrs: dict[str, object] = {"id": "flow-diffs-footer"}
     if oob:
         attrs["hx_swap_oob"] = "outerHTML"
@@ -558,6 +632,7 @@ def render_flow_diffs_pick_html(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
+    origin_explicitly_unknown: bool = False,
     error_message: str = "",
 ) -> str:
     """Return OOB footer and error nodes; leave the questions in the browser.
@@ -575,7 +650,11 @@ def render_flow_diffs_pick_html(
     )
     return to_xml(
         render_flow_diffs_footer(
-            job_id, matrix, unknown_documents, oob=True
+            job_id,
+            matrix,
+            unknown_documents,
+            origin_explicitly_unknown=origin_explicitly_unknown,
+            oob=True,
         )
     ) + to_xml(error)
 
@@ -584,6 +663,8 @@ def render_flow_diffs_page(
     job_id: str,
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+    *,
+    origin_explicitly_unknown: bool = False,
 ) -> object:
     """Render the full diffs screen (screen 3).
 
@@ -600,8 +681,18 @@ def render_flow_diffs_page(
         flow_styles(),
         flow_meta_bar(packet_label=flow_packet_label(job_id=job_id)),
         flow_stepper("diffs"),
-        render_flow_diffs_body(job_id, matrix, unknown_documents),
-        render_flow_diffs_footer(job_id, matrix, unknown_documents),
+        render_flow_diffs_body(
+            job_id,
+            matrix,
+            unknown_documents,
+            origin_explicitly_unknown=origin_explicitly_unknown,
+        ),
+        render_flow_diffs_footer(
+            job_id,
+            matrix,
+            unknown_documents,
+            origin_explicitly_unknown=origin_explicitly_unknown,
+        ),
         flow_busy_overlay(),
         id="flow-root",
         **flow_root_guard_attrs(),
