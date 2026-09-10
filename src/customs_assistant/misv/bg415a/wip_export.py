@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from lxml import etree
@@ -27,7 +27,7 @@ from customs_assistant.misv.bg415a.job_adapter import (
     build_bg415a_metadata_profile_payload_for_job,
     effective_document_bundle_for_job,
 )
-from customs_assistant.misv.bg415a.mapper import map_batch_to_bg415a_draft_declaration
+from customs_assistant.misv.bg415a.mapper import _decimal_value, map_batch_to_bg415a_draft_declaration
 from customs_assistant.misv.bg415a.metadata_profile import load_bg415a_metadata_profile
 from customs_assistant.misv.bg415a.models import Bg415ADocumentGroupType, Bg415APartyRole
 from customs_assistant.misv.bg415a.xml_writer import (
@@ -706,31 +706,17 @@ def _currency_key(value: str | None) -> str | None:
 
 
 def _sum_decimals(values: Iterable[Decimal | None]) -> Decimal | None:
-    present = [value for value in values if value is not None]
-    if not present:
+    present = list(values)
+    if not present or any(value is None for value in present):
         return None
-    return sum(present, Decimal("0"))
+    return sum((value for value in present if value is not None), Decimal("0"))
 
 
 def _as_decimal(value: object | None) -> Decimal | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, Decimal):
-        return value
     if isinstance(value, bool):
         return None
-    if isinstance(value, int):
-        return Decimal(value)
-    if isinstance(value, float):
-        return Decimal(str(value))
-    text = str(value).strip().replace("\u00a0", " ").replace(",", ".")
-    if not text:
-        return None
-    token = text.split()[0]
-    try:
-        return Decimal(token)
-    except InvalidOperation:
-        return None
+    parsed = _decimal_value(value)
+    return parsed if parsed is not None and parsed.is_finite() else None
 
 
 def _decimal_text(value: object | None) -> str | None:

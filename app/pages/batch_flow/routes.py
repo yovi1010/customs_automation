@@ -1369,22 +1369,22 @@ def _declaration_context(job: BatchJob) -> tuple[object, dict[str, str], dict[st
         build_bg415a_mapping_context_for_job,
         build_bg415a_metadata_profile_payload_for_job,
     )
+    from customs_assistant.misv.bg415a.wip_export import (
+        build_work_in_progress_bg415a_xml,
+        current_draft_xml_lines,
+        job_has_draft_lines,
+    )
 
+    current_lines = current_draft_xml_lines(job)
     readiness_check = check_bg415a_draft_export_readiness(
         batch_id=job.job_id,
-        lines=job.normalized_declaration_lines or None,
-        metadata_profile_data=build_bg415a_metadata_profile_payload_for_job(job),
-        mapping_context=build_bg415a_mapping_context_for_job(job),
+        lines=current_lines or None,
+        metadata_profile_data=build_bg415a_metadata_profile_payload_for_job(job, lines=current_lines),
+        mapping_context=build_bg415a_mapping_context_for_job(job, lines=current_lines),
     )
     xml_values: dict[str, str] = {}
-    declaration = readiness_check.mapping_result.declaration
-    if declaration is not None:
-        from customs_assistant.misv.bg415a.xml_writer import write_bg415a_draft_xml
-
-        try:
-            xml_values = xml_path_values(write_bg415a_draft_xml(declaration))
-        except (ValueError, TypeError):
-            xml_values = {}
+    if job_has_draft_lines(job):
+        xml_values = xml_path_values(build_work_in_progress_bg415a_xml(job).xml_bytes)
     return readiness_check, xml_values, build_bg415a_field_source_records(job)
 
 

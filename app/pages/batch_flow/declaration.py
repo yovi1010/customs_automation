@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -66,7 +67,7 @@ _SECTION_PREFIXES: tuple[tuple[str, str], ...] = (
     ("BG415A", "flow.decl_section_message"),
 )
 
-FieldStatus = str  # "packet" | "user" | "generated" | "missing" | "optional_empty"
+FieldStatus = str  # packet, user, generated, template, classification, profile, missing, optional_empty
 
 
 @dataclass(frozen=True)
@@ -143,14 +144,15 @@ def state_form_values(state: object) -> dict[str, str]:
 
 
 def xml_path_values(xml_bytes: bytes | None) -> dict[str, str]:
-    """Extract first-occurrence text per element path from draft XML.
+    """Extract catalog paths and indexed goods-item paths from draft XML.
 
     Args:
         xml_bytes: Serialized BG415A draft XML, or None when mapping failed.
 
     Returns:
-        Mapping of slash-joined element paths (rooted at ``BG415A``) to the
-        first non-empty text value found at that path.
+        Catalog paths rooted at ``BG415A``, including the non-element CUSDEC
+        group. Goods items also have one-based indexed paths; unindexed aliases
+        retain the first available item value. Additional procedures are joined.
     """
 
     if not xml_bytes:
@@ -165,18 +167,76 @@ def xml_path_values(xml_bytes: bytes | None) -> dict[str, str]:
     def _strip(tag: str) -> str:
         return tag.split("}", 1)[-1]
 
+    item_number = 0
+
     def walk(element: ET.Element, path: str) -> None:
+        nonlocal item_number
+        tag = _strip(element.tag)
+        if tag == "GOODITEM":
+            item_number += 1
+            path = f"{path}[{item_number}]"
         text = (element.text or "").strip()
-        if text and path not in values:
-            values[path] = text
+        if text:
+            values[path] = " ".join(filter(None, (values.get(path), text))) if tag == "additionalProcedure" else text
+            # Keep the historical first-item lookup for existing callers.
+            values.setdefault(re.sub(r"GOODITEM\[\d+\]", "GOODITEM", path), text)
         for child in element:
-            walk(child, f"{path}/{_strip(child.tag)}")
+            child_tag = _strip(child.tag)
+            prefix = path
+            if path == "BG415A" and child_tag in {
+                "GOODSSHIPMENT",
+                "DECLARANT",
+                "EXPORTER",
+                "REPRESENTATIVE",
+                "LODGINGOFFICE",
+            }:
+                prefix += "/CUSDEC"
+            walk(child, f"{prefix}/{child_tag}")
 
     walk(root, _strip(root.tag))
     return values
 
 
 def build_declaration_field_views(
+    catalog: tuple[object, ...],
+    *,
+    xml_values: dict[str, str],
+    field_sources: dict[str, object],
+    reviewer_edited_paths: frozenset[str] = frozenset(),
+) -> list[tuple[str, list[DeclarationFieldView]]]:
+    """Build ordered sections, preserving every goods item in the current draft."""
+    sections = _build_declaration_field_views(
+        catalog,
+        xml_values=xml_values,
+        field_sources=field_sources,
+        reviewer_edited_paths=reviewer_edited_paths,
+    )
+    numbers = sorted({int(m.group(1)) for path in xml_values if (m := re.search(r"GOODITEM\[(\d+)\]", path))})
+    if not numbers:
+        return sections
+    result: list[tuple[str, list[DeclarationFieldView]]] = []
+    item_catalog = tuple(entry for entry in catalog if "/GOODITEM/" in str(getattr(entry, "xml_path", "")))
+    for key, views in sections:
+        if key != "flow.decl_section_gooditem":
+            result.append((key, views))
+            continue
+        for number in numbers:
+            marker = f"GOODITEM[{number}]"
+            item_values = {
+                path.replace(marker, "GOODITEM"): value for path, value in xml_values.items() if marker + "/" in path
+            }
+            item_sections = _build_declaration_field_views(
+                item_catalog,
+                xml_values=item_values,
+                field_sources=field_sources,
+                reviewer_edited_paths=reviewer_edited_paths,
+            )
+            for _, item_views in item_sections:
+                result.append((f"{key}:{number}", item_views))
+    return result
+
+
+def _build_declaration_field_views(
     catalog: tuple[object, ...],
     *,
     xml_values: dict[str, str],
@@ -206,16 +266,36 @@ def build_declaration_field_views(
         record_value = str(getattr(record, "value", "") or "") if record else ""
         record_category = str(getattr(record, "source_category", "") or "")
         value = xml_values.get(xml_path, "") or record_value
-        required = bool(
-            getattr(entry, "workbook_required", False)
-            or getattr(entry, "xsd_required", False)
-        )
+        required = bool(getattr(entry, "workbook_required", False) or getattr(entry, "xsd_required", False))
+        if getattr(entry, "draft_status", "supported") == "out_of_scope":
+            required = False
         if xml_path in reviewer_edited_paths and value:
             status: FieldStatus = "user"
         elif record_category == "reviewer_input" and value:
             status = "user"
-        elif value and record_category in {"generated", "procedure_template"}:
+        elif (value and record_category in {"generated", "procedure_template"}) or (
+            value
+            and (
+                xml_path in {"BG415A/preparationDateAndTime", "BG415A/MessageType", "BG415A/DECHEA/TotalNumberOfItems"}
+                or xml_path.endswith("/GoodsItemNo")
+            )
+        ):
             status = "generated"
+        elif value and (
+            "/Procedure/" in xml_path
+            or xml_path
+            in {
+                "BG415A/TestIndicator",
+                "BG415A/DECHEA/DeclarationCode",
+                "BG415A/DECHEA/DeclarationType",
+                "BG415A/DECHEA/AddDeclarationType",
+            }
+        ):
+            status = "template"
+        elif value and "/CommodityCode/" in xml_path:
+            status = "classification"
+        elif value and record_category == "profile":
+            status = "profile"
         elif value:
             status = "packet"
         elif required:
@@ -223,11 +303,7 @@ def build_declaration_field_views(
         else:
             status = "optional_empty"
         section_key = next(
-            (
-                title_key
-                for prefix, title_key in _SECTION_PREFIXES
-                if xml_path.startswith(prefix)
-            ),
+            (title_key for prefix, title_key in _SECTION_PREFIXES if xml_path.startswith(prefix)),
             "flow.decl_section_message",
         )
         if section_key not in sections:
@@ -250,8 +326,8 @@ def build_declaration_field_views(
 def _status_badge(view: DeclarationFieldView) -> object:
     if view.status == "user":
         return flow_badge(t("flow.decl_status_user"), "info")
-    if view.status == "generated":
-        return flow_badge(t("flow.decl_status_generated"), "muted")
+    if view.status in {"generated", "template", "classification", "profile"}:
+        return flow_badge(t(f"flow.decl_status_{view.status}"), "muted")
     if view.status == "packet":
         return flow_badge(t("flow.decl_status_packet"), "ok")
     if view.status == "missing":
@@ -288,6 +364,9 @@ def _field_row(job_id: str, view: DeclarationFieldView) -> object:
         Div(
             Div(view.display_name, style="font-weight:600;color:#0F172A"),
             Div(view.xml_path, cls="flow-muted flow-mono", style="font-size:11px"),
+            Div(t("flow.decl_shared_procedure"), cls="flow-muted")
+            if view.form_key and "/Procedure/" in view.xml_path
+            else None,
         ),
         value_cell,
         _status_badge(view),
@@ -315,7 +394,11 @@ def render_declaration_body(
     for section_key, views in sections:
         children.append(
             Div(
-                Div(t(section_key), cls="flow-label", style="margin-bottom:4px"),
+                Div(
+                    t(section_key.split(":")[0]) + (" " + section_key.split(":")[1] if ":" in section_key else ""),
+                    cls="flow-label",
+                    style="margin-bottom:4px",
+                ),
                 *(_field_row(job_id, view) for view in views),
                 cls="flow-card flow-pad",
             )
