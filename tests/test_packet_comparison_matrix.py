@@ -136,7 +136,6 @@ def _field(matrix: PacketComparisonMatrix, field_key: str):
 _EXPERT_CHECKLIST_KEYS = (
     "party.seller",
     "party.buyer",
-    "goods.description",
     "transport.vessel_or_vehicle",
     "incoterm.code",
     "invoice.total_amount",
@@ -163,8 +162,8 @@ def test_matrix_line_scoped_goods_descriptions_count_as_the_checklist_field() ->
 
     matrix = build_packet_comparison_matrix(bundle)
 
-    field = _field(matrix, "goods.description")
-    assert field.status == ComparisonFieldStatus.MATCH
+    field = _field(matrix, f"goods-line:{bundle.declaration_facts.goods.lines[0].line_id}:description")
+    assert field.status == ComparisonFieldStatus.NOT_CHECKED
     assert field.agreed_value
 
 
@@ -361,8 +360,8 @@ def test_matrix_description_variants_stay_matched_without_semantic_issue() -> No
 
     matrix = build_packet_comparison_matrix(bundle)
 
-    field = _field(matrix, "goods.description")
-    assert field.status == ComparisonFieldStatus.MATCH
+    field = _field(matrix, f"goods-line:{line.line_id}:description")
+    assert field.status == ComparisonFieldStatus.NOT_CHECKED
 
 
 def test_matrix_json_round_trip() -> None:
@@ -435,7 +434,7 @@ def test_matrix_money_string_is_not_an_agreed_goods_description() -> None:
     bundle = _happy_bundle()
     _attach_fact(bundle, "synthetic_invoice.pdf", "goods.description", "25.712,50 EUR")
 
-    field = _field(build_packet_comparison_matrix(bundle), "goods.description")
+    field = _field(build_packet_comparison_matrix(bundle), f"goods-line:{bundle.declaration_facts.goods.lines[0].line_id}:description")
 
     assert "25.712" not in (field.agreed_value or "")
     assert all("25.712" not in source.value_text for source in field.sources)
@@ -510,9 +509,9 @@ def test_matrix_ignores_amount_only_goods_description() -> None:
         )
     )
 
-    field = _field(build_packet_comparison_matrix(bundle), "goods.description")
+    field = _field(build_packet_comparison_matrix(bundle), f"goods-line:{bundle.declaration_facts.goods.lines[0].line_id}:description")
 
-    assert field.status == ComparisonFieldStatus.MATCH
+    assert field.status == ComparisonFieldStatus.NOT_CHECKED
     assert "25.712,50" not in (field.agreed_value or "")
     assert "hdpe" in (field.agreed_value or "").casefold() or "resin" in (
         field.agreed_value or ""

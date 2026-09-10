@@ -32,6 +32,8 @@ from customs_assistant.batch.document_intelligence.review_corrections import (
     project_review_corrections_with_outcomes,
 )
 from customs_assistant.batch.document_intelligence.review_state import (
+    _apply_document_inclusion,
+    excluded_document_ids_for_snapshot,
     initialize_packet_review_state,
     project_reviewed_packet,
 )
@@ -207,14 +209,26 @@ def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
     if bundle is None:
         return PacketComparisonMatrix()
     ledger = job.packet_snapshot_ledger
+    evidence_bundle = bundle.model_copy(deep=True)
     if ledger is not None and ledger.snapshots:
         bundle = project_reviewed_packet(bundle, ledger.current_snapshot)
+        _apply_document_inclusion(evidence_bundle, excluded_document_ids_for_snapshot(ledger.current_snapshot))
     consistency_report = PacketConsistencyReviewer().review(bundle)
-    return build_packet_comparison_matrix(
+    matrix = build_packet_comparison_matrix(
         bundle,
         consistency_report=consistency_report,
         selected_values=matrix_selected_values(job),
     )
+    original_fields = {field.field_key: field for field in build_packet_comparison_matrix(
+        evidence_bundle, consistency_report=consistency_report).fields}
+    for field in matrix.fields:
+        original = original_fields.get(field.field_key)
+        if original is not None and original.sources:
+            # A reviewer correction must never rewrite what a document said.
+            field.sources = original.sources
+            if field.status == "mismatch" and original.options:
+                field.options = original.options
+    return matrix
 
 
 def matrix_selected_values(job: BatchJob) -> dict[str, str]:
@@ -232,6 +246,10 @@ def matrix_selected_values(job: BatchJob) -> dict[str, str]:
         return {}
     selected: dict[str, str] = {}
     for command in log.commands:
+        if (command.command_type is ReviewCommandType.EDIT_GOODS_ROW
+                and str(command.field_key or "").startswith("goods-line:")
+                and command.after_value is not None):
+            selected[command.field_key] = command.after_value
         if (
             command.command_type is ReviewCommandType.CORRECT_FACT
             and command.target_id in COMPARISON_FIELD_KEYS
@@ -313,7 +331,9 @@ def apply_diff_value_pick(
         ValueError: When the field key is not a supported comparison field.
     """
 
-    if field_key not in COMPARISON_FIELD_KEYS:
+    row_target = ["goods-line", *field_key.removeprefix("goods-line:").rsplit(":", 1)] if field_key.startswith("goods-line:") else []
+    row_attributes = {"description", "quantity", "unit", "unit_price", "line_value", "currency", "package_count", "net_mass", "gross_mass"}
+    if field_key not in COMPARISON_FIELD_KEYS and not (len(row_target) == 3 and row_target[2] in row_attributes):
         raise ValueError(f"Unsupported comparison field key: {field_key}")
     if not value.strip():
         raise ValueError("A picked value must not be empty.")
@@ -326,6 +346,14 @@ def apply_diff_value_pick(
     expected_revision = log.revision if log is not None else 0
     pick_digest = hashlib.sha256(value.strip().encode("utf-8")).hexdigest()[:16]
     snapshot = job.packet_snapshot_ledger.current_snapshot
+    if row_target:
+        return append_packet_review_command(
+            job, actor_id=actor_id, expected_revision=expected_revision,
+            command_type=ReviewCommandType.EDIT_GOODS_ROW, target_id=row_target[1],
+            field_key=field_key, after_value=value.strip(),
+            reason=reason, idempotency_key=f"diff_pick:{field_key}:{pick_digest}:r{expected_revision}",
+            **{row_target[2]: value.strip()},
+        )
     if field_key == "goods.description":
         if len(snapshot.reviewed_rows) != 1:
             raise ValueError(

@@ -10,10 +10,11 @@ official TARIC API.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Protocol
 
 from customs_assistant.batch.duty_treatment import (
@@ -24,6 +25,10 @@ from customs_assistant.batch.duty_treatment import (
     customs_union_duty_lookup_country,
     eu_origin_no_import_duty_allowed,
     resolve_duty_treatment,
+)
+from customs_assistant.batch.taric_enrichment import (
+    DeclarationTaricLineContext,
+    build_declaration_taric_enrichment,
 )
 from customs_assistant.core.duty_service import (
     TaricConditionEvidenceInput,
@@ -178,7 +183,7 @@ def parse_duty_percent(raw: str) -> float | None:
         rate = float(cleaned)
     except ValueError as exc:
         raise ValueError("invalid_duty_percent") from exc
-    if rate < 0:
+    if not math.isfinite(rate) or rate < 0:
         raise ValueError("invalid_duty_percent")
     return rate
 
@@ -208,16 +213,20 @@ def recalculate_line_duty_amount(item: ProcessedLineItem) -> None:
         item.duty_amount = float(item.duty_amount_override)
         return
     rate = item.duty_rate
-    if rate is None or float(rate) < 0:
+    if rate is None or not math.isfinite(float(rate)) or float(rate) < 0:
         item.duty_amount = None
         return
     duty_base = item.customs_value
     if duty_base is None and str(item.currency or "").upper() == "EUR":
         duty_base = item.invoice_value
-    if duty_base is None:
+    if duty_base is None or not math.isfinite(float(duty_base)) or float(duty_base) < 0:
         item.duty_amount = None
         return
-    item.duty_amount = round(float(duty_base) * float(rate) / 100, 2)
+    item.duty_amount = float(
+        (Decimal(str(duty_base)) * Decimal(str(rate)) / Decimal("100")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP,
+        )
+    )
 
 
 def apply_manual_duty_percent(item: ProcessedLineItem, percent: float | None) -> None:
@@ -246,6 +255,7 @@ def invalidate_line_duty(item: ProcessedLineItem) -> None:
     """Invalidate calculated duty while retaining attributable manual amounts."""
 
     item._duty_refresh_generation += 1
+    item.duty_taric_snapshot = None
     if item.duty_rate_override is None:
         apply_looked_up_duty_rate(item, None)
         item.duty_measure_source = None
@@ -292,6 +302,7 @@ def apply_looked_up_duty_rate(item: ProcessedLineItem, rate: float | None) -> No
 def _mark_duty_lookup_unavailable(item: ProcessedLineItem) -> None:
     """Record that official TARIC duty could not be retrieved for this line."""
 
+    item.duty_taric_snapshot = None
     if _TARIC_DUTY_MISSING_KEY not in item.missing_information:
         item.missing_information.append(_TARIC_DUTY_MISSING_KEY)
     if _RETRY_TARIC_WARNING not in item.regulatory_warnings:
@@ -434,6 +445,18 @@ async def refresh_line_duty_from_taric(
         _mark_duty_lookup_unavailable(item)
         return result
     _clear_duty_lookup_unavailable(item)
+
+    if regulatory_context is not None:
+        line_context = regulatory_context.model_copy(update={"origin_country": origin_country})
+        item.duty_taric_snapshot = build_declaration_taric_enrichment(
+            DeclarationTaricLineContext(
+                line_id=item.line_id or str(item.line_number), taric_code=taric_code,
+                regulatory_context=line_context, duty_treatment_country=lookup_country,
+                classification_approved=item.classification_candidate_confirmed,
+                condition_evidence=list(result.measure_evaluation.condition_evidence)
+                if result.measure_evaluation is not None else [],
+            ), result,
+        )
 
     missing_context = regulatory_context.missing_required_inputs() if regulatory_context is not None else []
     unresolved = result.lookup_outcome == TaricDutyLookupOutcome.CONDITIONAL_MEASURE or bool(missing_context)

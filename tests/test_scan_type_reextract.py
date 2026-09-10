@@ -247,7 +247,7 @@ def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
         owner_id="owner-1",
         document_bundle=bundle,
     )
-    called: list[tuple[str, str]] = []
+    called: list[tuple[str, str, bool]] = []
 
     async def fake_enrich(**kwargs):
         override = kwargs.get("document_type_override")
@@ -255,6 +255,7 @@ def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
             (
                 str(kwargs.get("filename") or ""),
                 getattr(override, "value", str(override or "")),
+                bool(kwargs.get("document_type_locked")),
             )
         )
         return kwargs["base_bundle"]
@@ -291,7 +292,7 @@ def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
             overlays={unknown.document_id: "certificate_of_origin"},
         )
     )
-    assert called == [(unknown.filename, DocumentType.CERTIFICATE_OF_ORIGIN.value)]
+    assert called == [(unknown.filename, DocumentType.CERTIFICATE_OF_ORIGIN.value, True)]
 
 
 def test_scan_continue_without_changes_redirects_to_diffs(monkeypatch) -> None:
@@ -370,3 +371,142 @@ def test_scan_continue_filename_coo_hint_does_not_reextract(monkeypatch) -> None
     assert 'id="flow-diffs-body"' in response.text
     assert "The agent is reading" not in response.text
     assert "Extracting facts" not in response.text
+
+
+def test_scan_continue_merges_posted_type_override_before_reextract(monkeypatch) -> None:
+    """Continue must persist visible Scan selects before checking for re-extract."""
+
+    import app.main as app_main
+    from app.pages.batch_flow import routes as flow_routes
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    bundle, unknown = _unknown_last_document(
+        fixture.document_bundle.model_copy(deep=True)
+    )
+    files = [{"id": 42, "filename": unknown.filename, "is_primary": False}]
+    job = BatchJob(
+        job_id="flow-scan-continue-posted-type",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=bundle,
+        document_validation_report=fixture.validation_report,
+    )
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(flow_routes, "_changed_file_ids_missing_ocr", lambda *_args: False)
+    monkeypatch.setattr(flow_routes, "_run_scan_type_reextract", lambda *_args: None)
+    flow_routes._scan_reextract_state.pop(job.job_id, None)
+    try:
+        with TestClient(app_main.app) as client:
+            job = bind_job_to_client(client, job)
+            processor.jobs[job.job_id] = job
+            response = client.post(
+                f"/batch/flow/{job.job_id}/scan/continue",
+                data={"next": "diffs", "document_type_42": "other"},
+            )
+    finally:
+        flow_routes._scan_reextract_state.pop(job.job_id, None)
+
+    saved = processor.jobs[job.job_id]
+    log = saved.packet_review_command_log
+    assert response.status_code == 200
+    assert log is not None
+    assert any(
+        command.command_type is ReviewCommandType.RECLASSIFY_DOCUMENT
+        and command.target_id == unknown.document_id
+        and command.after_value == "other"
+        for command in log.commands
+    )
+
+
+def test_scan_continue_demotes_posted_nonprimary_commercial_invoice(
+    monkeypatch,
+) -> None:
+    """A reviewer cannot create a second main commercial invoice from Scan."""
+
+    import app.main as app_main
+    from app.pages.batch_flow import routes as flow_routes
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    bundle, unknown = _unknown_last_document(
+        fixture.document_bundle.model_copy(deep=True)
+    )
+    files = [{"id": 42, "filename": unknown.filename, "is_primary": False}]
+    job = BatchJob(
+        job_id="flow-scan-continue-secondary-invoice",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=bundle,
+        document_validation_report=fixture.validation_report,
+    )
+
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(flow_routes, "_changed_file_ids_missing_ocr", lambda *_args: False)
+    monkeypatch.setattr(flow_routes, "_run_scan_type_reextract", lambda *_args: None)
+    flow_routes._scan_reextract_state.pop(job.job_id, None)
+    try:
+        with TestClient(app_main.app) as client:
+            job = bind_job_to_client(client, job)
+            processor.jobs[job.job_id] = job
+            response = client.post(
+                f"/batch/flow/{job.job_id}/scan/continue",
+                data={"next": "diffs", "document_type_42": "commercial_invoice"},
+            )
+    finally:
+        flow_routes._scan_reextract_state.pop(job.job_id, None)
+
+    log = processor.jobs[job.job_id].packet_review_command_log
+    assert response.status_code == 200
+    assert log is not None
+    assert any(
+        command.command_type is ReviewCommandType.RECLASSIFY_DOCUMENT
+        and command.target_id == unknown.document_id
+        and command.after_value == DocumentType.SERVICE_INVOICE.value
+        for command in log.commands
+    )
+
+
+def test_scan_continue_blocks_posted_unknown_type(monkeypatch) -> None:
+    """Unknown remains a blocking placeholder on post-extraction Continue."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+
+    processor = BatchProcessor()
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    bundle, unknown = _unknown_last_document(
+        fixture.document_bundle.model_copy(deep=True)
+    )
+    job = BatchJob(
+        job_id="flow-scan-continue-unknown",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=bundle,
+        document_validation_report=fixture.validation_report,
+    )
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        response = client.post(
+            f"/batch/flow/{job.job_id}/scan/continue",
+            data={"next": "diffs", "document_type_42": "unknown"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers.get("HX-Retarget") == "#flow-root"
+    assert processor.jobs[job.job_id].packet_review_command_log is None

@@ -27,7 +27,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     compute_invalidation,
     invalidate_for_snapshot_change,
 )
-from customs_assistant.batch.models import BatchJob
+from customs_assistant.batch.models import BatchJob, JobStatus
 from customs_assistant.core.observations import ExactCustomsNumber
 
 HASH = "a" * 64
@@ -279,6 +279,45 @@ def test_vertical_description_correction_never_exposes_old_results_as_current() 
     assert DerivedArtifactKind.XML in stale_kinds
     assert DerivedArtifactKind.ORIGIN not in stale_kinds
     assert DerivedArtifactKind.VALUATION not in stale_kinds
+
+
+def test_restore_failed_draft_inputs_preserves_source_code_and_gross_mass() -> None:
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snapshot-restore-1",
+        packet_id="packet-restore-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": HASH},
+        command_log_position=0,
+        reviewed_values={"classification.line-1.document_hs_code": "39012090"},
+        reviewed_rows=(
+            ReviewedGoodsRow(
+                line_id="line-1",
+                description="HDPE pipe",
+                currency="EUR",
+                gross_mass="23.923,00 KGS",
+            ),
+        ),
+        actor_id="reviewer",
+        created_at=datetime(2026, 9, 10, tzinfo=UTC),
+    )
+    job = BatchJob(
+        job_id="packet-restore-1",
+        owner_id="owner-1",
+        status=JobStatus.AWAITING_REVIEW,
+        packet_snapshot_ledger=PacketSnapshotLedger(
+            packet_id="packet-restore-1",
+            owner_id="owner-1",
+            snapshots=(snapshot,),
+        ),
+        error="candidate rows disappeared",
+    )
+
+    job.restore_failed_draft_inputs()
+
+    assert len(job.items) == 1
+    assert job.items[0].gross_mass == "23.923,00 KGS"
+    assert job.items[0].taric_code == "39012090"
 
 
 def test_vertical_origin_correction_makes_prior_taric_ntm_artifact_stale() -> None:

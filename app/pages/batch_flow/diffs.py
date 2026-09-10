@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
 
-from fasthtml.common import H1, A, Button, Details, Div, Input, Label, P, Span, Strong, Summary
+from fasthtml.common import H1, A, Button, Details, Div, Form, Input, Label, P, Span, Strong, Summary
 from fasthtml.core import to_xml
 
 from app.i18n import get_lang, t
@@ -24,7 +25,6 @@ from app.pages.batch_flow.ui import (
     flow_stepper,
     flow_styles,
 )
-
 
 # Seller/buyer can be typed on the draft; missing cards stay visible.
 DRAFT_DEFERRED_MISSING_FIELD_KEYS: frozenset[str] = frozenset(
@@ -71,7 +71,11 @@ def _source_card(source: object) -> object:
     suggested = bool(getattr(source, "suggested", False))
     return Div(
         Div(
-            f"{source_filename(raw_name)}{page_suffix}",
+            A(f"{source_filename(raw_name)}{page_suffix}",
+              href=f"/batch/flow/file/{source.source_file_id}/preview",
+              hx_get=f"/batch/flow/file/{source.source_file_id}/preview",
+              hx_target="#flow-modal", hx_swap="innerHTML", role="button", tabindex="0")
+            if getattr(source, "source_file_id", "") else f"{source_filename(raw_name)}{page_suffix}",
             cls="doc",
         ),
         Div(humanize_fact_value(getattr(source, "value_text", "")) or "—", cls="val"),
@@ -91,7 +95,7 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
     value_text = humanize_fact_value(getattr(option, "value_text", ""))
     selected = humanize_fact_value(getattr(field_item, "selected_value", "")) == value_text
     suggested = bool(getattr(option, "suggested", False))
-    source_docs = ", ".join(getattr(option, "source_documents", ()) or ())
+    source_docs = ", ".join(source_filename(d) for d in (getattr(option, "source_documents", ()) or ()))
     source_line = source_docs
     if suggested:
         source_line = f"{source_docs} · {t('flow.diffs_suggested')}"
@@ -103,7 +107,6 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
         "hx_post": f"/batch/flow/{job_id}/diffs/pick",
         "hx_trigger": "change",
         "hx_vals": json.dumps({"field_key": field_key, "value": value_text}),
-        "hx_include": "#flow-origin-country",
         **flow_diffs_body_swap_attrs(),
     }
     if selected:
@@ -128,16 +131,52 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
     )
 
 
+def _manual_value_form(job_id: str, field_item: object) -> object:
+    """Submit an explicit correction through the existing audited pick route."""
+    return Div(Details(
+        Summary(t("flow.diffs_manual_value")),
+        Form(
+            Input(type="hidden", name="field_key", value=getattr(field_item, "field_key", "")),
+            Label(t("flow.diffs_manual_value"), Input(name="value", required=True,
+                  value=getattr(field_item, "selected_value", ""), cls="flow-text")),
+            Button(t("flow.diffs_save_value"), type="submit", cls="flow-btn flow-btn-secondary"),
+            hx_post=f"/batch/flow/{job_id}/diffs/pick",
+            style="display:grid;gap:8px;max-width:440px;margin-top:12px",
+            **flow_diffs_body_swap_attrs(),
+        ),
+        P(t("flow.diffs_unresolved_note"), cls="flow-muted"),
+        cls="flow-pad",
+    ), _decision_status(field_item))
+
+
+def _decision_status(field_item: object, *, oob: bool = False) -> object:
+    key = str(getattr(field_item, "field_key", ""))
+    value = str(getattr(field_item, "selected_value", ""))
+    return Div(
+        P(_fill_flow_template("flow.diffs_decision_saved", value=value), cls="flow-pad") if value else None,
+        id="flow-decision-" + hashlib.sha256(key.encode()).hexdigest()[:16],
+        role="status", **({"hx_swap_oob": "innerHTML"} if oob else {}),
+    )
+
+
 def _conflict_card(job_id: str, field_item: object) -> object:
     label = _field_label(field_item)
     sources = list(getattr(field_item, "sources", ()) or ())
     options = list(getattr(field_item, "options", ()) or ())
     singleton = len(options) <= 1
     role_review = getattr(field_item, "review_reason", "") == "party_role_confirmation"
+    reason = str(getattr(field_item, "review_reason", ""))
+    note_key = {
+        "party_role_confirmation": "flow.diffs_party_role_note",
+        "weight_source_gap": "flow.diffs_weight_source_gap",
+        "weight_mismatch": "flow.diffs_weight_integrity",
+        "weight_scope_mismatch": "flow.diffs_weight_scope",
+        "package_total_mismatch": "flow.diffs_weight_sum",
+    }.get(reason, "flow.diffs_confirm_note" if singleton else "flow.diffs_review_note")
     title_key = "flow.diffs_confirm_title" if singleton or role_review else "flow.diffs_conflict_title"
     note = (
         P(
-            t("flow.diffs_party_role_note" if role_review else "flow.diffs_confirm_note"),
+            t(note_key),
             cls="flow-pad",
             style="padding-top:0;margin:0 0 8px",
         )
@@ -151,8 +190,14 @@ def _conflict_card(job_id: str, field_item: object) -> object:
             cls="flow-conflict-h",
         ),
         note,
-        Div(*(_source_card(source) for source in sources[:3]), cls="flow-compare"),
-        *(_choice_row(job_id, field_item, option) for option in options),
+        *(Div(
+            _choice_row(job_id, field_item, option),
+            Div(*(_source_card(source) for source in sources
+                  if getattr(source, "option_id", "") == getattr(option, "option_id", "")), cls="flow-compare"),
+            cls="flow-diff-option",
+        ) for option in options),
+        Div(*(_source_card(source) for source in sources if not getattr(source, "option_id", "")), cls="flow-compare"),
+        _manual_value_form(job_id, field_item),
         cls="flow-card",
         style="overflow:hidden",
     )
@@ -179,7 +224,7 @@ def _matched_source_label(field_item: object) -> str:
 
 def _matched_row(field_item: object) -> object:
     value = humanize_fact_value(
-        getattr(field_item, "agreed_value", "")
+        getattr(field_item, "selected_value", "") or getattr(field_item, "agreed_value", "")
         or (
             getattr(field_item, "sources")[0].value_text
             if getattr(field_item, "sources", None)
@@ -291,6 +336,7 @@ def _missing_card(
             style="padding-top:0;margin:0",
         ),
         origin_ux,
+        _manual_value_form(job_id, field_item) if field_key != "country.origin_country" else None,
         cls="flow-card",
         style="overflow:hidden",
     )
@@ -530,15 +576,21 @@ def render_flow_diffs_body(
     """
 
     fields = list(getattr(matrix, "fields", ()) or ())
-    mismatches = [f for f in fields if getattr(f, "status", "") == "mismatch"]
-    missing = [f for f in fields if _is_displayed_missing(f)]
-    matched = [f for f in fields if getattr(f, "status", "") == "match"]
+    corrected = [f for f in fields if getattr(f, "selected_value", "")]
+    pending = [f for f in fields if not getattr(f, "selected_value", "")]
+    mismatches = [f for f in pending if getattr(f, "status", "") == "mismatch"]
+    missing = [f for f in pending if _is_displayed_missing(f)]
+    matched = [f for f in pending if getattr(f, "status", "") == "match"]
+    unchecked = [f for f in pending if getattr(f, "status", "") == "not_checked" and getattr(f, "sources", ())]
+    reviews = [f for f in mismatches if getattr(f, "review_reason", "")]
+    difference_count = len(mismatches) - len(reviews)
 
     summary_badges = Div(
         flow_badge(
-            _fill_flow_template("flow.diffs_count_diffs", count=len(mismatches)),
+            _fill_flow_template("flow.diffs_count_diffs", count=difference_count),
             "warn",
         ),
+        flow_badge(_fill_flow_template("flow.diffs_count_review", count=len(reviews)), "warn") if reviews else None,
         flow_badge(
             _fill_flow_template("flow.diffs_count_missing", count=len(missing)),
             "err",
@@ -572,7 +624,7 @@ def render_flow_diffs_body(
         H1(
             _fill_flow_template(
                 "flow.diffs_title",
-                diffs=len(mismatches),
+                diffs=difference_count,
                 missing=len(missing),
             )
         ),
@@ -593,6 +645,21 @@ def render_flow_diffs_body(
                 for field_item in missing
             ),
             matched_section,
+            Details(
+                Summary(t("flow.diffs_corrections_title")),
+                *(Div(Strong(_field_label(f)), P(f.selected_value, cls="flow-mono"),
+                      P(t("flow.diffs_origin_saved")) if f.field_key == "country.origin_country" else None,
+                      Div(*(_source_card(s) for s in f.sources), cls="flow-compare"),
+                      _manual_value_form(job_id, f)) for f in corrected),
+                cls="flow-card flow-pad",
+            ) if corrected else None,
+            Details(
+                Summary(t("flow.diffs_unchecked_title")),
+                P(t("flow.diffs_unchecked_note")),
+                *(Div(Strong(_field_label(f)), Div(*(_source_card(s) for s in f.sources), cls="flow-compare"),
+                      _manual_value_form(job_id, f)) for f in unchecked),
+                cls="flow-card flow-pad",
+            ) if unchecked else None,
             cls="flow-stack",
         ),
         Div(
@@ -603,7 +670,7 @@ def render_flow_diffs_body(
         ),
         cls="flow-stage",
     )
-    return Div(stage, id="flow-diffs-body", **flow_root_guard_attrs())
+    return Div(stage, Div(id="flow-modal"), id="flow-diffs-body", **flow_root_guard_attrs())
 
 
 def render_flow_diffs_footer(
@@ -656,7 +723,9 @@ def render_flow_diffs_pick_html(
             origin_explicitly_unknown=origin_explicitly_unknown,
             oob=True,
         )
-    ) + to_xml(error)
+    ) + to_xml(error) + "".join(to_xml(_decision_status(field, oob=True))
+        for field in getattr(matrix, "fields", ()) if getattr(field, "selected_value", "")
+        and getattr(field, "field_key", "") != "country.origin_country")
 
 
 def render_flow_diffs_page(

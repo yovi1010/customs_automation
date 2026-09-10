@@ -287,6 +287,20 @@ def line_set_snapshot_from_goods_candidates(
     identity so its disappearance remains visible to the cross-stage gate.
     """
 
+    from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+        duplicate_parser_view_groups,
+    )
+
+    # Replay the same source-evidence identity rule for saved packets created
+    # before fusion recognized these parser views. Raw candidates stay intact.
+    redundant_indexes: set[int] = set()
+    for indexes in duplicate_parser_view_groups(candidates):
+        selected = min(indexes, key=lambda index: (
+            -candidates[index].confidence, candidates[index].candidate_id,
+        ))
+        redundant_indexes.update(index for index in indexes if index != selected)
+    candidates = tuple(candidate for index, candidate in enumerate(candidates) if index not in redundant_indexes)
+
     unmatched_line_indexes = set(range(len(declaration_lines)))
     entries: list[LineSetEntry] = []
     for sequence, candidate in enumerate(candidates, start=1):
@@ -314,6 +328,13 @@ def line_set_snapshot_from_goods_candidates(
                 _candidate_measure_signature(other) == candidate_signature for other in candidates
             ) == 1:
                 matched_index = measure_matches[0]
+        if (
+            matched_index is None
+            and len(candidates) == 1
+            and len(declaration_lines) == 1
+            and unmatched_line_indexes == {0}
+        ):
+            matched_index = 0
         if matched_index is not None:
             unmatched_line_indexes.remove(matched_index)
             source_line_id = declaration_lines[matched_index].line_id
@@ -845,6 +866,34 @@ def _authoritative_extraction_candidates(
     candidates = tuple(bundle.invoice_line_extraction.candidates)
     if not candidates:
         return ()
+    coverage = bundle.invoice_line_extraction.coverage
+    by_candidate_id = {
+        candidate.candidate_id: candidate
+        for candidate in candidates
+        if candidate.candidate_id
+    }
+    duplicate_ids = set(coverage.duplicate_candidate_ids)
+    accepted_ids = [
+        candidate_id
+        for candidate_id in coverage.accepted_candidate_ids
+        if candidate_id not in duplicate_ids
+    ]
+    if accepted_ids:
+        accepted = tuple(
+            by_candidate_id[candidate_id]
+            for candidate_id in accepted_ids
+            if candidate_id in by_candidate_id
+        )
+        if accepted:
+            return accepted
+    if duplicate_ids:
+        deduped = tuple(
+            candidate
+            for candidate in candidates
+            if candidate.candidate_id not in duplicate_ids
+        )
+        if deduped:
+            candidates = deduped
     scope_documents = set(bundle.primary_invoice_scope_documents(include_adjustments=False))
     if not scope_documents:
         return candidates

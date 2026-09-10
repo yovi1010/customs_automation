@@ -1329,6 +1329,7 @@ class BatchDecisionPipeline:
             enrichment = enrichment_by_line.get(item.line_id or "")
             if enrichment is None:
                 continue
+            item.duty_taric_snapshot = enrichment.model_copy(deep=True)
             item.measure_risks = list(enrichment.measure_risks)
             item.additional_codes = list(enrichment.additional_codes)
             action_reasons = [
@@ -2840,6 +2841,7 @@ def _processed_item_from_declaration(
         package_count=line.package_count,
         net_mass=line.net_mass,
         gross_mass=line.gross_mass,
+        taric_code=_digits(line.hs_code or "") or None,
         incoterm=_display_incoterm(job),
         origin_country=line.origin_country,
         origin_country_source=(

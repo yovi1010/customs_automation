@@ -558,7 +558,7 @@ def test_scan_classified_cmr_select_is_selected_and_enabled() -> None:
     assert 'value="cmr" selected' in html or 'selected value="cmr"' in html
     assert "/batch/flow/hostalen-1/document/file-145-pages-1/type" in html
     cmr_block = html.split("CMR.pdf", 1)[1].split("</select>", 1)[0]
-    assert "disabled" not in cmr_block
+    assert re.search(r"<select\b[^>]*\sdisabled(?:\s|=|>)", cmr_block) is None
     assert 'value="commercial_invoice" selected' not in cmr_block
 
 
@@ -782,7 +782,8 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
         )
     )
     assert html.find('id="flow-diffs-body"') < html.find('id="flow-diffs-footer"')
-    assert 'hx-include="#flow-origin-country"' in html
+    # A field pick must not submit an unrelated origin edit.
+    assert 'hx-include="#flow-origin-country"' not in html
     to_draft = html.split("To the draft", 1)[0]
     to_draft = to_draft[to_draft.rfind("<button") :]
     assert " disabled" in to_draft or 'disabled="True"' in to_draft
@@ -924,6 +925,23 @@ def test_draft_reviewer_invoice_ref_overrides_extracted_number() -> None:
 
     assert "MANUAL-INV-1" in html
     assert "PAT2024000000118" not in html
+
+
+def test_draft_duty_cell_explains_missing_procedure_in_bulgarian() -> None:
+    """An unresolved procedure is a short reviewer action, not backend prose."""
+    from app.pages.batch_flow.draft import _duty_cell
+    from customs_assistant.core.regulatory_context import TaricRegulatoryContext
+
+    set_lang("bg")
+    item = ProcessedLineItem(
+        line_number=1, taric_code="3901209000", description="Synthetic resin",
+        duty_review_reason="Historical TARIC measure discovery completed, but applicability context is missing.",
+    )
+    job = SimpleNamespace(regulatory_context=TaricRegulatoryContext(), customs_procedure=None)
+    html = to_xml(_duty_cell("synthetic-job", item, job=job))
+    assert "Потвърдете митническия режим" in html
+    assert "Historical TARIC" not in html
+    assert 'value="0"' not in html
 
 
 def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
@@ -2361,8 +2379,10 @@ def test_diffs_footer_has_two_actions_and_collapsed_matches() -> None:
     html = to_xml(render_flow_diffs_page("job-9", matrix))
     assert "<details" in html.lower()
     assert "Matching" in html
-    assert html.count('class="flow-btn flow-btn-primary"') == 1
-    assert html.count('class="flow-btn flow-btn-secondary"') == 1
+    from app.pages.batch_flow.diffs import render_flow_diffs_footer
+    footer_html = to_xml(render_flow_diffs_footer("job-9", matrix))
+    assert footer_html.count('class="flow-btn flow-btn-primary"') == 1
+    assert footer_html.count('class="flow-btn flow-btn-secondary"') == 1
     assert "Continue with flagged differences" not in html
     assert 'id="flow-busy"' in html
     assert 'hx-post="/batch/flow/job-9/proceed"' in html
@@ -2938,6 +2958,7 @@ def test_scan_ready_diffs_reveals_continue() -> None:
     assert " disabled" not in continue_btn
     assert 'hx-trigger="click"' in continue_btn
     assert 'hx-sync="#flow-scan-panel:abort"' in continue_btn
+    assert 'hx-include="#flow-scan-panel select[name^=\'document_type_\']"' in continue_btn
     assert 'id="flow-scan-poller"' not in html
     assert "Documents classified" in html
     assert "flow-extracted-card" in html
@@ -3096,7 +3117,7 @@ def test_scan_filename_hints_avoid_default_invoice_dropdown() -> None:
     assert "flow-type-select" in cmr_block
     assert 'value="cmr" selected' in cmr_block or 'selected value="cmr"' in cmr_block
     assert "/batch/flow/file/2/type" in cmr_block
-    assert "disabled" not in cmr_block.split("<select", 1)[1].split(">", 1)[0]
+    assert re.search(r"<select\b[^>]*\sdisabled(?:\s|=|>)", cmr_block) is None
     helper_block = html.split("custom_import_inv.pdf", 1)[1]
     assert "flow-type-select" in helper_block
     helper_select = helper_block.split("<select", 1)[1].split("</select>", 1)[0]
@@ -3112,7 +3133,10 @@ def test_scan_filename_hints_avoid_default_invoice_dropdown() -> None:
     assert "OCR and analysis" not in unknown_block
     continue_btn = html.split("Continue", 1)[0]
     continue_btn = continue_btn[continue_btn.rfind("<button") :]
-    assert " disabled" in continue_btn or 'disabled="True"' in continue_btn
+    assert 'hx-post="/batch/flow/scan/confirm"' in continue_btn
+    assert " disabled" not in continue_btn
+    assert 'disabled="True"' not in continue_btn
+    assert "document_type_" in continue_btn
 
 
 def test_scan_filename_hints_cover_health_insurance_analysis_quality_and_noa() -> None:
@@ -3185,6 +3209,28 @@ def test_cached_scan_triage_types_majority_skips_unknown(
     }
     monkeypatch.setattr(app_main, "_triage_cache", cache)
     assert app_main.cached_scan_triage_types((8, 9)) == {8: "insurance_certificate"}
+
+
+def test_scan_type_save_blocks_overlapping_choices_until_panel_swap() -> None:
+    """A pending full-panel save must not let another row make a dropped edit."""
+    from bs4 import BeautifulSoup
+
+    view = ScanView(phase="ready_types", documents=tuple(
+        ScanDocumentRow(filename=f"unknown-{i}.pdf", file_id=i, status="done",
+                        type_value="unknown", is_unknown=True)
+        for i in range(1, 5)), done_count=4, total_count=4)
+    html = BeautifulSoup(to_xml(render_scan_list_panel(view)), "html.parser")
+    for select in html.select("select"):
+        assert select.get("hx-disabled-elt") == "#flow-scan-panel select, #flow-scan-panel button"
+
+
+def test_type_post_never_borrows_another_files_only_value() -> None:
+    """Even one populated neighbor field cannot identify the requested row."""
+    from starlette.datastructures import FormData
+
+    form = FormData({"document_type_2": "other"})
+    assert _posted_scan_document_type(form, file_id=7) == ""
+    assert _posted_scan_document_type(form, document_id="doc-7") == ""
 
 
 def test_posted_scan_document_type_reads_unique_field_not_first_wins() -> None:
@@ -3948,6 +3994,39 @@ def test_file_type_override_is_selected_before_job_exists() -> None:
     assert 'hx-post="/batch/flow/scan/confirm"' in html
 
 
+def test_scan_view_uses_durable_review_type_while_finalization_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loading Scan view should not flash stale unknown labels."""
+
+    import app.main as app_main
+
+    set_lang("en")
+    files = [
+        {
+            "id": 4,
+            "filename": "declaration_temp_storage.pdf",
+            "is_primary": False,
+            "review_state": {"field_document_type": "other"},
+        }
+    ]
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(app_main, "cached_scan_triage_types", lambda _file_ids: {})
+    monkeypatch.setattr(app_main, "cached_scan_preview_bundles", lambda _file_ids, _job_id: {})
+    monkeypatch.setattr(
+        "app.pages.batch_flow.routes._ocr_file_states",
+        lambda _appmain, _files: (
+            (4, "declaration_temp_storage.pdf", "completed", False),
+        ),
+    )
+
+    session = {"session_id": "sess-1", "flow_job_id": "reserved-job"}
+    view = _scan_view(session)
+
+    assert view.documents[0].type_value == "other"
+    assert session["flow_scan_file_types"] == {"4": "other"}
+
+
 def test_scan_confirm_starts_finalization(monkeypatch: pytest.MonkeyPatch) -> None:
     """Continue on ready_types launches packet finalization and shows the spinner."""
 
@@ -4033,9 +4112,175 @@ def test_scan_confirm_button_aborts_in_flight_panel_poll() -> None:
     end = html.find(">", idx)
     confirm = html[start:end]
     assert 'hx-sync="#flow-scan-panel:abort"' in confirm
+    assert 'hx-include="#flow-scan-panel select[name^=\'document_type_\']"' in confirm
     assert 'hx-select="#flow-scan-panel"' not in confirm
     assert 'hx-target="#flow-scan-panel"' in confirm
     assert 'hx-select="#flow-scan-panel"' not in html
+
+
+@pytest.mark.parametrize("document_type", ("other", "inspection_certificate"))
+def test_scan_confirm_accepts_posted_type_overrides_before_job_exists(
+    monkeypatch: pytest.MonkeyPatch,
+    document_type: str,
+) -> None:
+    """Confirm uses visible Scan selects even if the row autosave has not landed."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    def fake_scan_view(session, error_message: str = "") -> ScanView:
+        if session.get("flow_job_id"):
+            return ScanView(
+                phase="finalizing",
+                job_id="job-new",
+                documents=(),
+                done_count=1,
+                total_count=1,
+            )
+        overlay = str((session.get("flow_scan_file_types") or {}).get("4") or "")
+        return ScanView(
+            phase="ready_types",
+            documents=(
+                ScanDocumentRow(
+                    filename="misc.pdf",
+                    file_id=4,
+                    status="done",
+                    type_value=overlay or "unknown",
+                    type_label=overlay or "Unknown",
+                    is_unknown=not bool(overlay),
+                ),
+            ),
+            done_count=1,
+            total_count=1,
+            error_message=error_message,
+        )
+
+    started: list[str] = []
+
+    def fake_start(_appmain, session, _files):
+        started.append(str((session.get("flow_scan_file_types") or {}).get("4") or ""))
+        session["flow_job_id"] = "job-new"
+        return "job-new"
+
+    monkeypatch.setattr(flow_routes, "_scan_view", fake_scan_view)
+    monkeypatch.setattr(flow_routes, "_auto_confirm_and_start", fake_start)
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: [])
+
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/scan/confirm",
+            data={"document_type_4": document_type},
+        )
+
+    assert started == [document_type]
+    assert response.status_code == 200
+    assert 'hx-get="/batch/flow/scan/list?job_id=job-new"' in response.text
+    assert "flow-spinner" in response.text
+
+
+def test_scan_confirm_rejects_unknown_posted_type_before_job_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unknown remains a placeholder and cannot pass the Scan type gate."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    def fake_scan_view(session, error_message: str = "") -> ScanView:
+        overlay = str((session.get("flow_scan_file_types") or {}).get("4") or "")
+        return ScanView(
+            phase="ready_types",
+            documents=(
+                ScanDocumentRow(
+                    filename="misc.pdf",
+                    file_id=4,
+                    status="done",
+                    type_value=overlay or "unknown",
+                    type_label=overlay or "Unknown",
+                    is_unknown=True,
+                ),
+            ),
+            done_count=1,
+            total_count=1,
+            error_message=error_message,
+        )
+
+    started: list[str] = []
+
+    monkeypatch.setattr(flow_routes, "_scan_view", fake_scan_view)
+    monkeypatch.setattr(flow_routes, "_auto_confirm_and_start", lambda *_args: started.append("job"))
+    set_lang("en")
+
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/scan/confirm",
+            data={"document_type_4": "unknown"},
+        )
+
+    assert started == []
+    assert response.status_code == 200
+    assert 'hx-get="/batch/flow/scan/list?job_id=' not in response.text
+    assert "flow-spinner" not in response.text
+    assert 'hx-post="/batch/flow/scan/confirm"' in response.text
+    assert (
+        "Assign a type to every readable file before continuing." in response.text
+        or "Задайте вид на всеки четим файл преди да продължите." in response.text
+    )
+
+
+def test_scan_confirm_rejects_invalid_posted_type_before_job_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirm rejects tampered Scan type values before starting finalization."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    from app.pages.batch_flow import routes as flow_routes
+
+    def fake_scan_view(session, error_message: str = "") -> ScanView:
+        overlay = str((session.get("flow_scan_file_types") or {}).get("4") or "")
+        return ScanView(
+            phase="ready_types",
+            documents=(
+                ScanDocumentRow(
+                    filename="misc.pdf",
+                    file_id=4,
+                    status="done",
+                    type_value=overlay or "unknown",
+                    type_label=overlay or "Unknown",
+                    is_unknown=True,
+                ),
+            ),
+            done_count=1,
+            total_count=1,
+            error_message=error_message,
+        )
+
+    started: list[str] = []
+
+    monkeypatch.setattr(flow_routes, "_scan_view", fake_scan_view)
+    monkeypatch.setattr(flow_routes, "_auto_confirm_and_start", lambda *_args: started.append("job"))
+    set_lang("en")
+
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/scan/confirm",
+            data={"document_type_4": "not_supported"},
+        )
+
+    assert started == []
+    assert response.status_code == 200
+    assert 'hx-get="/batch/flow/scan/list?job_id=' not in response.text
+    assert "flow-spinner" not in response.text
+    assert (
+        "Unsupported document type." in response.text
+        or "Неподдържан вид документ." in response.text
+    )
 
 
 def test_scan_poll_replaces_overlapping_list_requests() -> None:

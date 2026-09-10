@@ -162,6 +162,8 @@ def commercial_invoice_restart_allowed(
 
     if target_type is not DocumentType.COMMERCIAL_INVOICE:
         return True
+    if user_primary_filename:
+        return filenames_match_upload(filename, user_primary_filename)
     if current_type not in _BLOCKED_COMMERCIAL_INVOICE_RESTART_TYPES:
         return True
     return filenames_match_upload(filename, user_primary_filename)
@@ -232,8 +234,11 @@ def pin_user_primary_records(
                 continue
             if record is selected:
                 continue
-            if record.role is DocumentRole.PRIMARY_GOODS_INVOICE:
-                _set_role(record, supporting_role_for_document_type(record.document_type))
+            if record.role is DocumentRole.PRIMARY_GOODS_INVOICE or (
+                record.document_type is DocumentType.COMMERCIAL_INVOICE
+                and not filenames_match_upload(record_upload_filename(record), primary_name)
+            ):
+                _demote_extra_primary_invoice(record)
         return _first_primary_record(records)
 
     kept_file = ""
@@ -246,7 +251,13 @@ def pin_user_primary_records(
             continue
         if filenames_match_upload(file_key, kept_file):
             continue
-        _set_role(record, supporting_role_for_document_type(record.document_type))
+        _demote_extra_primary_invoice(record)
+    for record in records:
+        if (
+            record.document_type is DocumentType.COMMERCIAL_INVOICE
+            and record.role is not DocumentRole.PRIMARY_GOODS_INVOICE
+        ):
+            _demote_extra_primary_invoice(record)
     return _first_primary_record(records)
 
 
@@ -265,4 +276,11 @@ def _set_role(record: DocumentRecord, role: DocumentRole) -> None:
     if record.role is role:
         return
     record.role = role
+    record.usable_for = document_evidence_uses(record.document_type, record.role)
+
+
+def _demote_extra_primary_invoice(record: DocumentRecord) -> None:
+    if record.document_type is DocumentType.COMMERCIAL_INVOICE:
+        record.document_type = DocumentType.SERVICE_INVOICE
+    record.role = supporting_role_for_document_type(record.document_type)
     record.usable_for = document_evidence_uses(record.document_type, record.role)

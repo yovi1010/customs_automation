@@ -3333,11 +3333,13 @@ class DocumentReconciler(
             batches,
             document_id=record.document_id,
             segment_id=document.segment_id or None,
+            source_text=document.text,
         )
         operational_fusion = fuse_invoice_line_candidates(
             [batch for batch in batches if batch.source_kind in {"deterministic", "layout", "reviewer"}],
             document_id=record.document_id,
             segment_id=document.segment_id or None,
+            source_text=document.text,
         )
         return candidate_layer_fusion, operational_fusion
 

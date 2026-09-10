@@ -138,7 +138,7 @@ class PartyFactExtractorMixin:
         r"isim\s*,?\s*add?ress?\s*,?\s*memleket(?:i)?|"
         r"ad\s*,?\s*a[çc][ıi]k\s+adres\s*,?\s*[üu]lke|"
         r"optional\s*\)?\s*\(?\s*name\s*,?\s*full\s+add?ress\s*,?\s*country|"
-        r"наименование\s*,?\s*адрес\s*,?\s*страна|"
+        r"(?:наименование|име)\s*,?\s*адрес\s*,?\s*(?:страна|държава)|"
         r"seal\s*:?\s*\d+|"
         r"(?:shipper'?s\s+)?load\s*,?\s*stow|"
         r"['\"]?s\s+load\s*,?\s*stow)\b",

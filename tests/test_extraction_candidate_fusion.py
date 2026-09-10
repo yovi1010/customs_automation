@@ -19,6 +19,26 @@ _DOCUMENT_ID = "doc-fusion-1"
 _SEGMENT_ID = "segment-invoice-1"
 
 
+def test_unique_printed_row_disambiguates_repeated_schema_proposals() -> None:
+    """Header-table coordinates must not multiply one uniquely printed goods row."""
+    excerpt = "Synthetic polymer grade Z | 4 PCS | EUR 5.00 | EUR 20.00"
+    candidates = [_candidate("Synthetic polymer grade Z", row_number=row, quantity=Decimal(4),
+                             unit_price=Decimal(5), value=Decimal(20), table_id=table)
+                  for row, table in [(1, "header-form"), (6, "header-form"), (47, "split-form")]]
+    for candidate in candidates:
+        candidate.provenance[0].excerpt = excerpt
+    batches = [_batch("schema_agent", "schema", candidates[:2]),
+               _batch("deterministic", "split_form", candidates[2:])]
+    unique = fuse_invoice_line_candidates(batches, document_id=_DOCUMENT_ID, segment_id=_SEGMENT_ID,
+                                         source_text="Invoice header\n" + excerpt + "\nTotal EUR 20.00")
+    assert len(unique.candidates) == 1
+    repeated = fuse_invoice_line_candidates(batches, document_id=_DOCUMENT_ID, segment_id=_SEGMENT_ID,
+                                           source_text=excerpt + "\n" + excerpt)
+    assert len(repeated.candidates) >= 2
+    unknown = fuse_invoice_line_candidates(batches, document_id=_DOCUMENT_ID, segment_id=_SEGMENT_ID)
+    assert len(unknown.candidates) >= 2
+
+
 def test_partial_layout_and_two_agent_rows_fuse_to_two_source_rows() -> None:
     """A partial layout observation must enrich, not duplicate, its agent row."""
 
@@ -627,6 +647,67 @@ def test_persisted_raw_inputs_replay_without_new_fusion_decisions() -> None:
         assert replay.model_dump(mode="json") == initial.model_dump(mode="json")
 
 
+def test_metric_ton_decimal_quantity_duplicate_is_reconciled() -> None:
+    """A schema 1000x quantity parse must not create a second invoice row."""
+
+    result = _fuse(
+        [
+            _batch(
+                "deterministic",
+                "html_ocr_table",
+                [
+                    _candidate(
+                        "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                        row_number=4,
+                        quantity=Decimal("23.375"),
+                        unit="MT",
+                        unit_price=Decimal("1100.00"),
+                        value=Decimal("25712.50"),
+                    )
+                ],
+            ),
+            _batch(
+                "schema_agent",
+                "schema_agent",
+                [
+                    _candidate(
+                        "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                        row_number=44,
+                        quantity=Decimal("23375"),
+                        unit="MT",
+                        unit_price=Decimal("1100.00"),
+                        value=Decimal("25712.50"),
+                    )
+                ],
+            ),
+        ]
+    )
+
+    assert len(result.candidates) == 1
+    assert result.candidates[0].exact_quantity is not None
+    assert result.candidates[0].exact_quantity.value == Decimal("23.375")
+    assert not result.candidate_alternatives
+    assert any(diagnostic.action == "deduped" for diagnostic in result.merge_diagnostics)
+
+
+def test_same_printed_row_with_different_parser_tables_is_fused() -> None:
+    """Schema and split-form representations retain one row and a merge audit."""
+    first = _candidate("Synthetic resin", row_number=6, quantity=Decimal("12.5"),
+                       unit="MT", unit_price=Decimal("100"), value=Decimal("1250"))
+    first.provenance[0].excerpt = "Synthetic resin | 12.5 MT | 1250 EUR"
+    second = first.model_copy(deep=True)
+    second.provenance[0].table_id = "split-form-invoice-lines"
+    second.provenance[0].row_number = None
+    second.provenance[0].line_number = 47
+    second.provenance[0].cell_ids = []
+    batches = [_batch("schema_agent", "schema_agent", [first]),
+               _batch("deterministic", "label_value_split_form", [second])]
+    result = _fuse(batches)
+    assert len(result.candidates) == 1
+    assert any(d.action == "deduped" for d in result.merge_diagnostics)
+    assert result == _fuse(list(reversed(batches)))
+
+
 def test_unpositioned_duplicate_input_ids_receive_unique_output_ids() -> None:
     """Untrusted proposal IDs cannot create duplicate selected-row identity."""
 
@@ -938,6 +1019,7 @@ def _candidate(
     quantity: Decimal | None,
     unit_price: Decimal | None,
     value: Decimal | None,
+    unit: str = "PCS",
     page_number: int = 1,
     table_id: str = "invoice-lines",
 ) -> GoodsLineCandidate:
@@ -947,7 +1029,7 @@ def _candidate(
         description=description,
         quantity=float(quantity) if quantity is not None else None,
         exact_quantity=_exact(quantity),
-        unit="PCS",
+        unit=unit,
         unit_price=float(unit_price) if unit_price is not None else None,
         exact_unit_price=_exact(unit_price, currency="EUR"),
         value=float(value) if value is not None else None,

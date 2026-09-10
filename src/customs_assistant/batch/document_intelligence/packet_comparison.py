@@ -13,6 +13,7 @@ and net weight, packages, and origin.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -25,6 +26,7 @@ from customs_assistant.batch.document_intelligence.checklist_field_sources impor
     source_shipment_linkages,
 )
 from customs_assistant.batch.document_intelligence.conflicts import (
+    normalize_unit_code,
     party_identities_match,
 )
 from customs_assistant.batch.document_intelligence.measurement_promotion import (
@@ -41,15 +43,18 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReport,
     _canonical_field_key,
     _collect_observations,
+    _container_detail_weight_keys,
+    _decimal_from_value,
     _FactObservation,
+    _is_container_detail_weight_observation,
     _normalize_country,
     _normalize_incoterm,
     _normalize_transport_identity,
     _normalize_transport_mode,
     _normalized_text_value,
-    _weight_kg_from_value,
-    _decimal_from_value,
+    _observations_from_declaration_fact,
     _short_excerpt,
+    _weight_kg_from_value,
 )
 from customs_assistant.core.money import normalize_monetary_currency
 
@@ -77,6 +82,8 @@ class ComparisonSourceValue(BaseModel):
         suggested: Whether this source supports the suggested value.
         calculated: Whether the value was calculated rather than printed.
         evidence_role: Original party role, retained for role confirmation.
+        option_id: Value group supported by this evidence.
+        source_file_id: Authorized application preview identifier, when known.
     """
 
     source_document: str = Field(min_length=1)
@@ -86,6 +93,8 @@ class ComparisonSourceValue(BaseModel):
     suggested: bool = False
     calculated: bool = False
     evidence_role: str = ""
+    option_id: str = ""
+    source_file_id: int | None = None
 
 
 class ComparisonValueOption(BaseModel):
@@ -275,6 +284,10 @@ def _normalize_weight(value: object) -> str:
 def _normalize_text(value: object) -> str:
     text = _normalized_text_value(value).casefold()
     return "".join(character for character in text if character.isalnum())
+
+
+def _normalize_quantity_unit(value: object) -> str:
+    return normalize_unit_code(str(value)) or _normalize_text(value)
 
 
 def _normalize_currency(value: object) -> str:
@@ -490,6 +503,7 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
             "weight_mismatch:net_exceeds_gross",
             "weight_scope_mismatch:gross_weight",
             "weight_source_gap:gross_weight",
+            "package_total_mismatch:gross_weight",
         ),
         numeric_tolerance=_WEIGHT_TOLERANCE,
         numeric_value=_weight_kg_from_value,
@@ -505,6 +519,7 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
             "weight_mismatch:net_exceeds_gross",
             "weight_scope_mismatch:net_weight",
             "weight_source_gap:net_weight",
+            "package_total_mismatch:net_weight",
         ),
         numeric_tolerance=_WEIGHT_TOLERANCE,
         numeric_value=_weight_kg_from_value,
@@ -539,7 +554,7 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
         field_key="valuation.insurance_amount",
         label_en="Insurance",
         label_bg="Застраховка",
-        source_keys=("valuation.insurance_amount", "insurance.insured_value"),
+        source_keys=("valuation.insurance_amount",),
         normalizer=_normalize_amount,
         required=False,
     ),
@@ -568,6 +583,16 @@ def build_packet_comparison_matrix(
     # selectable on the diffs screen. Current-shipment gating still happens in
     # filter_checklist_observations when entity linkages are present.
     observations = _collect_observations(bundle, include_alternatives=True)
+    detail_keys = _container_detail_weight_keys(bundle)
+    for fact in (bundle.declaration_facts.packages.net_weight, bundle.declaration_facts.packages.gross_weight):
+        if fact is not None:
+            for total in _observations_from_declaration_fact(fact):
+                # A single container can legitimately equal the shipment total.
+                detail_keys.discard((total.source_document, _canonical_field_key(total.field_key),
+                                     _weight_kg_from_value(total.value)))
+    observations = [o for o in observations if not _is_container_detail_weight_observation(
+        o, field_key=_canonical_field_key(o.field_key), detail_keys=detail_keys
+    )]
     issue_ids = [issue.issue_id for issue in (consistency_report.issues if consistency_report else [])]
     primary_documents = {
         record.filename
@@ -580,6 +605,8 @@ def build_packet_comparison_matrix(
 
     fields: list[PacketComparisonField] = []
     for spec in _FIELD_SPECS:
+        if spec.field_key == "goods.description" and len(bundle.declaration_facts.goods.lines) > 1:
+            continue
         required = (
             logistics_required
             if spec.field_key in _LOGISTICS_FIELD_KEYS
@@ -597,7 +624,11 @@ def build_packet_comparison_matrix(
             )
         )
 
+    fields.extend(_goods_line_comparisons(bundle, primary_documents, selected_values))
+    source_files = {record.filename: record.source_file_id for record in bundle.documents if record.source_file_id}
     for field in fields:
+        for source in field.sources:
+            source.source_file_id = source_files.get(source.source_document)
         if field.status != ComparisonFieldStatus.MISSING:
             continue
         for trace in bundle.extraction_run_traces:
@@ -629,6 +660,57 @@ def build_packet_comparison_matrix(
             1 for field in fields if field.status == ComparisonFieldStatus.NOT_CHECKED
         ),
     )
+
+
+def _goods_line_comparisons(
+    bundle: DocumentBundle,
+    primary_documents: set[str],
+    selected_values: Mapping[str, str],
+) -> list[PacketComparisonField]:
+    """Compare evidence already linked to the same goods row; never match by position."""
+    fields: list[PacketComparisonField] = []
+    attributes = (
+        ("description", "Description", "Описание"),
+        ("quantity", "Quantity", "Количество"),
+        ("unit", "Unit", "Мерна единица"),
+        ("unit_price", "Unit price", "Единична цена"),
+        ("line_value", "Line value", "Стойност на реда"),
+        ("currency", "Currency", "Валута"),
+        ("package_count", "Packages", "Колети"),
+        ("net_mass", "Net weight", "Нето тегло"),
+        ("gross_mass", "Gross weight", "Бруто тегло"),
+    )
+    aliases = {"value": "line_value", "net_weight": "net_mass", "gross_weight": "gross_mass"}
+    for index, line in enumerate(bundle.declaration_facts.goods.lines, 1):
+        for attribute, en, bg in attributes:
+            if attribute == "description" and len(bundle.declaration_facts.goods.lines) == 1:
+                continue
+            key = f"goods-line:{line.line_id}:{attribute}"
+            observations = [replace(o, field_key=key)
+                for fact in line.facts()
+                if aliases.get(fact.key.rsplit(".", 1)[-1], fact.key.rsplit(".", 1)[-1]) == attribute
+                for o in _observations_from_declaration_fact(fact, line_id=line.line_id)]
+            if not observations:
+                continue
+            numeric = attribute in {"quantity", "unit_price", "line_value", "package_count"}
+            weight = attribute in {"net_mass", "gross_mass"}
+            normalizer = _normalize_weight if weight else _normalize_amount if numeric else _normalize_text
+            if attribute == "unit":
+                normalizer = _normalize_quantity_unit
+            unit_context = str(line.unit.value) if attribute == "quantity" and line.unit else ""
+            if attribute in {"unit_price", "line_value"} and line.currency:
+                unit_context = str(line.currency.value)
+            suffix = f" ({unit_context})" if unit_context else ""
+            spec = _FieldSpec(field_key=key, label_en=f"Item {index} · {en}{suffix}", label_bg=f"Стока {index} · {bg}{suffix}",
+                source_keys=(_canonical_field_key(key),), normalizer=normalizer,
+                required=False, numeric_tolerance=_WEIGHT_TOLERANCE if weight else (Decimal("0"), Decimal("0")) if numeric else None,
+                numeric_value=_weight_kg_from_value if weight else _decimal_from_value if numeric else None)
+            field = _build_field(spec, observations=observations, issue_ids=[], primary_documents=primary_documents,
+                                 selected_value=selected_values.get(key, ""))
+            if field.status == ComparisonFieldStatus.MATCH and len({o.source_document for o in observations}) < 2:
+                field.status = ComparisonFieldStatus.NOT_CHECKED
+            fields.append(field)
+    return fields
 
 
 def _build_field(
@@ -683,6 +765,12 @@ def _build_field(
             selected_value=selected_value,
         )
 
+    if spec.field_key in {"party.buyer", "party.seller"}:
+        # A delivery recipient/exporter need not be the contractual buyer/seller.
+        # When the contractual role is known, compare that role only.
+        exact_role = [o for o in field_observations if o.field_key == spec.field_key]
+        if exact_role:
+            field_observations = exact_role
     groups = _group_observations(spec, field_observations)
     role_review = spec.field_key == "party.seller" and any(
         observation.field_key == "party.exporter"
@@ -733,7 +821,9 @@ def _build_field(
         issue_ids=related_issue_ids,
         sources=sources,
         selected_value=selected_value,
-        review_reason="party_role_confirmation" if role_review else "",
+        review_reason=("party_role_confirmation" if role_review else
+                       related_issue_ids[0].split(":", 1)[0]
+                       if is_mismatch and len(groups) == 1 and related_issue_ids else ""),
     )
     if is_mismatch:
         field.options = _options_from_groups(spec, groups, suggested_key, primary_documents)
@@ -945,7 +1035,7 @@ def _sources_from_groups(
     groups: dict[str, list[_FactObservation]],
     suggested_key: str,
 ) -> list[ComparisonSourceValue]:
-    """Return one source card per document for this field."""
+    """Preserve each distinct value and evidence location within a document."""
 
     ranked: list[tuple[str, _FactObservation, bool]] = []
     for key in sorted(groups):
@@ -961,11 +1051,12 @@ def _sources_from_groups(
         )
     )
     sources: list[ComparisonSourceValue] = []
-    seen_documents: set[str] = set()
+    seen_documents: set[tuple[object, ...]] = set()
     for document, observation, suggested in ranked:
-        if document in seen_documents:
+        evidence_key = (document, str(observation.value), observation.page_range, observation.excerpt)
+        if evidence_key in seen_documents:
             continue
-        seen_documents.add(document)
+        seen_documents.add(evidence_key)
         sources.append(
             ComparisonSourceValue(
                 source_document=document,
@@ -975,6 +1066,7 @@ def _sources_from_groups(
                 suggested=suggested,
                 calculated=observation.calculated,
                 evidence_role=observation.field_key if observation.field_key.startswith("party.") else "",
+                option_id=f"{spec.field_key}:{next(key for key, members in groups.items() if observation in members)}",
             )
         )
     return sources

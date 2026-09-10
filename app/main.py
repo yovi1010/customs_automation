@@ -1931,6 +1931,7 @@ class _ConfirmedBatchFinalizationRequest:
     packet_input_hash: str
     retention_epoch: int = 0
     file_type_overrides: tuple[tuple[int, str], ...] = ()
+    locked_file_type_ids: tuple[int, ...] = ()
 
 
 _confirmed_finalization_lock = threading.Lock()
@@ -2736,6 +2737,16 @@ def _review_state_from_form(
     """Return durable corrections merged with document-scoped form fields."""
 
     state = _stored_review_state(files or [])
+    file_rows_by_id = {
+        file_id: row
+        for row in (files or [])
+        if (file_id := _batch_row_id(row)) is not None
+    }
+    _merge_flow_scan_type_overrides_into_review_state(
+        state,
+        form,
+        file_rows_by_id=file_rows_by_id,
+    )
     raw_state = _form_text(form, "field_review_state_json")
     if raw_state is None:
         return state
@@ -2760,7 +2771,98 @@ def _review_state_from_form(
             if isinstance(key, str) and isinstance(value, (str, int, float, bool))
         }
         state[file_id] = {**state.get(file_id, {}), **submitted_fields}
+    _merge_flow_scan_type_overrides_into_review_state(
+        state,
+        form,
+        file_rows_by_id=file_rows_by_id,
+    )
     return state
+
+
+def _flow_effective_document_type_for_file(
+    file_record: object | None,
+    document_type: DocumentType,
+) -> DocumentType:
+    """Return the effective Scan type that preserves one primary invoice."""
+
+    is_primary = bool(
+        _batch_row_value(file_record, "is_primary", False)
+        if file_record is not None
+        else False
+    )
+    if file_record is None:
+        return document_type
+    if document_type is DocumentType.COMMERCIAL_INVOICE and not is_primary:
+        return DocumentType.SERVICE_INVOICE
+    return document_type
+
+
+def _flow_review_role_for_type(
+    file_record: object | None,
+    document_type: DocumentType,
+) -> DocumentRole:
+    """Return the durable review role for a Scan document type."""
+
+    is_primary = bool(
+        _batch_row_value(file_record, "is_primary", False)
+        if file_record is not None
+        else False
+    )
+    if document_type is DocumentType.COMMERCIAL_INVOICE and is_primary:
+        return DocumentRole.PRIMARY_GOODS_INVOICE
+    role = _ROLE_BY_TYPE.get(document_type)
+    if role is DocumentRole.PRIMARY_GOODS_INVOICE:
+        return DocumentRole.SUPPORTING_VALUATION
+    return role or DocumentRole.UNKNOWN
+
+
+def _flow_scan_review_state_fields(
+    file_record: object | None,
+    document_type_value: str,
+) -> dict[str, str]:
+    """Return durable review fields for one confirmed Scan type selection."""
+
+    document_type = _document_type_from_review_value(document_type_value)
+    if document_type is None or document_type is DocumentType.UNKNOWN:
+        return {}
+    document_type = _flow_effective_document_type_for_file(file_record, document_type)
+    role = _flow_review_role_for_type(file_record, document_type)
+    return {
+        "field_document_type": document_type.value,
+        "field_document_role": role.value,
+    }
+
+
+def _merge_flow_scan_type_overrides_into_review_state(
+    state: dict[int, dict[str, object]],
+    form,
+    *,
+    file_rows_by_id: Mapping[int, object],
+) -> None:
+    """Merge pre-job Scan type selections into durable review-state fields."""
+
+    raw = _form_text(form, "flow_file_type_overrides")
+    if raw is None:
+        return
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        logger.warning("Ignoring malformed flow file type override JSON")
+        return
+    if not isinstance(parsed, dict):
+        return
+    for raw_file_id, raw_type in parsed.items():
+        try:
+            file_id = int(raw_file_id)
+        except (TypeError, ValueError):
+            continue
+        fields = _flow_scan_review_state_fields(
+            file_rows_by_id.get(file_id),
+            str(raw_type or ""),
+        )
+        if not fields:
+            continue
+        state[file_id] = {**state.get(file_id, {}), **fields}
 
 
 def _review_draft_revisions_from_form(
@@ -7008,6 +7110,7 @@ def _flow_file_type_override(
     *,
     primary_file_id: int | None,
     file_type_overrides: Mapping[int, str],
+    file_record: object | None = None,
 ) -> DocumentType | None:
     """Return the first-pass extraction type for one uploaded file.
 
@@ -7020,7 +7123,7 @@ def _flow_file_type_override(
         if overlay:
             parsed = _document_type_from_review_value(overlay)
             if parsed is not None:
-                return parsed
+                return _flow_effective_document_type_for_file(file_record, parsed)
     if file_id is not None and file_id == primary_file_id:
         return DocumentType.COMMERCIAL_INVOICE
     return None
@@ -7051,6 +7154,7 @@ async def _enrich_finalized_shipment_bundle(
     enriched = shipment_bundle.model_copy(deep=True)
     _publish_scan_fact_preview(request.job_id, enriched)
     seen_run_ids = {trace.run_id for trace in enriched.extraction_run_traces}
+    locked_file_type_ids = set(request.locked_file_type_ids)
     for file_record in files:
         file_id = _batch_row_id(file_record)
         filename = str(_batch_row_value(file_record, "filename", "") or "")
@@ -7088,6 +7192,12 @@ async def _enrich_finalized_shipment_bundle(
             file_id,
             primary_file_id=primary_file_id,
             file_type_overrides=dict(request.file_type_overrides),
+            file_record=file_record,
+        )
+        document_type_locked = (
+            file_id is not None
+            and file_id in locked_file_type_ids
+            and document_type_override is not None
         )
         layout_artifact = (
             _ocr_layout_artifact_cache.get(file_id) if file_id is not None else None
@@ -7098,6 +7208,7 @@ async def _enrich_finalized_shipment_bundle(
             filename=filename,
             source_type="authoritative_llm_schema_extraction",
             document_type_override=document_type_override,
+            document_type_locked=document_type_locked,
             language=get_lang(),
             layout_artifact=layout_artifact,
             user_primary_filename=user_primary_filename,
@@ -7255,6 +7366,7 @@ async def apply_flow_scan_type_overrides(
             filename=filename,
             source_type="authoritative_llm_schema_extraction",
             document_type_override=document_type,
+            document_type_locked=True,
             language=get_lang(),
             layout_artifact=layout_artifact,
             user_primary_filename=user_primary_filename,

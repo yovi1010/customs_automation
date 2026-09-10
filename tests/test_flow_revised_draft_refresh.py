@@ -112,7 +112,8 @@ def test_first_failed_refresh_keeps_reviewed_rows_visible_without_decisions(dura
         processor.retention_service = SimpleNamespace(touch_job=Mock(return_value=job))
     loaded = processor.get_job(job.job_id, owner_id=job.owner_id, tenant_id=job.tenant_id)
     assert loaded is not None and len(loaded.items) == len(job.packet_snapshot_ledger.current_snapshot.reviewed_rows)
-    assert all(item.taric_code is None and item.duty_rate is None for item in loaded.items)
+    assert all(item.duty_rate is None and item.duty_amount is None for item in loaded.items)
+    assert loaded.decision_outputs_stale
     html = to_xml(_draft_body({}, loaded))
     assert loaded.items[0].description in html
     assert 'flow-draft-body' in html and '/draft/refresh' in html
@@ -153,3 +154,130 @@ def test_completed_draft_schedules_current_approved_revision_after_edit() -> Non
         owner_id=job.owner_id,
         tenant_id=job.tenant_id,
     )
+
+
+def test_loading_failed_draft_preserves_failure_and_reviewed_inputs() -> None:
+    """Repeated reads must not quarantine already-quarantined source inputs."""
+    job = _completed_draft_with_review_state()
+    job.invalidate_decision_outputs(reason="Synthetic input correction")
+    job.error = "Line-set integrity requires review before decisions resume."
+    job.restore_failed_draft_inputs(overlay_existing=True)
+    before = job.model_copy(deep=True)
+
+    for _ in range(2):
+        job.ensure_decision_outputs_current()
+        job.restore_failed_draft_inputs()
+
+    assert job.error == before.error
+    assert job.items == before.items
+    assert job.decision_output_history == before.decision_output_history
+    assert job.decision_outputs_stale
+
+
+@pytest.mark.parametrize("source_available,repeated", [(True, False), (False, False), (True, True)])
+def test_cached_parser_repair_preserves_approved_review(source_available: bool, repeated: bool) -> None:
+    """Retry repairs proven parser aliases without changing approved choices."""
+    from decimal import Decimal
+    from app.pages.batch_flow.routes import _repair_cached_invoice_parser_views
+    from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+        build_coverage_neutral_invoice_extraction, fuse_invoice_line_candidates,
+    )
+    from customs_assistant.batch.document_intelligence.models import DocumentRecord, DocumentRole, DocumentType
+    from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
+    from tests.test_extraction_candidate_fusion import _candidate, _batch
+    from tests.test_invoice_coverage_replay_integration import _build
+    from customs_assistant.batch.document_intelligence import DocumentReconciler
+
+    job = _completed_draft_with_review_state()
+    excerpt = "Synthetic polymer grade Z | 4 PCS | EUR 5.00 | EUR 20.00"
+    candidates = [_candidate("Synthetic polymer grade Z", row_number=row, quantity=Decimal(4),
+                             unit_price=Decimal(5), value=Decimal(20), table_id=table)
+                  for row, table in [(1, "header-form"), (6, "header-form"), (47, "split-form")]]
+    for candidate in candidates:
+        candidate.provenance[0].excerpt = excerpt
+    fusion = fuse_invoice_line_candidates(
+        [_batch("schema_agent", "schema", candidates[:2]), _batch("deterministic", "split_form", candidates[2:])],
+        document_id="doc-fusion-1", segment_id="segment-invoice-1")
+    prior = _build(DocumentReconciler(), text=excerpt, include_unit_price=True)
+    job.document_bundle.invoice_line_extraction = build_coverage_neutral_invoice_extraction(
+        prior, fusion, document_id="doc-fusion-1", segment_id="segment-invoice-1")
+    job.document_bundle.documents = [DocumentRecord(
+        document_id="doc-fusion-1", segment_id="segment-invoice-1", filename="synthetic_invoice.pdf",
+        document_type=DocumentType.COMMERCIAL_INVOICE, role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        page_range=[1], source_artifact_ids=["synthetic-artifact"])]
+    artifact = OcrLayoutArtifact(artifact_id="synthetic-artifact", normalized_text=excerpt * (2 if repeated else 1))
+    appmain = SimpleNamespace(_ocr_layout_artifact_store=SimpleNamespace(load=Mock(return_value=artifact if source_available else None)))
+    approval_before = job.packet_snapshot_ledger.model_dump(mode="json")
+    commands_before = job.packet_review_command_log.model_dump(mode="json")
+    expected = source_available and not repeated
+    assert _repair_cached_invoice_parser_views(appmain, job) is expected
+    assert len(job.document_bundle.invoice_line_extraction.candidates) == (1 if expected else 3)
+    assert job.packet_snapshot_ledger.model_dump(mode="json") == approval_before
+    assert job.packet_review_command_log.model_dump(mode="json") == commands_before
+    assert len(job.document_bundle.invoice_line_extraction.fusion_inputs) == 3
+    assert not _repair_cached_invoice_parser_views(appmain, job)
+
+
+def test_failed_draft_explains_line_review_without_internal_candidate_ids() -> None:
+    """Integrity remains blocking but implementation identifiers stay in audit."""
+    from app.pages.batch_flow.routes import _draft_body
+    from fasthtml.common import to_xml
+    from app.i18n import set_lang
+    job = _completed_draft_with_review_state()
+    job.error = "Line-set integrity requires review before decisions resume."
+    job.status = JobStatus.AWAITING_REVIEW
+    job.decision_outputs_stale = True
+    # Render contract only: full integrity model validation is covered separately.
+    job.__dict__["line_set_integrity"] = SimpleNamespace(issues=[SimpleNamespace(
+        severity="blocking", affected_source_line_ids=["candidate-internal-id"],
+        reason="Rows appeared between line-bearing stages without an event.", reviewer_action="Record a split.")])
+    set_lang("en")
+    html = to_xml(_draft_body({}, job))
+    assert "candidate-internal-id" not in html
+    assert "Review the goods rows" in html
+
+
+@pytest.mark.asyncio
+async def test_next_preserves_agreed_packet_origin_and_existing_duty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agreed origin needs no explicit pick and must survive Next twice."""
+    import app.pages.batch_flow.routes as routes
+    from unittest.mock import AsyncMock
+    job = _completed_draft_with_review_state()
+    item = job.items[0]
+    item.origin_country = "DE"
+    item.origin_country_source = "packet_default"
+    item.taric_code = "3901209000"
+    item.duty_rate = 6.5
+    item.duty_amount = 6.5
+    monkeypatch.setattr(routes, "matrix_selected_values", lambda _: {})
+    monkeypatch.setattr(routes, "_reviewed_values_for_job", lambda _: {})
+    monkeypatch.setattr(routes, "comparison_matrix_for_job", lambda _: SimpleNamespace(fields=[
+        SimpleNamespace(field_key="country.origin_country", agreed_value="DE", status="match")]))
+    refresh = AsyncMock()
+    monkeypatch.setattr(routes, "_refresh_line_duty_with_job_context", refresh)
+    for _ in range(2):
+        await routes._apply_diffs_origin_and_refresh_duty(job)
+        assert item.origin_country == "DE"
+        assert item.duty_rate == 6.5
+        assert item.duty_amount == 6.5
+    refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_next_normalizes_reviewed_country_name_without_clearing_duty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A saved Germany selection and a DE line represent the same origin."""
+    import app.pages.batch_flow.routes as routes
+    from unittest.mock import AsyncMock
+    job = _completed_draft_with_review_state()
+    item = job.items[0]
+    item.origin_country = "DE"
+    item.origin_country_source = "packet_default"
+    item.taric_code = "3901209000"
+    item.duty_rate = 6.5
+    monkeypatch.setattr(routes, "matrix_selected_values", lambda _: {"country.origin_country": "Germany"})
+    refresh = AsyncMock()
+    monkeypatch.setattr(routes, "_refresh_line_duty_with_job_context", refresh)
+    await routes._apply_diffs_origin_and_refresh_duty(job)
+    assert item.origin_country == "DE"
+    assert item.duty_rate == 6.5
+    refresh.assert_not_awaited()

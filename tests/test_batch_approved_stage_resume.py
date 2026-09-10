@@ -196,6 +196,50 @@ async def test_blocked_refresh_persists_current_integrity_diagnostic(tmp_path) -
     assert persisted.status == JobStatus.AWAITING_REVIEW
 
 
+def test_failed_draft_inputs_keep_source_taric_and_eur_customs_value() -> None:
+    """A blocked decision refresh should still show reviewed source values."""
+
+    job, _result = _approved_job("failed-draft-source-values")
+    job.items = []
+    job.status = JobStatus.AWAITING_REVIEW
+    job.error = "Line-set integrity requires review before decisions resume."
+
+    job.restore_failed_draft_inputs()
+
+    assert job.items
+    assert job.items[0].taric_code == "39012090"
+    assert job.items[0].invoice_value == 25712.5
+    assert job.items[0].customs_value == 25712.5
+
+
+def test_failed_draft_overlay_restores_source_values_on_stale_rows() -> None:
+    """Failed refresh fallback enriches stale rows without changing invalidation."""
+
+    job, _result = _approved_job("failed-draft-stale-values")
+    row = job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0]
+    job.items = [
+        ProcessedLineItem(
+            line_number=1,
+            line_id="decl-line-001",
+            source_line_id=row.line_id,
+            description=row.description,
+            invoice_value=25712.5,
+            currency="EUR",
+        )
+    ]
+    job.status = JobStatus.AWAITING_REVIEW
+    job.error = "Line-set integrity requires review before decisions resume."
+
+    job.restore_failed_draft_inputs()
+    assert job.items[0].taric_code is None
+    assert job.items[0].customs_value is None
+
+    job.restore_failed_draft_inputs(overlay_existing=True)
+
+    assert job.items[0].taric_code == "39012090"
+    assert job.items[0].customs_value == 25712.5
+
+
 @pytest.mark.asyncio
 async def test_ocr_confirmed_ready_packet_continues_to_classified_rows(
     monkeypatch: pytest.MonkeyPatch,
@@ -405,6 +449,17 @@ async def test_approved_resume_runs_real_pipeline_with_only_fake_domain_provider
     assert len(persisted.normalized_declaration_lines) == 1
     assert persisted.approved_extraction_handoff is not None
     assert persisted.approved_extraction_handoff.status == "ready"
+    assert persisted.line_set_integrity is not None
+    assert persisted.line_set_integrity.status == "ready"
+    assert not persisted.decision_outputs_stale
+    assert persisted.error is None
+    first_stage = processor.stage_orchestrator.enqueue(
+        persisted.job_id,
+        "approved_decision_pipeline",
+        processor._approved_stage_resume_request(persisted),
+        stage_version="approved_decision_pipeline.v1",
+    )
+    assert first_stage.state is StageState.COMPLETED
     prior_revision = persisted.packet_snapshot_ledger.current_snapshot
     assert append_packet_review_command(
         persisted, actor_id="reviewer-1", expected_revision=persisted.packet_review_command_log.revision,
@@ -421,6 +476,9 @@ async def test_approved_resume_runs_real_pipeline_with_only_fake_domain_provider
     assert refreshed.decision_output_snapshot_id != prior_revision.snapshot_id
     assert refreshed.decision_output_snapshot_sha256 == refreshed.packet_snapshot_ledger.current_snapshot.content_sha256
     assert not refreshed.decision_outputs_stale
+    assert refreshed.error is None
+    assert refreshed.line_set_integrity is not None
+    assert refreshed.line_set_integrity.status == "ready"
     assert refreshed.normalized_declaration_lines[0].description == "HDPE resin granules grade R85"
     assert len(refreshed.decision_output_history) == 1
 

@@ -1932,7 +1932,7 @@ class BatchProcessor:
         latest.error = safe_message
         if integrity_report is not None:
             latest.line_set_integrity = integrity_report
-        latest.restore_failed_draft_inputs()
+        latest.restore_failed_draft_inputs(overlay_existing=True)
         self._save_reviewable_job(repository, latest)
 
     def _mark_changed_approval_reviewable(

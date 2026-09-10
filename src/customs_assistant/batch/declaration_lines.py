@@ -697,6 +697,30 @@ def document_code_may_support_classification(document_code: object) -> bool:
     return True
 
 
+def _single_promotable_document_hs_code(
+    profile: ClassificationEvidenceProfile | None,
+) -> str | None:
+    """Return one linked source document code that can seed classification."""
+
+    if profile is None:
+        return None
+    eligible: dict[str, str] = {}
+    for document_code in profile.document_hs_codes:
+        normalized = _digits(document_code.normalized_code or document_code.code)
+        if not normalized:
+            continue
+        if document_code.normalization_status != "normalized":
+            continue
+        if document_code.shipment_match_status != "linked":
+            continue
+        if not document_code_may_support_classification(document_code):
+            continue
+        eligible.setdefault(normalized, normalized)
+    if len(eligible) == 1:
+        return next(iter(eligible.values()))
+    return None
+
+
 class DeclarationLineNormalizationResult(BaseModel):
     """Result of declaration line-item normalization.
 
@@ -1874,6 +1898,19 @@ def _normalize_goods_line(
     )
     if not line_package_count and allow_shipment_package_fallback:
         line_package_count = _fact_text(fact_bundle.packages.package_count)
+    classification_evidence = build_classification_evidence_profile(
+        line_id=line_id,
+        goods_line=goods_line,
+        fact_bundle=fact_bundle,
+        source_document_types=source_document_types,
+        document_links=document_links,
+        entity_links_by_source=entity_links_by_source,
+    )
+    hs_code = (
+        _fact_text(goods_line.hs_code)
+        or (match.taric_code if match else None)
+        or _single_promotable_document_hs_code(classification_evidence)
+    )
     line = NormalizedDeclarationLine(
         line_id=line_id,
         source_line_id=goods_line.line_id,
@@ -1909,18 +1946,11 @@ def _normalize_goods_line(
             entity_links_by_source=entity_links_by_source,
         ),
         supplier=supplier or (match.supplier if match else None),
-        hs_code=_fact_text(goods_line.hs_code) or (match.taric_code if match else None),
+        hs_code=hs_code,
         document_references=_document_references_for_line(goods_line),
         confidence=_line_confidence(goods_line),
         product_master_match=match,
-        classification_evidence=build_classification_evidence_profile(
-            line_id=line_id,
-            goods_line=goods_line,
-            fact_bundle=fact_bundle,
-            source_document_types=source_document_types,
-            document_links=document_links,
-            entity_links_by_source=entity_links_by_source,
-        ),
+        classification_evidence=classification_evidence,
         missing_source_warnings=_line_warnings(goods_line),
     )
     if match is not None:

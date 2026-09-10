@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 
 from customs_assistant.batch.document_intelligence.models import (
@@ -278,6 +279,17 @@ def _observation_allowed(
         and source_linkages[observation.source_document] not in CURRENT_SHIPMENT_LINKAGES
     ):
         return False
+    if field_key == "incoterm.code" and document_type in _SAMPLE_WEIGHT_TYPES:
+        return bool(re.search(r"incoterms?|delivery\s+terms|terms\s+of\s+delivery|условия\s+на\s+доставка", observation.excerpt, re.I))
+    if field_key == "invoice.invoice_number":
+        # Supporting documents carry many unrelated identifiers. A field name
+        # assigned by extraction is insufficient evidence of invoice semantics.
+        excerpt = observation.excerpt
+        invoice_label = re.search(r"\b(?:invoice|фактур[а-я]*|fatura)\b", excerpt, re.I)
+        wrong_label = re.search(r"vehicle|truck|container|approval|камион|контейнер", excerpt, re.I)
+        if wrong_label and not invoice_label:
+            return False
+        return bool(invoice_label) or is_primary or document_type == DocumentType.COMMERCIAL_INVOICE
     if field_key in _GOODS_VALUE_FIELDS:
         if document_type in _NON_GOODS_CURRENCY_TYPES:
             return False

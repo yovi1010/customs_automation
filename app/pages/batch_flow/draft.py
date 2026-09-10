@@ -31,6 +31,7 @@ from fasthtml.common import (
 )
 
 from app.i18n import t
+from app.pages.batch_flow.duty_panel import render_duty_estimate
 from app.pages.batch_flow.scan import source_filename
 from app.pages.batch_flow.ui import (
     flow_badge,
@@ -44,11 +45,13 @@ from app.pages.batch_flow.ui import (
     source_card,
     taric_code_html,
 )
+from customs_assistant.batch.duty_estimate import build_duty_estimate
 from customs_assistant.batch.duty_treatment import (
     EU_ORIGIN_NO_IMPORT_DUTY,
     EU_TR_CUSTOMS_UNION_ATR,
 )
 from customs_assistant.batch.origin_precedence import effective_origin
+from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
 from customs_assistant.core.countries import normalize_country_code
 
 _TYPED_ORIGIN_REASONS = frozenset(
@@ -862,7 +865,42 @@ def _duty_taric_lookup_failed(item: object) -> bool:
     return any(needle in text for needle in needles)
 
 
-def _duty_cell(job_id: str, item: object) -> object:
+def _duty_estimate_panel(item: object, job: object | None) -> object | None:
+    """Reject stale lookup snapshots before rendering an estimate."""
+    if getattr(job, "decision_outputs_stale", False) or getattr(item, "duty_lookup_failed", False):
+        return None
+    snapshot = getattr(item, "duty_taric_snapshot", None)
+    if snapshot is None:
+        snapshot = next((entry for entry in getattr(job, "declaration_taric_enrichments", ())
+                         if entry.line_id == getattr(item, "line_id", None)), None)
+    if not isinstance(snapshot, DeclarationTaricEnrichment):
+        return None
+    if (snapshot.taric_code != _taric_digits(item)
+            or snapshot.origin_country != getattr(item, "origin_country", None)):
+        return None
+    current_context = getattr(job, "regulatory_context", None)
+    if current_context is not None and (
+        current_context.effective_date != snapshot.regulatory_context.effective_date
+        or current_context.destination_country != snapshot.regulatory_context.destination_country
+        or current_context.customs_procedure != snapshot.regulatory_context.customs_procedure
+        or current_context.preference != snapshot.regulatory_context.preference
+    ):
+        return None
+    worksheet = getattr(job, "declaration_valuation_worksheet", None)
+    currency = _customs_display_currency(item, worksheet=worksheet)
+    if not getattr(item, "currency", None) and _line_valuation_worksheet(item, worksheet) is None:
+        currency = ""
+    quantity = getattr(item, "quantity", None)
+    unit = str(getattr(item, "unit", "") or "")
+    net = str(getattr(item, "net_mass", "") or "").strip()
+    net_mass = Decimal(net) if re.fullmatch(r"\d+(?:\.\d+)?", net) else None
+    value = getattr(item, "customs_value", None)
+    estimate = build_duty_estimate(snapshot, customs_value=value, currency=currency,
+                                   quantity=quantity, quantity_unit=unit, net_mass=net_mass)
+    return render_duty_estimate(estimate, snapshot, value)
+
+
+def _duty_cell(job_id: str, item: object, *, job: object | None = None) -> object:
     line_number = int(getattr(item, "line_number", 0) or 0)
     meta: object | None = None
     basis = str(getattr(item, "duty_treatment_basis", "") or "")
@@ -882,6 +920,12 @@ def _duty_cell(job_id: str, item: object) -> object:
     review_reason = getattr(item, "duty_review_reason", None)
     if review_reason and not failed:
         meta = review_reason
+        context = getattr(job, "regulatory_context", None)
+        if context is not None and not (
+            getattr(context, "customs_procedure", None)
+            or getattr(job, "customs_procedure", None)
+        ):
+            meta = t("flow.draft_duty_procedure_missing")
     if len(digits) == 10 and (failed or (not percent and not review_reason)):
         retry = Form(
             Input(type="hidden", name="value", value=digits),
@@ -897,7 +941,7 @@ def _duty_cell(job_id: str, item: object) -> object:
         cls="flow-chip-meta",
         title=str(meta or ""),
     )
-    return Div(
+    editor = Div(
         Input(
             cls="flow-mono flow-duty-rate",
             name="value",
@@ -915,6 +959,21 @@ def _duty_cell(job_id: str, item: object) -> object:
         meta_row,
         cls="flow-cell-chip flow-duty-chip" + (" is-warn" if warn else ""),
         title=str(meta or ""),
+    )
+    estimate_panel = _duty_estimate_panel(item, job)
+    if estimate_panel is None:
+        return editor
+    return Div(
+        estimate_panel,
+        Form(
+            Input(type="hidden", name="value", value=digits),
+            Input(type="hidden", name="kind", value="taric"),
+            Button(t("flow.draft_duty_retry"), type="submit", cls="flow-duty-retry"),
+            hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
+            hx_target="#flow-draft-body", hx_swap="outerHTML",
+        ),
+        Details(Summary(t("flow.duty_estimate_manual")), editor, cls="mt-2 small"),
+        cls="flow-cell-chip", style="white-space:normal;align-items:stretch",
     )
 
 
@@ -1016,7 +1075,7 @@ def _line_row(
                 hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
             )
         ),
-        Td(_duty_cell(job_id, item), cls="flow-num"),
+        Td(_duty_cell(job_id, item, job=job), cls="flow-num"),
     )
 
 
@@ -1112,10 +1171,8 @@ def render_flow_draft_body(
     elif refresh_state == "failed":
         banners.append(flow_banner(t("flow.draft_refresh_failed"), "err"))
         integrity = getattr(job, "line_set_integrity", None)
-        for issue in getattr(integrity, "issues", ()):
-            if issue.severity == "blocking":
-                rows = ", ".join(issue.affected_source_line_ids)
-                banners.append(flow_banner(f"{rows}: {issue.reason} {issue.reviewer_action}".lstrip(": "), "err"))
+        if any(issue.severity == "blocking" for issue in getattr(integrity, "issues", ())):
+            banners.append(flow_banner(t("flow.draft_rows_need_review"), "err"))
     elif refresh_state == "stale":
         banners.append(flow_banner(t("flow.draft_refresh_stale"), "warn"))
     if origin_explicitly_unknown:

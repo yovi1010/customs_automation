@@ -1140,6 +1140,9 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
         "id": field_name,
         "cls": f"flow-type-select is-{tone}",
         "autocomplete": "off",
+        # The response replaces the entire panel. Keep another dropdown (or
+        # Continue) from making a choice that hx-sync would drop mid-save.
+        "hx_disabled_elt": "#flow-scan-panel select, #flow-scan-panel button",
     }
     type_busy = view.reextracting or view.phase in {"finalizing", "deciding"}
     if type_busy or row.file_id is None:
@@ -1492,24 +1495,16 @@ def _scan_footer(view: ScanView) -> object:
         )
     if view.phase == "ready_types":
         types_ready = scan_completed_files_have_types(view)
-        continue_btn = (
-            Button(
-                t("flow.scan_confirm_types"),
-                cls="flow-btn flow-btn-primary",
-                type="button",
-                hx_post="/batch/flow/scan/confirm",
-                **flow_click_only_attrs(),
-                **flow_scan_panel_swap_attrs(),
-                **flow_step_request_attrs(),
-                **flow_scan_panel_sync_attrs(),
-            )
-            if types_ready
-            else Button(
-                t("flow.scan_confirm_types"),
-                cls="flow-btn flow-btn-primary",
-                type="button",
-                disabled=True,
-            )
+        continue_btn = Button(
+            t("flow.scan_confirm_types"),
+            cls="flow-btn flow-btn-primary",
+            type="button",
+            hx_post="/batch/flow/scan/confirm",
+            hx_include="#flow-scan-panel select[name^='document_type_']",
+            **flow_click_only_attrs(),
+            **flow_scan_panel_swap_attrs(),
+            **flow_step_request_attrs(),
+            **flow_scan_panel_sync_attrs(),
         )
         return flow_footer(
             Span(
@@ -1538,6 +1533,7 @@ def _scan_footer(view: ScanView) -> object:
                 type="button",
                 hx_post=f"/batch/flow/{view.job_id}/scan/continue",
                 hx_vals='{"next": "diffs"}',
+                hx_include="#flow-scan-panel select[name^='document_type_']",
                 hx_target="#flow-root",
                 hx_swap="outerHTML",
                 **flow_click_only_attrs(),
@@ -1565,6 +1561,7 @@ def _scan_footer(view: ScanView) -> object:
                 type="button",
                 hx_post=f"/batch/flow/{view.job_id}/scan/continue",
                 hx_vals='{"next": "draft"}',
+                hx_include="#flow-scan-panel select[name^='document_type_']",
                 hx_target="#flow-root",
                 hx_swap="outerHTML",
                 **flow_click_only_attrs(),

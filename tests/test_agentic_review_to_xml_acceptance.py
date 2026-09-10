@@ -820,7 +820,12 @@ async def test_duty_refresh_uses_context_and_rejects_late_responses() -> None:
         ("bg", date(2024, 2, 9), evidence),
         ("bg", date(2025, 1, 1), evidence),
     ]
-    assert item.duty_rate == 7.0
+    # A dated lookup without declaration applicability inputs is a candidate,
+    # not an approved duty rate. Keep this guard while checking stale replies.
+    assert item.candidate_duty_rate == 7.0
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert item.duty_treatment_review_required
 
     started = asyncio.Event()
     release = asyncio.Event()

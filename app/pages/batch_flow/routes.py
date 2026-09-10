@@ -426,6 +426,77 @@ def _store_scan_file_types(session, types: dict[int, str]) -> None:
     }
 
 
+def _normalized_scan_type_for_file(appmain, row: object | None, document_type: str) -> str:
+    """Return the persisted Scan type after one-primary-invoice normalization."""
+
+    parsed = appmain._document_type_from_review_value(document_type)
+    if parsed is None:
+        return document_type
+    return appmain._flow_effective_document_type_for_file(row, parsed).value
+
+
+def _scan_file_row_by_id(
+    appmain,
+    files: Sequence[object],
+    file_id: int | None,
+) -> object | None:
+    """Return the upload row for a Scan file id."""
+
+    if file_id is None:
+        return None
+    return next((row for row in files if appmain._batch_row_id(row) == file_id), None)
+
+
+def _document_id_for_scan_file(bundle: object | None, file_id: int) -> str | None:
+    """Return the packet document id associated with one uploaded file id."""
+
+    if bundle is None:
+        return None
+    for record in getattr(bundle, "documents", ()) or ():
+        document_id = str(getattr(record, "document_id", "") or "")
+        if not document_id:
+            continue
+        if source_file_id_for_document(bundle, document_id) == file_id:
+            return document_id
+    return None
+
+
+def _document_type_for_id(bundle: object | None, document_id: str) -> str:
+    """Return the current bundle document type value for a packet document id."""
+
+    if bundle is None:
+        return ""
+    for record in getattr(bundle, "documents", ()) or ():
+        if str(getattr(record, "document_id", "") or "") != document_id:
+            continue
+        document_type = getattr(record, "document_type", None)
+        value = getattr(document_type, "value", document_type)
+        return str(value or "")
+    return ""
+
+
+def _posted_scan_file_type_overrides(form) -> tuple[dict[int, str], bool]:
+    """Return all posted pre-job Scan type overrides keyed by upload file id."""
+
+    overrides: dict[int, str] = {}
+    invalid = False
+    prefix = "document_type_"
+    for key in form.keys():
+        name = str(key)
+        if not name.startswith(prefix):
+            continue
+        try:
+            file_id = int(name[len(prefix) :])
+        except ValueError:
+            continue
+        document_type = str(form.get(key) or "").strip()
+        if document_type not in FLOW_SCAN_TYPE_VALUES:
+            invalid = True
+            continue
+        overrides[file_id] = document_type
+    return overrides, invalid
+
+
 def _posted_scan_document_type(
     form,
     *,
@@ -448,16 +519,6 @@ def _posted_scan_document_type(
         value = str(form.get(key) or "").strip()
         if value:
             return value
-    extras: list[str] = []
-    for key in form.keys():
-        name = str(key)
-        if name != "document_type" and not name.startswith("document_type_"):
-            continue
-        value = str(form.get(key) or "").strip()
-        if value and value not in extras:
-            extras.append(value)
-    if len(extras) == 1:
-        return extras[0]
     return ""
 
 
@@ -466,14 +527,21 @@ def _seed_scan_file_types(
     ocr_files: tuple[tuple[int | None, str, str, bool], ...],
     *,
     triage_types: dict[int, str] | None = None,
+    review_state_types: dict[int, str] | None = None,
 ) -> dict[int, str]:
-    """Fill missing Scan types from triage, then filename hints, once OCR completes."""
+    """Fill missing Scan types from review state, triage, then filename hints."""
 
     seeded = _scan_file_types(session)
     changed = False
+    durable = review_state_types or {}
     triage = triage_types or {}
     for file_id, name, status, _is_primary in ocr_files:
         if file_id is None or status != "completed" or file_id in seeded:
+            continue
+        reviewed = str(durable.get(file_id) or "").strip()
+        if reviewed in FLOW_SCAN_TYPE_VALUES and reviewed != "unknown":
+            seeded[file_id] = reviewed
+            changed = True
             continue
         triaged = str(triage.get(file_id) or "").strip()
         if triaged in FLOW_SCAN_TYPE_VALUES and triaged != "unknown":
@@ -488,6 +556,28 @@ def _seed_scan_file_types(
     if changed:
         _store_scan_file_types(session, seeded)
     return seeded
+
+
+def _review_state_scan_file_types(appmain, files: Sequence[object]) -> dict[int, str]:
+    """Return durable reviewer-selected Scan types from upload row review state."""
+
+    chosen: dict[int, str] = {}
+    for row in files:
+        file_id = appmain._batch_row_id(row)
+        if file_id is None:
+            continue
+        state = appmain._batch_row_value(row, "review_state", None)
+        if isinstance(state, str):
+            try:
+                state = json.loads(state)
+            except json.JSONDecodeError:
+                continue
+        if not isinstance(state, dict):
+            continue
+        document_type = str(state.get("field_document_type") or "").strip()
+        if document_type in FLOW_SCAN_TYPE_VALUES and document_type != "unknown":
+            chosen[file_id] = document_type
+    return chosen
 
 
 def _approve_flow_packet_for_draft(
@@ -538,6 +628,8 @@ def _maybe_schedule_flow_resume(appmain, job: BatchJob) -> None:
         return
     if _draft_results_match_current_approval(job):
         return
+    if _repair_cached_invoice_parser_views(appmain, job):
+        appmain.batch_processor.save_authorized_job(job)
     try:
         appmain.batch_processor.schedule_approved_job_resume(
             job.job_id,
@@ -547,6 +639,47 @@ def _maybe_schedule_flow_resume(appmain, job: BatchJob) -> None:
     except RuntimeError as exc:
         _log_flow_proceed_failure(exc, "flow.proceed_resume_blocked")
         raise
+
+
+def _repair_cached_invoice_parser_views(appmain, job: BatchJob) -> bool:
+    """Repair old parser aliases from verified cached OCR before draft retry."""
+    from customs_assistant.batch.document_intelligence import DocumentInput, DocumentReconciler
+    from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import duplicate_parser_view_groups
+
+    bundle = job.document_bundle
+    store = getattr(appmain, "_ocr_layout_artifact_store", None)
+    if bundle is None or store is None or len(bundle.invoice_line_extraction.candidates) < 2:
+        return False
+    if not bundle.invoice_line_extraction.fusion_inputs:
+        return False
+    primary = next((d for d in bundle.documents if d.role.value == "primary_goods_invoice"), None)
+    if primary is None:
+        return False
+    for artifact_id in primary.source_artifact_ids:
+        try:
+            artifact = store.load(artifact_id)
+        except (FileNotFoundError, ValueError):
+            continue
+        if artifact is None or not duplicate_parser_view_groups(
+            bundle.invoice_line_extraction.candidates, source_text=artifact.normalized_text
+        ):
+            continue
+        repaired = bundle.model_copy(deep=True)
+        document = DocumentInput(
+            filename=primary.filename, text=artifact.normalized_text,
+            document_type=primary.document_type, source_file_id=primary.source_file_id,
+            segment_id=primary.segment_id, page_range=primary.page_range,
+            layout_artifacts=[artifact],
+        )
+        DocumentReconciler()._rebuild_current_extraction_after_input_metadata(
+            repaired, document=document, record=primary
+        )
+        if len(repaired.invoice_line_extraction.candidates) >= len(bundle.invoice_line_extraction.candidates):
+            continue
+        job.document_bundle = repaired
+        job.line_set_integrity = None
+        return True
+    return False
 
 
 def _draft_results_match_current_approval(job: BatchJob) -> bool:
@@ -614,17 +747,23 @@ def _log_flow_proceed_failure(exc: BaseException, event_id: str) -> None:
 
 
 def _diffs_picked_origin_country(job: BatchJob) -> str | None:
-    """Return the ISO-2 origin the reviewer typed or picked on diffs."""
+    """Return a reviewed or agreed packet origin, preserving explicit unknown."""
+
+    from customs_assistant.core.countries import normalize_country_code
 
     if origin_is_explicitly_unknown(job):
         return None
     selected = str(matrix_selected_values(job).get("country.origin_country") or "").strip()
     if not selected:
         selected = str(_reviewed_values_for_job(job).get("country.origin_country") or "").strip()
-    country = selected.upper()
-    if len(country) == 2 and country.isalpha():
-        return country
-    return None
+    if not selected:
+        origin_field = next(
+            (field for field in comparison_matrix_for_job(job).fields
+             if field.field_key == "country.origin_country"), None
+        )
+        if origin_field is not None and origin_field.status == "match":
+            selected = str(origin_field.agreed_value or "").strip()
+    return normalize_country_code(selected)
 
 
 def _draft_duty_condition_evidence(
@@ -923,6 +1062,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
 
     session_id = _session_id(session)
     review_state = appmain._stored_review_state(files)
+    file_types = _scan_file_types(session)
     confirmed_at = datetime.datetime.now(datetime.UTC).isoformat()
     completed_status = appmain.OcrExecutionStatus.COMPLETED
     for row in appmain._ordered_ocr_batch_files(files):
@@ -941,6 +1081,12 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
                 "field_document_review_confirmation_at": confirmed_at,
             }
         )
+        type_fields = appmain._flow_scan_review_state_fields(
+            row,
+            file_types.get(file_id, ""),
+        )
+        if type_fields:
+            fields.update(type_fields)
         review_state[file_id] = fields
     appmain._persist_review_state(session_id, files, review_state)
     files = list(appmain.get_session_batch_files(session_id))
@@ -957,7 +1103,6 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         fallback=stored_regulatory if isinstance(stored_regulatory, dict) else None,
     )
     form_snapshot, ocr_text = _agentic_finalization_form(appmain, files, review_state)
-    file_types = _scan_file_types(session)
     if file_types:
         form_snapshot["flow_file_type_overrides"] = json.dumps(
             {str(file_id): dtype for file_id, dtype in sorted(file_types.items())},
@@ -998,6 +1143,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         packet_input_hash=packet_input_hash,
         retention_epoch=appmain._retention_epoch_by_job.get(reservation.job_id, 0),
         file_type_overrides=tuple(sorted(file_types.items())),
+        locked_file_type_ids=tuple(sorted(file_types)),
     )
     if reservation.created:
         appmain._launch_confirmed_batch_finalization(finalization_request)
@@ -1034,6 +1180,7 @@ def _scan_view(session, *, error_message: str = "") -> ScanView:
         session,
         ocr_files,
         triage_types=appmain.cached_scan_triage_types(file_ids),
+        review_state_types=_review_state_scan_file_types(appmain, files),
     )
 
     job_id = str(session.get(_FLOW_JOB_SESSION_KEY) or "")
@@ -1677,6 +1824,7 @@ def register_batch_flow_routes(rt) -> None:
 
     @rt("/batch/flow/file/{file_id}/type")
     async def post(request, file_id: int, session):
+        appmain = _appmain()
         form = await request.form()
         document_type = _posted_scan_document_type(form, file_id=file_id)
         if document_type not in FLOW_SCAN_TYPE_VALUES:
@@ -1688,26 +1836,53 @@ def register_batch_flow_routes(rt) -> None:
                     )
                 )
             )
+        files = list(appmain.get_session_batch_files(_session_id(session)))
+        row = _scan_file_row_by_id(appmain, files, file_id)
+        document_type = _normalized_scan_type_for_file(appmain, row, document_type)
         types = _scan_file_types(session)
         types[file_id] = document_type
         _store_scan_file_types(session, types)
         return _hx_scan_panel_fragment(render_scan_list_panel(_scan_view(session)))
 
     @rt("/batch/flow/scan/confirm")
-    async def post(session):
+    async def post(request, session):
         view = _scan_view(session)
         if view.phase in {"ready_diffs", "ready_draft"} and view.job_id:
             return _hx_scan_panel_fragment(render_scan_list_panel(view))
         if view.phase != "ready_types":
             return _hx_scan_panel_fragment(render_scan_list_panel(view))
+        form = await request.form()
+        posted_types, has_invalid_type = _posted_scan_file_type_overrides(form)
+        if has_invalid_type:
+            return _hx_scan_panel_fragment(
+                render_scan_list_panel(
+                    _scan_view(
+                        session,
+                        error_message=t("flow.error_invalid_document_type"),
+                    )
+                )
+            )
+        appmain = _appmain()
+        files = list(appmain.get_session_batch_files(_session_id(session)))
+        if posted_types:
+            posted_types = {
+                file_id: _normalized_scan_type_for_file(
+                    appmain,
+                    _scan_file_row_by_id(appmain, files, file_id),
+                    document_type,
+                )
+                for file_id, document_type in posted_types.items()
+            }
+            types = _scan_file_types(session)
+            types.update(posted_types)
+            _store_scan_file_types(session, types)
+            view = _scan_view(session)
         if not scan_completed_files_have_types(view):
             return _hx_scan_panel_fragment(
                 render_scan_list_panel(
                     _scan_view(session, error_message=t("flow.error_types_unconfirmed"))
                 )
             )
-        appmain = _appmain()
-        files = list(appmain.get_session_batch_files(_session_id(session)))
         job_id = _auto_confirm_and_start(appmain, session, files)
         if job_id:
             session[_FLOW_JOB_SESSION_KEY] = job_id
@@ -1962,7 +2137,10 @@ def register_batch_flow_routes(rt) -> None:
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
         form = await request.form()
-        document_type = _posted_scan_document_type(form, document_id=document_id)
+        source_file_id = source_file_id_for_document(job.document_bundle, document_id) if job.document_bundle else None
+        document_type = _posted_scan_document_type(
+            form, file_id=source_file_id, document_id=document_id,
+        )
         if document_type not in FLOW_SCAN_TYPE_VALUES:
             return _hx_scan_panel_fragment(
                 render_scan_list_panel(
@@ -1985,6 +2163,9 @@ def register_batch_flow_routes(rt) -> None:
                     )
                 )
             )
+        files = list(appmain.get_session_batch_files(_session_id(session)))
+        row = _scan_file_row_by_id(appmain, files, source_file_id)
+        document_type = _normalized_scan_type_for_file(appmain, row, document_type)
         if not _ensure_flow_review_state(job):
             return _hx_scan_panel_fragment(
                 render_scan_list_panel(
@@ -2014,6 +2195,10 @@ def register_batch_flow_routes(rt) -> None:
             appmain.batch_processor.save_reviewed_job(
                 job, expected_revision=expected_revision
             )
+        if source_file_id is not None:
+            types = _scan_file_types(session)
+            types[source_file_id] = document_type
+            _store_scan_file_types(session, types)
         return _hx_scan_panel_fragment(render_scan_list_panel(_scan_view(session)))
 
     @rt("/batch/flow/{job_id}/scan/continue")
@@ -2026,6 +2211,76 @@ def register_batch_flow_routes(rt) -> None:
         next_step = str(form.get("next") or "diffs").strip()
         if next_step not in {"diffs", "draft"}:
             next_step = "diffs"
+        posted_types, has_invalid_type = _posted_scan_file_type_overrides(form)
+        if has_invalid_type:
+            return _hx_stay_on_scan_root(
+                session,
+                error_message=t("flow.error_invalid_document_type"),
+            )
+        if any(document_type in {"", "unknown"} for document_type in posted_types.values()):
+            return _hx_stay_on_scan_root(
+                session,
+                error_message=t("flow.error_types_unconfirmed"),
+            )
+        if posted_types:
+            files = list(appmain.get_session_batch_files(_session_id(session)))
+            normalized_types = {
+                file_id: _normalized_scan_type_for_file(
+                    appmain,
+                    _scan_file_row_by_id(appmain, files, file_id),
+                    document_type,
+                )
+                for file_id, document_type in posted_types.items()
+            }
+            if not _ensure_flow_review_state(job):
+                return _hx_stay_on_scan_root(
+                    session,
+                    error_message=t("flow.error_review_pending"),
+                )
+            overlays = _type_overrides(job)
+            expected_revision = _log_revision(job)
+            save_expected_revision = expected_revision
+            appended_any = False
+            for file_id, document_type in sorted(normalized_types.items()):
+                document_id = _document_id_for_scan_file(job.document_bundle, file_id)
+                if document_id is None:
+                    continue
+                current_type = overlays.get(document_id) or _document_type_for_id(
+                    job.document_bundle,
+                    document_id,
+                )
+                if current_type == document_type:
+                    continue
+                try:
+                    appended = append_packet_review_command(
+                        job,
+                        actor_id=_session_id(session) or "reviewer",
+                        expected_revision=expected_revision,
+                        command_type=ReviewCommandType.RECLASSIFY_DOCUMENT,
+                        target_id=document_id,
+                        reason="flow_scan_type_override",
+                        field_key="document.type",
+                        before_value=current_type or None,
+                        after_value=document_type,
+                        idempotency_key=f"flow_doc_type:{document_id}:{document_type}",
+                    )
+                except ValueError as exc:
+                    return _hx_stay_on_scan_root(
+                        session,
+                        error_message=str(exc),
+                    )
+                if appended:
+                    appended_any = True
+                    expected_revision += 1
+                    overlays[document_id] = document_type
+            if appended_any:
+                appmain.batch_processor.save_reviewed_job(
+                    job,
+                    expected_revision=save_expected_revision,
+                )
+            types = _scan_file_types(session)
+            types.update(normalized_types)
+            _store_scan_file_types(session, types)
         # Filename hints are display-only. Re-extract only when the reviewer
         # actually changed a type dropdown (RECLASSIFY_DOCUMENT overlays).
         overlays = _type_overrides(job)

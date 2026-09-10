@@ -587,8 +587,35 @@ def test_pin_user_primary_keeps_one_primary_file() -> None:
     assert pinned is records[0]
     assert records[0].role is DocumentRole.PRIMARY_GOODS_INVOICE
     assert records[1].role is DocumentRole.SUPPORTING_VALUATION
-    assert records[1].document_type is DocumentType.COMMERCIAL_INVOICE
+    assert records[1].document_type is DocumentType.SERVICE_INVOICE
     assert records[2].role is DocumentRole.SUPPORTING_TRANSPORT
+
+
+def test_commercial_invoice_restart_requires_user_primary_file() -> None:
+    """A known primary upload prevents another document from becoming main invoice."""
+
+    from customs_assistant.batch.document_intelligence.primary_pinning import (
+        commercial_invoice_restart_allowed,
+    )
+
+    assert (
+        commercial_invoice_restart_allowed(
+            DocumentType.OTHER,
+            DocumentType.COMMERCIAL_INVOICE,
+            filename="commercial_invoice.pdf",
+            user_primary_filename="commercial_invoice.pdf",
+        )
+        is True
+    )
+    assert (
+        commercial_invoice_restart_allowed(
+            DocumentType.OTHER,
+            DocumentType.COMMERCIAL_INVOICE,
+            filename="declaration_temp_storage.pdf",
+            user_primary_filename="commercial_invoice.pdf",
+        )
+        is False
+    )
 
 
 def test_pin_user_primary_keeps_supporting_segments_of_the_same_upload() -> None:

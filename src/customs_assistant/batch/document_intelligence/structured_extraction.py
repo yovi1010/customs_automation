@@ -2113,6 +2113,7 @@ class DocumentObjectExtractionAgent:
         filename: str,
         source_type: str = "llm_inferred",
         document_type_override: DocumentType | None = None,
+        document_type_locked: bool = False,
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
         user_primary_filename: str = "",
@@ -2127,6 +2128,7 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             source_type=source_type,
             document_type_override=document_type_override,
+            document_type_locked=document_type_locked,
             language=language,
             layout_artifact=layout_artifact,
             user_primary_filename=primary_name,
@@ -2158,6 +2160,7 @@ class DocumentObjectExtractionAgent:
                 filename=filename,
                 source_type=source_type,
                 document_type_override=document_type_override,
+                document_type_locked=document_type_locked,
                 language=language,
                 layout_artifact=layout_artifact,
                 user_primary_filename=primary_name,
@@ -2203,6 +2206,7 @@ class DocumentObjectExtractionAgent:
         filename: str,
         source_type: str = "llm_inferred",
         document_type_override: DocumentType | None = None,
+        document_type_locked: bool = False,
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
         user_primary_filename: str = "",
@@ -2215,6 +2219,7 @@ class DocumentObjectExtractionAgent:
             filename: Source filename for provenance.
             source_type: Provenance source type for inferred fields.
             document_type_override: Reviewer-selected document type, if any.
+            document_type_locked: Whether the reviewer-selected type is final.
             language: Preferred language for user-facing notes and rationale.
             layout_artifact: Canonical layout evidence for the same document.
 
@@ -2315,6 +2320,7 @@ class DocumentObjectExtractionAgent:
                 layout_artifact=layout_artifact,
                 trace_builder=trace_builder,
                 eligibility_started=eligibility_started,
+                document_type_locked=document_type_locked,
                 user_primary_filename=user_primary_filename,
             )
         if self._bundle_needs_agent(schema_base, schema):
@@ -2536,6 +2542,7 @@ class DocumentObjectExtractionAgent:
         layout_artifact: OcrLayoutArtifact | None,
         trace_builder: _ExtractionTraceBuilder,
         eligibility_started: tuple[datetime, float],
+        document_type_locked: bool = False,
         user_primary_filename: str = "",
     ) -> DocumentBundle:
         """Run classify/restart/edit enrichment for non-invoice documents.
@@ -2550,6 +2557,7 @@ class DocumentObjectExtractionAgent:
             layout_artifact: Optional layout evidence for the same file.
             trace_builder: Open extraction trace for this attempt.
             eligibility_started: Eligibility stage start timestamps.
+            document_type_locked: Whether classification must stay on ``schema``.
 
         Returns:
             Bundle with typed field edits applied and one terminal trace.
@@ -2649,7 +2657,7 @@ class DocumentObjectExtractionAgent:
                 draft=draft0,
                 deterministic_type=t0,
                 language=language,
-                type_locked=False,
+                type_locked=document_type_locked,
                 provider=provider,
             )
         except Exception as exc:
@@ -2682,6 +2690,15 @@ class DocumentObjectExtractionAgent:
                 ExtractionRunStatus.FAILED,
             )
 
+        if document_type_locked:
+            response.classification = response.classification.model_copy(
+                update={
+                    "document_type": t0,
+                    "verdict": ClassificationAction.CONFIRM,
+                    "restart_required": False,
+                }
+            )
+            response.restart_required = False
         classification_codes = self._classification_reason_codes(response, t0)
         classification_status = (
             ExtractionRunStatus.BLOCKED
@@ -3842,6 +3859,7 @@ class DocumentObjectExtractionAgent:
             for column in schema.line_item_columns
             if column.agent_fill_allowed and (column.required or column.material)
         ]
+        self._reconcile_schema_metric_ton_quantities(extraction.line_items)
         for sequence, item in enumerate(extraction.line_items, start=1):
             if any(
                 provenance.source_type == "llm_extraction_sequence_fallback" for provenance in item.source_provenance
@@ -9000,6 +9018,37 @@ OCR text:
             return Decimal(str(legacy))
         except (InvalidOperation, ValueError):
             return None
+
+    def _reconcile_schema_metric_ton_quantities(
+        self,
+        line_items: list[SchemaLineItem],
+    ) -> None:
+        """Repair 1000x metric-ton quantities when row arithmetic proves it."""
+
+        for item in line_items:
+            unit = (item.unit or "").strip().casefold()
+            if unit not in {"mt", "t", "ton", "tons", "tonne", "tonnes"}:
+                continue
+            quantity = self._exact_schema_number(item.exact_quantity, item.quantity)
+            unit_price = self._exact_schema_number(item.exact_unit_price, item.unit_price)
+            line_value = self._exact_schema_number(item.exact_line_value, item.line_value)
+            if quantity is None or unit_price is None or line_value is None or unit_price <= 0:
+                continue
+            if abs((quantity * unit_price) - line_value) <= Decimal("0.005"):
+                continue
+            corrected = quantity / Decimal("1000")
+            if abs((corrected * unit_price) - line_value) > Decimal("0.005"):
+                continue
+            item.quantity = float(corrected)
+            exact = ExactCustomsNumber.parse(format(corrected, "f"), locale="en")
+            if item.exact_quantity is not None:
+                exact = exact.model_copy(
+                    update={
+                        "raw_token": item.exact_quantity.raw_token,
+                        "locale": item.exact_quantity.locale,
+                    }
+                )
+            item.exact_quantity = exact
 
     def _line_total_issues(
         self,

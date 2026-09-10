@@ -926,6 +926,7 @@ class ProcessedLineItem(BaseModel):
 
     # Overall status
     candidate_duty_rate: float | None = None
+    duty_taric_snapshot: DeclarationTaricEnrichment | None = None
     duty_lookup_failed: bool = False
     duty_review_reason: str | None = None
     status: ItemStatus = ItemStatus.PENDING
@@ -1100,6 +1101,128 @@ class DecisionOutputArchive(BaseModel):
     export_state: Bg415AExportJobState | None = None
 
 
+def _restored_reviewed_row_taric_code(
+    snapshot: object,
+    row: ReviewedGoodsRow,
+    bundle: DocumentBundle | None = None,
+) -> str | None:
+    """Return a reviewed row's source HS/CN/TARIC value when one is available."""
+
+    for attribute in ("document_hs_code", "hs_code", "taric_code"):
+        value = getattr(row, attribute, None)
+        if value:
+            return str(value)
+    line_id = str(getattr(row, "line_id", "") or "")
+    candidates = (
+        f"classification.{line_id}.taric_code",
+        f"classification.{line_id}.document_hs_code",
+        f"goods.{line_id}.document_hs_code",
+        f"{line_id}.document_hs_code",
+        "goods.document_hs_code",
+        "document_hs_code",
+        "classification.taric_code",
+        "taric_code",
+    )
+    reviewed_values = getattr(snapshot, "reviewed_values", {}) or {}
+    for key in candidates:
+        value = reviewed_values.get(key)
+        if value:
+            return str(value)
+    if bundle is not None:
+        row_id = str(getattr(row, "line_id", "") or "")
+        goods = getattr(getattr(bundle, "declaration_facts", None), "goods", None)
+        for line in getattr(goods, "lines", ()) or ():
+            if row_id != getattr(line, "line_id", "") and row_id not in (
+                getattr(line, "source_candidate_ids", None) or ()
+            ):
+                continue
+            value = _fact_value_text(getattr(line, "hs_code", None))
+            if value:
+                return value
+            for fact in getattr(line, "supporting_facts", ()) or ():
+                if str(getattr(fact, "key", "") or "") in {
+                    "goods.document_hs_code",
+                    "document_hs_code",
+                    "goods.hs_code",
+                    "hs_code",
+                }:
+                    value = _fact_value_text(fact)
+                    if value:
+                        return value
+        for candidate in tuple(getattr(bundle, "merged_goods_candidates", ()) or ()) + tuple(
+            getattr(getattr(bundle, "invoice_line_extraction", None), "candidates", ()) or ()
+        ) + tuple(getattr(bundle, "goods_candidates", ()) or ()):
+            if row_id and row_id != str(getattr(candidate, "candidate_id", "") or ""):
+                continue
+            value = str(getattr(candidate, "document_hs_code", "") or "").strip()
+            if value:
+                return value
+    return None
+
+
+def _fact_value_text(fact: object | None) -> str:
+    """Return a fact value as text without importing document models at runtime."""
+
+    value = getattr(fact, "value", fact)
+    return str(value or "").strip()
+
+
+def _reviewed_row_invoice_value(row: ReviewedGoodsRow) -> float | None:
+    """Return the reviewed row invoice value as a float when numeric."""
+
+    line_value = getattr(row, "line_value", None)
+    value = getattr(line_value, "value", None)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _reviewed_row_fallback_customs_value(
+    row: ReviewedGoodsRow,
+    invoice_value: float | None,
+) -> float | None:
+    """Use EUR transaction value as a provisional draft customs value."""
+
+    currency = str(
+        getattr(row, "currency", None)
+        or getattr(getattr(row, "line_value", None), "currency", None)
+        or ""
+    ).upper()
+    if currency != "EUR":
+        return None
+    return invoice_value
+
+
+def _failed_draft_item_from_reviewed_row(
+    index: int,
+    snapshot: object,
+    row: ReviewedGoodsRow,
+    bundle: DocumentBundle | None,
+) -> ProcessedLineItem:
+    """Expose approved review input on the draft page after decision refresh fails."""
+
+    invoice_value = _reviewed_row_invoice_value(row)
+    return ProcessedLineItem(
+        line_number=index,
+        line_id=f"decl-line-{index:03d}",
+        source_line_id=row.line_id,
+        description=row.description,
+        quantity=float(row.quantity.value) if row.quantity is not None else None,
+        unit=row.unit,
+        invoice_value=invoice_value,
+        currency=row.currency,
+        package_count=row.package_count,
+        net_mass=row.net_mass,
+        gross_mass=row.gross_mass,
+        customs_value=_reviewed_row_fallback_customs_value(row, invoice_value),
+        taric_code=_restored_reviewed_row_taric_code(snapshot, row, bundle),
+        status=ItemStatus.REQUIRES_INPUT,
+    )
+
+
 class BatchJob(BaseModel):
     """A batch processing job.
 
@@ -1229,7 +1352,7 @@ class BatchJob(BaseModel):
                     item.description = row.description
                     item.quantity = float(row.quantity.value) if row.quantity is not None else None
                     item.unit = row.unit
-                    item.invoice_value = float(row.line_value.value) if row.line_value is not None else None
+                    item.invoice_value = _reviewed_row_invoice_value(row)
                     item.currency = row.currency
                     item.net_mass = row.net_mass
                     item.gross_mass = row.gross_mass
@@ -1257,26 +1380,50 @@ class BatchJob(BaseModel):
         self.status = JobStatus.AWAITING_REVIEW
         self.error = "Packet inputs changed; refresh decisions for the current approved revision."
 
-    def restore_failed_draft_inputs(self) -> None:
+    def restore_failed_draft_inputs(self, *, overlay_existing: bool = False) -> None:
         """Expose saved review rows after failure without inventing decisions."""
         ledger = self.packet_snapshot_ledger
-        if self.items or not self.error or ledger is None or not ledger.snapshots:
+        if not self.error or ledger is None or not ledger.snapshots:
             return
         if self.status is not JobStatus.AWAITING_REVIEW:
             return
-        self.items = [ProcessedLineItem(
-            line_number=index, line_id=f"decl-line-{index:03d}", source_line_id=row.line_id,
-            description=row.description,
-            quantity=float(row.quantity.value) if row.quantity is not None else None,
-            unit=row.unit, invoice_value=float(row.line_value.value) if row.line_value is not None else None,
-            currency=row.currency, package_count=row.package_count,
-            net_mass=row.net_mass, gross_mass=row.gross_mass,
-            status=ItemStatus.REQUIRES_INPUT,
-        ) for index, row in enumerate(ledger.current_snapshot.reviewed_rows, 1)]
+        if self.items:
+            if not overlay_existing:
+                return
+            rows = {row.line_id: row for row in ledger.current_snapshot.reviewed_rows}
+            for item in self.items:
+                row = rows.get(item.source_line_id or "") or rows.get(item.line_id or "")
+                if row is None:
+                    continue
+                item.taric_code = _restored_reviewed_row_taric_code(
+                    ledger.current_snapshot,
+                    row,
+                    self.document_bundle,
+                )
+                invoice_value = item.invoice_value
+                if invoice_value is None:
+                    invoice_value = _reviewed_row_invoice_value(row)
+                    item.invoice_value = invoice_value
+                item.customs_value = _reviewed_row_fallback_customs_value(row, invoice_value)
+            self.decision_outputs_stale = True
+            return
+        self.items = [
+            _failed_draft_item_from_reviewed_row(
+                index,
+                ledger.current_snapshot,
+                row,
+                self.document_bundle,
+            )
+            for index, row in enumerate(ledger.current_snapshot.reviewed_rows, 1)
+        ]
         self.decision_outputs_stale = True
 
     def ensure_decision_outputs_current(self) -> None:
         """Quarantine unverified saved outputs without changing their source packet."""
+        if self.decision_outputs_stale:
+            # These are already quarantined review inputs, potentially restored
+            # after a worker failure. Do not erase them or its diagnostic again.
+            return
         ledger = self.packet_snapshot_ledger
         if ledger is None or not ledger.snapshots or self.status == JobStatus.PROCESSING:
             return

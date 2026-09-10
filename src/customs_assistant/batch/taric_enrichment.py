@@ -23,6 +23,7 @@ from customs_assistant.core.duty_service import (
     DutyResult,
     TaricDutyLookupOutcome,
     TaricDutyMeasure,
+    TaricDutyMeasureEvaluation,
     TaricDutyService,
 )
 from customs_assistant.core.log_safety import log_safe_event
@@ -230,6 +231,7 @@ class DeclarationTaricEnrichment(BaseModel):
     regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
     mfn_duty_rate: float | None = None
     base_duty_rate: float | None = None
+    duty_measure_evaluation: TaricDutyMeasureEvaluation | None = None
     candidate_duty_rate: float | None = None
     effective_duty_rate: float | None = None
     conditional_duty_rates: list[float] = Field(default_factory=list)
@@ -595,6 +597,16 @@ async def enrich_declaration_taric_line(
         lookup_country,
         reference_date=regulatory_context.effective_date,
     )
+    return build_declaration_taric_enrichment(context, result)
+
+
+def build_declaration_taric_enrichment(
+    context: DeclarationTaricLineContext, result: DutyResult,
+) -> DeclarationTaricEnrichment:
+    """Build the same auditable snapshot for pipeline and draft lookup results."""
+    regulatory_context = context.regulatory_context or TaricRegulatoryContext()
+    missing_applicability_inputs = _missing_taric_applicability_preconditions(regulatory_context)
+    lookup_country = context.duty_treatment_country or context.origin_country or ""
     condition_evidence = _condition_evidence_for_result(context, result)
     if result.measure_evaluation is not None and condition_evidence:
         reevaluated = TaricDutyService().evaluate_duty_measures(
@@ -679,6 +691,7 @@ async def enrich_declaration_taric_line(
             else None
         ),
         base_duty_rate=result.base_rate,
+        duty_measure_evaluation=result.measure_evaluation,
         candidate_duty_rate=(
             result.measure_evaluation.candidate_measure.duty_rate
             if result.measure_evaluation is not None

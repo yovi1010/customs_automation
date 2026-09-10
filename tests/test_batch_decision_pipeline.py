@@ -52,10 +52,15 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DeclarationSourceAnchor,
+    DocumentRecord,
     DocumentRole,
     DocumentType,
     ExtractionRunStatus,
     ExtractionRunTrace,
+    GoodsDeclarationFacts,
+    InvoiceDeclarationFacts,
 )
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
@@ -141,6 +146,114 @@ class FakeExpansionProvider:
                 confidence=0.9,
             )
         ]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_promotes_document_hs_code_and_selects_declarable_taric() -> None:
+    invoice = "commercial_invoice.pdf"
+    certificate = "certificat_origin.pdf"
+    invoice_total = _declaration_fact("invoice.goods_value", "25712.50 EUR", invoice)
+    bundle = DocumentBundle(
+        bundle_id="document-code-promotion",
+        documents=[
+            DocumentRecord(
+                document_id=invoice,
+                filename=invoice,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                page_range=[1],
+            ),
+            DocumentRecord(
+                document_id=certificate,
+                filename=certificate,
+                document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+                confidence=0.95,
+                page_range=[1],
+            ),
+        ],
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                invoice_date=_declaration_fact("invoice.date", "09.02.2024", invoice),
+                goods_value=invoice_total,
+                total_amount=invoice_total.model_copy(deep=True),
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    DeclarationGoodsLine(
+                        line_id="goods-001",
+                        description=_declaration_fact(
+                            "goods.description",
+                            "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                            invoice,
+                        ),
+                        quantity=_declaration_fact("goods.quantity", "23.375", invoice),
+                        unit=_declaration_fact("goods.unit", "MT", invoice),
+                        value=_declaration_fact("goods.value", "25712.50 EUR", invoice),
+                        currency=_declaration_fact("goods.currency", "EUR", invoice),
+                        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                    )
+                ]
+            ),
+            alternatives=[
+                _declaration_fact(
+                    "goods.document_hs_code",
+                    "39012090",
+                    certificate,
+                    excerpt="HS-No 39012090",
+                )
+            ],
+        ),
+    )
+    pipeline = BatchDecisionPipeline()
+    pipeline._determine_origin_preferences = AsyncMock(return_value=[])
+    pipeline._enrich_taric_lines = AsyncMock(return_value=[])
+    classifier = FakeClassifier(hostalen_classification_result())
+
+    result = await pipeline.run(
+        job=BatchJob(job_id=bundle.bundle_id),
+        document_bundle=bundle,
+        classifier=classifier,
+        document_code_expansion_provider=FakeExpansionProvider(),
+        valuation_provider=FakeValuationProvider(),
+    )
+
+    assert classifier.items[0].taric_code == "39012090"
+    assert result.normalized_lines[0].hs_code == "3901209000"
+    assert result.processed_items[0].taric_code == "3901209000"
+    assert result.processed_items[0].customs_value == 25712.5
+    assert result.line_set_integrity.status == "ready"
+
+
+def _declaration_fact(
+    key: str,
+    value: str,
+    document: str,
+    *,
+    excerpt: str | None = None,
+) -> DeclarationFact:
+    return DeclarationFact(
+        key=key,
+        category=(
+            DeclarationFactCategory.INVOICE
+            if key.startswith("invoice.")
+            else DeclarationFactCategory.GOODS
+        ),
+        value=value,
+        confidence=0.94,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document=document,
+                source_document_id=document,
+                field_path=key,
+                excerpt=excerpt or value,
+                page_number=1,
+                confidence=0.94,
+            )
+        ],
+    )
 
 
 @pytest.mark.asyncio
