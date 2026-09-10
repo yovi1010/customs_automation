@@ -1650,7 +1650,6 @@ def render_flow_entry_page(session) -> object:
             ),
         ),
         show_demo_banner=False,
-        show_new_session=False,
     )
 
 
@@ -1756,7 +1755,9 @@ def register_batch_flow_routes(rt) -> None:
         else:
             appmain.batch_files.delete_for_owner(session_id, file_id)
         appmain._clear_ocr_file_cache(file_id)
-        return _htmx_redirect("/batch/flow")
+        return render_flow_upload_page(
+            list(appmain.get_session_batch_files(session_id))
+        )
 
     @rt("/batch/flow/analyze")
     async def post(session):
@@ -1783,7 +1784,6 @@ def register_batch_flow_routes(rt) -> None:
         view = _scan_view(session)
         return appmain.layout(
             render_flow_scan_page(view),
-            show_new_session=False,
         )
 
     @rt("/batch/flow/scan/log")
@@ -1913,7 +1913,6 @@ def register_batch_flow_routes(rt) -> None:
             return PlainTextResponse("Job not found", status_code=404)
         return appmain.layout(
             _render_diffs_root(session, job),
-            show_new_session=False,
         )
 
     @rt("/batch/flow/{job_id}/diffs/pick")
@@ -2467,7 +2466,7 @@ def register_batch_flow_routes(rt) -> None:
             skip_diffs=job_id not in _diffs_seen_job_ids(session)
             and job_id not in _flagged_job_ids(session),
         )
-        return appmain.layout(page, show_new_session=False)
+        return appmain.layout(page)
 
     @rt("/batch/flow/{job_id}/draft/body")
     async def get(job_id: str, session):
@@ -2850,7 +2849,7 @@ def register_batch_flow_routes(rt) -> None:
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
         page = render_flow_declaration_page(job_id, _declaration_body(job))
-        return appmain.layout(page, show_new_session=False)
+        return appmain.layout(page)
 
     @rt("/batch/flow/{job_id}/declaration/field")
     async def post(request, job_id: str, session):

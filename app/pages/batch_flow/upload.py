@@ -120,6 +120,9 @@ def render_flow_file_list(files: list[dict[str, object]]) -> object:
                         cls="flow-btn flow-btn-ghost",
                         title=t("flow.upload_remove"),
                         hx_post=f"/batch/flow/file/{file_id}/delete",
+                        hx_target="#flow-root",
+                        hx_swap="outerHTML",
+                        hx_disabled_elt="this",
                     ),
                     cls=f"flow-file-row{' is-primary' if is_primary else ''}",
                 )

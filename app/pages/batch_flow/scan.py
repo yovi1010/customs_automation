@@ -1790,16 +1790,16 @@ def render_document_preview(
             id="flow-preview-frame",
             data_zoom="1",
             cls="flow-preview-frame",
-            style=f"background-image:url('{stream}');background-size:contain;background-repeat:no-repeat;background-position:top center;min-height:720px;",
+            style=f"background-image:url('{stream}');background-size:contain;background-repeat:no-repeat;background-position:top center;height:100%;",
         )
         if is_image
         else Div(
             Iframe(
-                src=stream,
+                src=f"{stream}#view=FitH",
                 cls="flow-preview-frame",
                 id="flow-preview-frame",
                 data_zoom="1",
-                style="border:0;min-height:720px;width:100%;",
+                style="border:0;height:100%;width:100%;",
             )
         )
     )
@@ -1852,7 +1852,7 @@ def render_document_preview(
             zoom_script,
             cls="flow-viewer",
         ),
-        cls="flow-modal-back",
+        cls="flow-modal-back flow-preview-back",
         onclick="if(event.target===this) this.innerHTML=''",
     )
 

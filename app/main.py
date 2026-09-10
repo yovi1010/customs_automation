@@ -4944,15 +4944,6 @@ def create_header(show_back: bool = False, show_new_session: bool = True):
                 # App navigation items
                 Div(
                     Ul(
-                        Li(
-                            A(
-                                I(cls="bi bi-kanban me-2"),
-                                t("header.operations"),
-                                href="/operations",
-                                cls="nav-link-custom nav-link-operations",
-                            ),
-                            cls="nav-item d-flex align-items-center",
-                        ),
                         # Language Switcher
                         Li(
                             A(

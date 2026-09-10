@@ -59,6 +59,7 @@ from app.pages.batch_flow.scan import (
     document_type_label,
     humanize_fact_value,
     merge_filename_type_hints,
+    render_document_preview,
     render_flow_scan_page,
     render_scan_list_panel,
     scan_completed_files_have_types,
@@ -196,7 +197,58 @@ def test_upload_screen_enables_analyze_when_primary_is_marked() -> None:
     assert 'id="flow-file-input"' in html
     assert "ondrop=" in html
     assert 'hx-post="/batch/flow/file/2/delete"' in html
+    assert 'hx-target="#flow-root"' in html
+    assert 'hx-swap="outerHTML"' in html
     assert "hx-delete=" not in html
+
+
+def test_upload_delete_returns_updated_flow_without_page_redirect(monkeypatch) -> None:
+    """Removing a file refreshes only the batch workspace instead of navigating."""
+
+    import app.main as app_main
+    from starlette.testclient import TestClient
+
+    remaining = [
+        {"id": 1, "filename": "invoice.pdf", "is_primary": True, "size_bytes": 2048}
+    ]
+    deleted: list[tuple[str, int]] = []
+
+    class FakeBatchFiles:
+        def delete_for_owner(self, owner_id: str, file_id: int) -> bool:
+            deleted.append((owner_id, file_id))
+            return True
+
+    monkeypatch.setattr(app_main, "batch_retention_service", None)
+    monkeypatch.setattr(app_main, "batch_files", FakeBatchFiles())
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _owner_id: remaining)
+    monkeypatch.setattr(app_main, "_clear_ocr_file_cache", lambda _file_id: None)
+
+    with TestClient(app_main.app) as client:
+        response = client.post(
+            "/batch/flow/file/2/delete",
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert 'id="flow-root"' in response.text
+    assert "invoice.pdf" in response.text
+    assert "cmr.pdf" not in response.text
+    assert len(deleted) == 1
+    assert deleted[0][1] == 2
+
+
+def test_document_preview_uses_responsive_reading_surface() -> None:
+    """PDF review should use the available viewport instead of a small fixed modal."""
+
+    html = to_xml(render_document_preview(17, "supporting.pdf", "application/pdf"))
+
+    assert 'class="flow-modal-back flow-preview-back"' in html
+    assert "/batch/file/17/stream#view=FitH" in html
+    assert "height:100%;width:100%;" in html
+    assert "width: min(1440px, calc(100vw - 32px))" in FLOW_CSS
+    assert "height: min(960px, calc(100dvh - 32px))" in FLOW_CSS
+    assert "@media (max-width: 640px)" in FLOW_CSS
 
 
 def test_scan_blocked_invoice_build_explains_how_to_continue() -> None:

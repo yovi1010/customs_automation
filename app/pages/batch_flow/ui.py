@@ -415,13 +415,22 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 .flow-type-select::-ms-expand { display: none; }
 .flow-type-select.is-info { background-color: #EFF6FF; color: #2563EB; }
 .flow-type-select.is-warn { background-color: #FEF9C3; color: #854D0E; }
-.flow-viewer { width: min(920px, 100%); height: min(820px, calc(100vh - 48px)); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; display: flex; flex-direction: column; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
+.flow-viewer { width: min(1440px, calc(100vw - 32px)); height: min(960px, calc(100vh - 32px)); height: min(960px, calc(100dvh - 32px)); background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; display: flex; flex-direction: column; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
+.flow-modal-back.flow-preview-back { padding: 16px; }
 .flow-viewer-h { padding: 16px 24px; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; gap: 12px; }
-.flow-viewer-h h2 { margin: 0; font-size: 16px; }
+.flow-viewer-h h2 { margin: 0; font-size: 16px; min-width: 0; overflow-wrap: anywhere; }
 .flow-viewer-tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .flow-viewer-zoom { font-variant-numeric: tabular-nums; color: #64748B; font-size: 12px; font-weight: 600; min-width: 40px; text-align: center; }
-.flow-viewer-b { flex: 1; overflow: auto; background: #F1F5F9; display: flex; justify-content: center; align-items: flex-start; padding: 24px; }
-.flow-preview-frame { background: #fff; width: 100%; min-height: 640px; border: 1px solid #E2E8F0; transform-origin: top center; }
+.flow-viewer-b { flex: 1; min-height: 0; overflow: auto; background: #F1F5F9; display: flex; justify-content: center; align-items: stretch; padding: 16px; }
+.flow-preview-frame { display: block; flex: 1 0 100%; background: #fff; width: 100%; height: 100%; min-height: 0; border: 1px solid #E2E8F0; transform-origin: top center; }
+@media (max-width: 640px) {
+  .flow-modal-back.flow-preview-back { padding: 8px; }
+  .flow-viewer { width: calc(100vw - 16px); height: calc(100vh - 16px); height: calc(100dvh - 16px); }
+  .flow-viewer-h { padding: 12px; align-items: flex-start; flex-wrap: wrap; }
+  .flow-viewer-h h2 { width: 100%; }
+  .flow-viewer-tools { width: 100%; margin-left: 0; justify-content: flex-end; }
+  .flow-viewer-b { padding: 8px; }
+}
 @keyframes flow-spin { to { transform: rotate(360deg); } }
 .flow-tip {
   display: flex; align-items: flex-start; gap: 8px;
