@@ -74,7 +74,7 @@ def _source_card(source: object) -> object:
             A(f"{source_filename(raw_name)}{page_suffix}",
               href=f"/batch/flow/file/{source.source_file_id}/preview",
               hx_get=f"/batch/flow/file/{source.source_file_id}/preview",
-              hx_target="#flow-modal", hx_swap="innerHTML", role="button", tabindex="0")
+              hx_target="#flow-modal", hx_swap="innerHTML")
             if getattr(source, "source_file_id", "") else f"{source_filename(raw_name)}{page_suffix}",
             cls="doc",
         ),
@@ -90,20 +90,55 @@ def _source_card(source: object) -> object:
     )
 
 
-def _choice_row(job_id: str, field_item: object, option: object) -> object:
+def _source_chip(source: object) -> object:
+    """Render one compact, previewable source reference for a candidate."""
+
+    raw_name = str(getattr(source, "source_document", "") or "")
+    pages = list(getattr(source, "page_range", None) or [])
+    page_suffix = f" · {t('flow.diffs_page')} {pages[0]}" if pages else ""
+    label = f"{source_filename(raw_name)}{page_suffix}"
+    file_id = getattr(source, "source_file_id", "")
+    if not file_id:
+        return Span(label, cls="flow-source-chip")
+    return A(
+        label,
+        href=f"/batch/flow/file/{file_id}/preview",
+        hx_get=f"/batch/flow/file/{file_id}/preview",
+        hx_target="#flow-modal",
+        hx_swap="innerHTML",
+        cls="flow-source-chip",
+    )
+
+
+def _choice_row(
+    job_id: str,
+    field_item: object,
+    option: object,
+    sources: list[object],
+) -> object:
+    """Render a decision-first candidate row with compact source evidence."""
+
     field_key = str(getattr(field_item, "field_key", ""))
     value_text = humanize_fact_value(getattr(option, "value_text", ""))
     selected = humanize_fact_value(getattr(field_item, "selected_value", "")) == value_text
     suggested = bool(getattr(option, "suggested", False))
-    source_docs = ", ".join(source_filename(d) for d in (getattr(option, "source_documents", ()) or ()))
-    source_line = source_docs
-    if suggested:
-        source_line = f"{source_docs} · {t('flow.diffs_suggested')}"
     option_note = _localize_option_note(str(getattr(option, "note", "") or ""))
+    excerpt = next(
+        (
+            str(getattr(source, "excerpt", "") or "").strip()
+            for source in sources
+            if str(getattr(source, "excerpt", "") or "").strip()
+        ),
+        "",
+    )
+    technical_value = bool(re.search(r"\d", value_text)) and not bool(
+        re.search(r"\s", value_text)
+    )
     input_attrs: dict[str, object] = {
         "type": "radio",
         "name": f"pick-{field_key}",
         "cls": "flow-radio",
+        "aria_label": _fill_flow_template("flow.diffs_use_value", value=value_text),
         "hx_post": f"/batch/flow/{job_id}/diffs/pick",
         "hx_trigger": "change",
         "hx_vals": json.dumps({"field_key": field_key, "value": value_text}),
@@ -115,17 +150,25 @@ def _choice_row(job_id: str, field_item: object, option: object) -> object:
         Input(**input_attrs),
         Div(
             Div(
-                _fill_flow_template("flow.diffs_use_value", value=value_text),
-                style="font-weight:600;color:#0F172A",
+                Strong(
+                    value_text or "—",
+                    cls="flow-choice-value",
+                    data_technical="true" if technical_value else None,
+                ),
+                Span(t("flow.diffs_suggested"), cls="flow-suggestion-badge")
+                if suggested
+                else None,
+                cls="flow-choice-value-row",
             ),
-            Div(source_line, cls="flow-muted", style="font-size:12px"),
+            Div(*(_source_chip(source) for source in sources), cls="flow-choice-sources"),
+            P(f"„{excerpt}“", cls="flow-choice-quote") if excerpt else None,
             Div(
                 option_note,
-                cls="flow-muted",
-                style="font-size:12px;margin-top:4px",
+                cls="flow-choice-note",
             )
             if option_note
             else None,
+            cls="flow-choice-content",
         ),
         cls=f"flow-choice{' is-picked' if selected else ''}",
     )
@@ -173,7 +216,6 @@ def _conflict_card(job_id: str, field_item: object) -> object:
         "weight_scope_mismatch": "flow.diffs_weight_scope",
         "package_total_mismatch": "flow.diffs_weight_sum",
     }.get(reason, "flow.diffs_confirm_note" if singleton else "flow.diffs_review_note")
-    title_key = "flow.diffs_confirm_title" if singleton or role_review else "flow.diffs_conflict_title"
     note = (
         P(
             t(note_key),
@@ -185,15 +227,33 @@ def _conflict_card(job_id: str, field_item: object) -> object:
     )
     return Div(
         Div(
-            flow_badge(label, "warn"),
-            Strong(_fill_flow_template(title_key, field=label)),
+            Strong(
+                _fill_flow_template("flow.diffs_confirm_title", field=label)
+                if singleton or role_review
+                else label,
+                cls="flow-conflict-title",
+            ),
+            Span(
+                _fill_flow_template("flow.diffs_choice_count", count=len(options)),
+                cls="flow-conflict-count",
+            )
+            if len(options) > 1
+            else None,
             cls="flow-conflict-h",
         ),
         note,
         *(Div(
-            _choice_row(job_id, field_item, option),
-            Div(*(_source_card(source) for source in sources
-                  if getattr(source, "option_id", "") == getattr(option, "option_id", "")), cls="flow-compare"),
+            _choice_row(
+                job_id,
+                field_item,
+                option,
+                [
+                    source
+                    for source in sources
+                    if getattr(source, "option_id", "")
+                    == getattr(option, "option_id", "")
+                ],
+            ),
             cls="flow-diff-option",
         ) for option in options),
         Div(*(_source_card(source) for source in sources if not getattr(source, "option_id", "")), cls="flow-compare"),
@@ -475,7 +535,55 @@ def _unresolved_diff_fields(
     ] + pending_unknown
 
 
-def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:
+def _diffs_resolution_progress(
+    matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+    *,
+    origin_explicitly_unknown: bool = False,
+) -> tuple[int, int]:
+    """Return resolved and total decisions represented by the footer."""
+
+    fields = list(getattr(matrix, "fields", ()) or ())
+    review_fields = [
+        field
+        for field in fields
+        if str(getattr(field, "status", "") or "") == "mismatch"
+        or (
+            str(getattr(field, "status", "") or "") == "missing"
+            and bool(getattr(field, "required", True))
+            and str(getattr(field, "field_key", "") or "")
+            not in DRAFT_DEFERRED_MISSING_FIELD_KEYS
+        )
+    ]
+    resolved_fields = sum(
+        bool(
+            str(getattr(field, "selected_value", "") or "").strip()
+            or str(getattr(field, "agreed_value", "") or "").strip()
+            or (
+                origin_explicitly_unknown
+                and str(getattr(field, "field_key", "") or "")
+                == "country.origin_country"
+            )
+        )
+        for field in review_fields
+    )
+    resolved_documents = sum(
+        str(getattr(card, "chosen_role", "") or "") in {"ignore", "support"}
+        for card in unknown_documents
+    )
+    return (
+        resolved_fields + resolved_documents,
+        len(review_fields) + len(unknown_documents),
+    )
+
+
+def _diffs_footer_bar(
+    job_id: str,
+    unresolved: list[object],
+    *,
+    resolved: int = 0,
+    total: int = 0,
+) -> object:
     """Sticky diffs footer with the To-draft control."""
 
     button_attrs: dict[str, object] = {
@@ -498,7 +606,16 @@ def _diffs_footer_bar(job_id: str, unresolved: list[object]) -> object:
             }
         )
     return flow_footer(
-        Span(t("flow.diffs_footer_hint"), cls="flow-hint"),
+        Span(
+            _fill_flow_template(
+                "flow.diffs_footer_progress",
+                resolved=resolved,
+                total=total,
+            )
+            if total
+            else t("flow.diffs_footer_hint"),
+            cls="flow-hint flow-footer-progress",
+        ),
         Div(cls="flow-spacer"),
         A(
             t("flow.diffs_back"),
@@ -526,6 +643,11 @@ def origin_pick_status_partial(
     is not replaced.
     """
 
+    resolved, total = _diffs_resolution_progress(
+        matrix,
+        unknown_documents,
+        origin_explicitly_unknown=origin_explicitly_unknown,
+    )
     footer = Div(
         _diffs_footer_bar(
             job_id,
@@ -534,6 +656,8 @@ def origin_pick_status_partial(
                 unknown_documents,
                 origin_explicitly_unknown=origin_explicitly_unknown,
             ),
+            resolved=resolved,
+            total=total,
         ),
         id="flow-diffs-footer",
         hx_swap_oob="outerHTML",
@@ -688,10 +812,23 @@ def render_flow_diffs_footer(
         unknown_documents,
         origin_explicitly_unknown=origin_explicitly_unknown,
     )
+    resolved, total = _diffs_resolution_progress(
+        matrix,
+        unknown_documents,
+        origin_explicitly_unknown=origin_explicitly_unknown,
+    )
     attrs: dict[str, object] = {"id": "flow-diffs-footer"}
     if oob:
         attrs["hx_swap_oob"] = "outerHTML"
-    return Div(_diffs_footer_bar(job_id, unresolved), **attrs)
+    return Div(
+        _diffs_footer_bar(
+            job_id,
+            unresolved,
+            resolved=resolved,
+            total=total,
+        ),
+        **attrs,
+    )
 
 
 def render_flow_diffs_pick_html(
