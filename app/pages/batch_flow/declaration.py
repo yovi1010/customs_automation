@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from customs_assistant.batch.models import BatchJob
 
 from fasthtml.common import (
     H1,
@@ -81,6 +85,7 @@ class DeclarationFieldView:
     required: bool
     form_key: str | None
     format_type: str | None = None
+    source_label: str | None = None
 
 
 def state_form_values(state: object) -> dict[str, str]:
@@ -177,7 +182,9 @@ def xml_path_values(xml_bytes: bytes | None) -> dict[str, str]:
             path = f"{path}[{item_number}]"
         text = (element.text or "").strip()
         if text:
-            values[path] = " ".join(filter(None, (values.get(path), text))) if tag == "additionalProcedure" else text
+            separator = " " if tag == "additionalProcedure" else "; "
+            repeated_document = "/SupportingDocument/" in path or "/TransportDocument/" in path
+            values[path] = separator.join(filter(None, (values.get(path), text))) if tag == "additionalProcedure" or repeated_document else text
             # Keep the historical first-item lookup for existing callers.
             values.setdefault(re.sub(r"GOODITEM\[\d+\]", "GOODITEM", path), text)
         for child in element:
@@ -233,6 +240,54 @@ def build_declaration_field_views(
             )
             for _, item_views in item_sections:
                 result.append((f"{key}:{number}", item_views))
+    return result
+
+
+def add_declaration_review_context(
+    sections: list[tuple[str, list[DeclarationFieldView]]], job: BatchJob,
+) -> list[tuple[str, list[DeclarationFieldView]]]:
+    """Expose known context without writing estimates or ambiguous roles to XML."""
+    from customs_assistant.batch.draft_valuation import build_draft_valuation
+    from customs_assistant.misv.bg415a.job_adapter import effective_document_bundle_for_job
+
+    result = [(key, list(views)) for key, views in sections]
+    bundle = effective_document_bundle_for_job(job)
+    facts = getattr(bundle, "declaration_facts", None)
+    extra: list[DeclarationFieldView] = []
+    for group, field, label in (
+        ("invoice", "invoice_date", "flow.decl_invoice_date"),
+        ("transport", "vessel_or_vehicle", "flow.decl_vehicle_evidence"),
+    ):
+        fact = getattr(getattr(facts, group, None), field, None)
+        value = getattr(fact, "value", None)
+        if field == "invoice_date" and isinstance(value, dict):
+            value = (value.get("parsed_date") if value.get("status") == "parsed"
+                     and not value.get("requires_confirmation") else value.get("raw_date"))
+        if isinstance(value, str) and value.strip():
+            extra.append(DeclarationFieldView(
+                xml_path=f"packet.{group}.{field}", display_name=t(label), value=value,
+                status="packet", required=False, form_key=None,
+                source_label=t("flow.decl_context_only"),
+            ))
+    if extra:
+        shipment = next((views for key, views in result if key == "flow.decl_section_shipment"), None)
+        if shipment is None:
+            result.append(("flow.decl_section_shipment", extra))
+        else:
+            shipment.extend(extra)
+    date = getattr(job.regulatory_context, "effective_date", None)
+    # The XML builder uses current processed item order, including item identity.
+    for number, item in enumerate((item for item in job.items if item is not None), start=1):
+        view = build_draft_valuation(item, date)
+        if view.total_eur is None:
+            continue
+        group = next((views for key, views in result if key == f"flow.decl_section_gooditem:{number}"), None)
+        if group is not None:
+            group.append(DeclarationFieldView(
+                xml_path=f"draft.items[{number}].valuation", display_name=t("flow.decl_value_estimate"),
+                value=f"EUR {view.total_eur:,.2f}", status="estimate", required=False, form_key=None,
+                source_label=t("flow.decl_estimate_only"),
+            ))
     return result
 
 
@@ -324,6 +379,8 @@ def _build_declaration_field_views(
 
 
 def _status_badge(view: DeclarationFieldView) -> object:
+    if view.status == "estimate":
+        return flow_badge(t("flow.draft_estimate"), "warn")
     if view.status == "user":
         return flow_badge(t("flow.decl_status_user"), "info")
     if view.status in {"generated", "template", "classification", "profile"}:
@@ -363,7 +420,7 @@ def _field_row(job_id: str, view: DeclarationFieldView) -> object:
     return Div(
         Div(
             Div(view.display_name, style="font-weight:600;color:#0F172A"),
-            Div(view.xml_path, cls="flow-muted flow-mono", style="font-size:11px"),
+            Div(view.source_label or view.xml_path, cls="flow-muted flow-mono", style="font-size:11px"),
             Div(t("flow.decl_shared_procedure"), cls="flow-muted")
             if view.form_key and "/Procedure/" in view.xml_path
             else None,

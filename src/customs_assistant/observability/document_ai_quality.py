@@ -77,6 +77,44 @@ class DocumentAIQualityPacketSummary(_QualityModel):
     warning_count: int
 
 
+class ReviewQuestionEvaluation(_QualityModel):
+    """Ground-truth comparison of questions; keys contain no document values."""
+
+    expected_field_keys: frozenset[str]
+    actual_field_keys: frozenset[str]
+    recovery_seconds: float | None = Field(default=None, ge=0)
+
+
+def build_review_question_metrics(
+    evaluations: Sequence[ReviewQuestionEvaluation],
+) -> dict[str, DocumentAIQualityMetric]:
+    """Measure unnecessary and missed questions without rewarding silent failures."""
+    true_positives = sum(len(e.expected_field_keys & e.actual_field_keys) for e in evaluations)
+    asked = sum(len(e.actual_field_keys) for e in evaluations)
+    expected = sum(len(e.expected_field_keys) for e in evaluations)
+    metrics: dict[str, DocumentAIQualityMetric] = {}
+    for key, numerator, denominator in (
+        ("meaningful_question_precision", true_positives, asked),
+        ("meaningful_question_recall", true_positives, expected),
+        ("unnecessary_question_rate", asked - true_positives, asked),
+        ("missed_difference_rate", expected - true_positives, expected),
+    ):
+        metrics[key] = DocumentAIQualityMetric(
+            metric_key=key, stage=DocumentAIQualityStage.REVIEW_ISSUE,
+            label=key.replace("_", " "), status="ready" if denominator else "not_checked",
+            numerator=numerator, denominator=denominator,
+            value=numerator / denominator if denominator else None,
+        )
+    times = sorted(e.recovery_seconds for e in evaluations if e.recovery_seconds is not None)
+    median = ((times[(len(times) - 1) // 2] + times[len(times) // 2]) / 2) if times else None
+    metrics["median_recovery_ms"] = DocumentAIQualityMetric(
+        metric_key="median_recovery_ms", stage=DocumentAIQualityStage.REVIEW_ISSUE,
+        label="Median recovery milliseconds", status="ready" if times else "not_checked",
+        count=round(median * 1000) if median is not None else None,
+    )
+    return metrics
+
+
 class DocumentAIQualitySnapshot(_QualityModel):
     """JSON-serializable Document AI quality snapshot.
 
@@ -131,6 +169,8 @@ class DocumentAIQualitySnapshot(_QualityModel):
 
 def build_document_ai_quality_snapshot(
     diff_results: Sequence[PacketDiffResult | Mapping[str, object]],
+    *,
+    question_evaluations: Sequence[ReviewQuestionEvaluation] | None = None,
 ) -> DocumentAIQualitySnapshot:
     """Build a quality snapshot from deterministic packet diff results.
 
@@ -146,6 +186,8 @@ def build_document_ai_quality_snapshot(
     passed_packet_count = sum(1 for result in results if result.passed)
     failures = [failure for result in results for failure in result.failures]
     metrics = _build_metrics(results, failures)
+    if question_evaluations is not None:
+        metrics.update(build_review_question_metrics(question_evaluations))
 
     return DocumentAIQualitySnapshot(
         packet_count=packet_count,

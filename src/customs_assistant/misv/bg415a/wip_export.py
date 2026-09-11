@@ -8,6 +8,7 @@ already-generated draft message ids / LRNs stored on the job.
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -21,10 +22,12 @@ from customs_assistant.batch.origin_precedence import (
     effective_origin,
     latest_explicit_origin_override,
 )
+from customs_assistant.misv.bg415a.codes import bg415a_country_code, bg415a_package_type
 from customs_assistant.misv.bg415a.job_adapter import (
     bg415a_export_state_for_job,
     build_bg415a_mapping_context_for_job,
     build_bg415a_metadata_profile_payload_for_job,
+    build_bg415a_party_profiles_for_job,
     effective_document_bundle_for_job,
 )
 from customs_assistant.misv.bg415a.mapper import _decimal_value, map_batch_to_bg415a_draft_declaration
@@ -105,6 +108,22 @@ def build_work_in_progress_bg415a_xml(
     xml_bytes = _try_mapped_xml(job, lines=lines, generated_at=prepared_at)
     if xml_bytes is None:
         xml_bytes = _serialize_from_job(job, lines=lines, generated_at=prepared_at)
+    # Both complete and incomplete exports retain distinct commercial roles.
+    root = deepcopy(etree.fromstring(xml_bytes))
+    shipment = root.find("GOODSSHIPMENT")
+    if shipment is not None:
+        parties = build_bg415a_party_profiles_for_job(job)
+        for tag, role, before in (
+            ("BUYER", "buyer", {"CONSIGNMENT", "GOODITEM", "IMPORTER", "DeliveryTerms", "SupportingDocument"}),
+            ("SELLER", "seller", {"DeliveryTerms", "PreviousDocument", "SupportingDocument", "AdditionalReference", "AdditionalInformation"}),
+        ):
+            if shipment.find(tag) is None:
+                holder = etree.Element("holder")
+                _append_party(holder, tag, parties[role])
+                if len(holder):
+                    index = next((i for i, child in enumerate(shipment) if child.tag in before), len(shipment))
+                    shipment.insert(index, holder[0])
+    xml_bytes = serialize_bg415a_root(root)
     return WorkInProgressBg415AXml(
         xml_bytes=xml_bytes,
         filename=work_in_progress_bg415a_filename(job),
@@ -165,6 +184,7 @@ def _serialize_from_job(
     total_invoiced = _invoice_total_in_currency(goods, invoice_currency)
     total_gross = _sum_decimals(item.gross_mass_kg for item in goods)
     mapped_parties = getattr(context, "parties", None)
+    partial_parties = build_bg415a_party_profiles_for_job(job)
 
     root = etree.Element("BG415A")
     _append_text(root, "Sender", profile.sender)
@@ -186,18 +206,21 @@ def _serialize_from_job(
     _append_text(dechea, "InvoiceCurrency", invoice_currency)
     _append_decimal(dechea, "TotalGrossMassKg", total_gross)
     _append_text(dechea, "TotalNumberOfItems", len(goods))
+    counts = [_as_decimal(item.package_count) for item in goods]
+    if counts and all(count is not None and count >= 0 and count == count.to_integral_value() for count in counts):
+        _append_decimal(dechea, "TotalPackages", sum(counts, Decimal(0)))
 
     _append_party(
         root,
         "DECLARANT",
-        profile.declarant,
+        partial_parties["declarant"],
         _mapped_party(mapped_parties, Bg415APartyRole.DECLARANT),
         tin_only=True,
     )
     _append_party(
         root,
         "EXPORTER",
-        profile.exporter,
+        partial_parties["exporter"],
         _mapped_party(mapped_parties, Bg415APartyRole.EXPORTER),
     )
 
@@ -208,10 +231,15 @@ def _serialize_from_job(
     _append_party(
         shipment,
         "IMPORTER",
-        profile.importer,
+        partial_parties["importer"],
         _mapped_party(mapped_parties, Bg415APartyRole.IMPORTER),
     )
     _append_delivery_terms(shipment, context)
+    for document in context.document_groups:
+        if document.group_type is Bg415ADocumentGroupType.SUPPORTING_DOCUMENT and document.line_id is None:
+            element = etree.SubElement(shipment, "SupportingDocument")
+            _append_text(element, "referenceNumber", document.reference)
+            _append_text(element, "type", document.type_code)
 
     _append_office(root, "LODGINGOFFICE", lodging_code)
     return serialize_bg415a_root(root)
@@ -252,10 +280,10 @@ def _snapshot_from_normalized(line: NormalizedDeclarationLine, index: int) -> _G
         gross_mass_kg=_as_decimal(line.gross_mass),
         net_mass_kg=_as_decimal(line.net_mass),
         supplementary_units=supplementary,
-        origin_country=_country(line.origin_country),
+        origin_country=bg415a_country_code(line.origin_country),
         preferential=False,
         package_count=_clean_text(line.package_count),
-        package_type=_clean_text(line.package_type),
+        package_type=bg415a_package_type(line.package_type),
         shipping_marks=None,
         invoice_value=_as_decimal(line.value),
         currency=_clean_text(line.currency),

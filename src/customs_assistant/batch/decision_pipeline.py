@@ -1431,7 +1431,10 @@ class BatchDecisionPipeline:
     ) -> None:
         result = valuation_line.valuation_result
         item.declaration_valuation_worksheet = valuation_line
-        item.customs_value = float(result.customs_value)
+        item.customs_value = (
+            None if result.valuation_method in {"Requires More Information", "Failed"}
+            or result.finality == "requires_input" else float(result.customs_value)
+        )
         item.valuation_method_used = result.valuation_method
         item.valuation_confidence = result.confidence or ConfidenceLevel.MEDIUM
         item.valuation_decision_id = result.decision_id

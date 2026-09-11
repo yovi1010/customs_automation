@@ -507,7 +507,16 @@ def _table_regions(
         )
         observation_ids.insert(0, build_extraction_observation_id(row_identity))
         text = " | ".join(parts)
-        header_signal = row_index == first_row and (bool(_TABLE_HEADER_RE.search(text)) or bool(table.columns))
+        # Column metadata labels every data cell too. Inspect printed cell values,
+        # otherwise a headerless/continuation table loses its first goods row.
+        header_values = [cell.text.strip() for cell in cells if cell.text.strip()]
+        header_signal = row_index == first_row and (
+            not cells or (
+                len(header_values) >= 2
+                and all(_TABLE_HEADER_RE.search(value.replace("_", " ")) or value.casefold() == "currency" for value in header_values)
+                and not any(re.search(r"\d", value) for value in header_values)
+            )
+        )
         kind = EvidenceRegionKind.TABLE_HEADER if header_signal else EvidenceRegionKind.TABLE_ROW
         local_identity = f"table:{page.page_id}:{table.table_id}:row:{row_index}"
         regions.append(

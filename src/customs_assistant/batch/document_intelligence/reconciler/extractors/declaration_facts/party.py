@@ -7,6 +7,7 @@ import hashlib
 import html
 import logging
 import re
+from customs_assistant.batch.document_intelligence.field_evidence import party_evidence_rejection
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
@@ -69,7 +70,7 @@ def party_value_is_placeholder(value: str) -> bool:
     text = " ".join(str(value or "").split()).strip()
     if not text:
         return True
-    return bool(PartyFactExtractorMixin._PARTY_VALUE_REJECT_RE.search(text))
+    return bool(party_evidence_rejection(text) or PartyFactExtractorMixin._PARTY_VALUE_REJECT_RE.search(text))
 
 
 def _log_invalid_country_code_rejected(value: str, *, source: str) -> None:
@@ -81,6 +82,40 @@ def _log_invalid_country_code_rejected(value: str, *, source: str) -> None:
 
 class PartyFactExtractorMixin:
     """Mixin for party and country declaration fact extraction helpers."""
+
+    def _extract_cmr_party_boxes(
+        self, bundle: DeclarationFactBundle, text: str, *, filename: str, source_type: str,
+    ) -> None:
+        """Recover numbered CMR party regions without reading conditions as names."""
+        lines = [html.unescape(re.sub(r"<[^>]+>", " ", line)).strip(" |") for line in text.splitlines()]
+        labels = (("shipper", r"1[.):]?\s+(?:sender|consignor|g[öo]nderen|absender)\b"),
+                  ("consignee", r"2[.):]?\s+(?:consignee?s?|receiver|al[ıi]c[ıi]|alacak|empf[aä]nger)\b"))
+        for role, label in labels:
+            for index, line in enumerate(lines):
+                match = re.match(label, line, re.IGNORECASE)
+                if match is None:
+                    continue
+                suffix = re.sub(r"^\s*\([^)]*\)", "", line[match.end():]).strip(" :|")
+                values: list[str] = [suffix] if suffix and not party_evidence_rejection(suffix) else []
+                for following in lines[index + 1:index + 7]:
+                    if re.match(r"^\d{1,2}[.):]?\s+(?:place|consignee?s?|receiver|sender|documents?|carrier|method|number|absender|empf[aä]nger|g[öo]nderen|al[ıi]c[ıi]|teslim|ort|lieu)\b", following, re.I):
+                        break
+                    if not following or "(Name" in following or "(İsim" in following:
+                        continue
+                    if party_evidence_rejection(following):
+                        break
+                    values.append(following)
+                if not values:
+                    continue
+                value = " ".join(values)[:220]
+                setattr(bundle.parties, role, self._make_declaration_fact(
+                    key=f"party.{role}", category=DeclarationFactCategory.PARTY, value=value,
+                    label=role.title(), filename=filename, source_type=source_type,
+                    line=" ".join([line, *values]), line_number=index + 1,
+                    confidence=reconciler_confidence("party_fact"), material=True,
+                    requires_confirmation=True, notes="Extracted from numbered CMR party region.",
+                ))
+                break
 
     _PARTY_BLOCK_STOP_RE = re.compile(
         r"^(?:bill\s+to\s+party\b|ship\s+to\s+party\b|invoice\b|"
@@ -1667,8 +1702,19 @@ class PartyFactExtractorMixin:
             if getattr(bundle.parties, attr) is not None:
                 continue
             labels = party_aliases(language_codes, attr)
+            # Role words inside contractual prose are not field labels. Keep
+            # labelled cells/numbered form entries eligible without depending on
+            # any supplier name or a particular conditions sentence.
+            label_line = " ".join(re.sub(r"<[^>]+>", "|", line).split())
+            if not any(re.search(
+                rf"(?:^|[|;:]|\b\d{{1,2}}[.)]?\s+)[\s|]*{re.escape(label)}\b",
+                label_line, re.IGNORECASE,
+            ) for label in labels):
+                continue
             value = self._extract_label_value(line, labels)
             if not value:
+                continue
+            if party_evidence_rejection(value):
                 continue
             value = self._strip_party_caption_prefix(value)
             if not value:

@@ -165,9 +165,9 @@ def test_bg415a_field_catalog_snapshot_is_stable() -> None:
         separators=(",", ":"),
     )
 
-    assert len(catalog) == 63
+    assert len(catalog) == 82
     assert hashlib.sha256(payload.encode("utf-8")).hexdigest() == (
-        "b66c23d2c5d3a9b3c52202dfe2382335f1073e6c59ce36ef8fffb7fa31aad584"
+        "0d783c328d93c7888307e783ebacd7f6bcb8d7427be8789cebd2baf0286e9c9a"
     )
 
 

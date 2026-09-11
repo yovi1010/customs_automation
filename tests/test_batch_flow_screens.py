@@ -12,6 +12,7 @@ from fasthtml.common import Div
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
+from app.pages.batch_flow.source_review import render_draft_source_review
 from app.pages.batch_flow.declaration import (
     EDITABLE_XML_PATHS,
     DeclarationFieldView,
@@ -148,6 +149,19 @@ def _field(
     options: list[ComparisonValueOption] | None = None,
     suggested_option_id: str = "",
 ) -> PacketComparisonField:
+    if options:
+        sources = list(sources or [])
+        for option in options:
+            for document in option.source_documents:
+                if not any(source.source_document == document and source.value_text == option.value_text for source in sources):
+                    sources.append(ComparisonSourceValue(source_document=document, value_text=option.value_text,
+                                   option_id=option.option_id, suggested=option.suggested, excerpt=option.value_text))
+    elif sources and status == ComparisonFieldStatus.MISMATCH:
+        options = [ComparisonValueOption(option_id=f"fixture-{i}", value_text=source.value_text,
+                   source_documents=[source.source_document]) for i, source in enumerate(sources)]
+    if sources is None and agreed_value:
+        sources = [ComparisonSourceValue(source_document=document, value_text=agreed_value)
+                   for document in ("invoice.pdf", "supporting.pdf")]
     return PacketComparisonField(
         field_key=field_key,
         label_en=field_key.replace(".", " ").title(),
@@ -250,7 +264,7 @@ def test_document_preview_uses_responsive_reading_surface() -> None:
     html = to_xml(render_document_preview(17, "supporting.pdf", "application/pdf"))
 
     assert 'class="flow-modal-back flow-preview-back"' in html
-    assert "/batch/file/17/stream#view=FitH" in html
+    assert "/batch/file/17/stream#page=1&amp;view=FitH" in html
     assert "height:100%;width:100%;" in html
     assert re.search(r'class="flow-viewer-b">\s*<iframe', html)
     assert 'title="supporting.pdf"' in html
@@ -370,7 +384,7 @@ def test_scan_happy_path_skips_optional_missing_and_opens_draft() -> None:
     )
 
     assert view.phase == "ready_draft"
-    assert "To the draft" in to_xml(render_flow_scan_page(view))
+    assert "Approve data and create draft" in to_xml(render_flow_scan_page(view))
 
 
 def test_scan_logs_classification_restart_without_field_dumps() -> None:
@@ -731,7 +745,7 @@ def test_scan_previews_suggested_values_including_mismatches() -> None:
     assert all("adress" not in value.casefold() for _, _, value in view.facts)
 
 
-def test_scan_validation_block_with_bundle_opens_diffs() -> None:
+def test_scan_validation_block_with_bundle_opens_repairable_draft() -> None:
     """Reviewable packet issues go to Differences, not a hard stop."""
 
     from customs_assistant.batch.models import (
@@ -770,14 +784,14 @@ def test_scan_validation_block_with_bundle_opens_diffs() -> None:
     )
     html = to_xml(render_flow_scan_page(view))
 
-    assert view.phase == "ready_diffs"
-    assert "To differences" in html
-    assert "To the draft" not in html
+    assert view.phase == "ready_draft"
+    assert "To differences" not in html
+    assert "Approve data and create draft" in html
     assert "needs a review before a draft" not in html.lower()
     assert "CMR.pdf#pages=1: 935" not in html
 
 
-def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
+def test_diffs_screen_renders_only_meaningful_conflicts_and_correlated_sources() -> None:
     """Diffs cards expose source quotes, value picks, and the matched list."""
 
     set_lang("en")
@@ -834,51 +848,21 @@ def test_diffs_screen_renders_conflicts_unknown_docs_and_matched_rows() -> None:
 
     assert "25680 kg" in html
     assert "Use 25680 kg" in html
-    assert "scan.pdf" in html
-    assert "Leave as undetermined" in html
+    assert "scan.pdf" not in html
+    assert "Leave as undetermined" not in html
     assert "Balkan Polymers AD" in html
-    assert "was not extracted" in html
-    assert "1 missing" in html.lower() or "missing" in html.lower()
+    assert "was not extracted" not in html
+    assert "0 missing" in html.lower()
     assert "Continue with flagged differences" not in html
-    assert "To the draft" in html
+    assert "Approve data and create draft" in html
     assert "<details" in html.lower()
     assert "Origin is saved for the draft." not in html
     assert 'hx-post="/batch/flow/job-9/diffs/pick"' in html
     assert 'hx-swap="none"' in html
     assert 'hx-target="#flow-diffs-body"' not in html
     assert 'hx-select="#flow-diffs-body"' not in html
-    assert "country.origin_country" in html
-    assert "disabled" in html
-    origin_start = html.rfind("<input", 0, html.find('placeholder="TR"'))
-    origin_end = html.find(">", html.find('placeholder="TR"')) + 1
-    origin_input = html[origin_start:origin_end]
-    assert 'id="flow-origin-country"' in origin_input
-    assert "flow-diffs-origin-status" in origin_input
-    assert "blur" in origin_input
-    assert "change, blur" not in origin_input
-    assert 'hx-swap="none"' in origin_input
-    assert 'hx-target="#flow-diffs-body"' not in origin_input
-    assert 'hx-select="#flow-diffs-body"' not in origin_input
-    assert "hx-preserve" not in origin_input
-    assert 'name="origin_country"' in origin_input or "origin_country" in origin_input
-    assert "ISO country" in html
-    assert 'id="flow-diffs-origin-status"' in html
-    assert 'id="flow-diffs-footer"' in html
-    assert 'id="flow-diffs-footer"' not in to_xml(
-        render_flow_diffs_body(
-            "job-9",
-            matrix,
-            (UnknownDocumentCard(document_id="doc-unk", filename="scan.pdf"),),
-        )
-    )
-    assert html.find('id="flow-diffs-body"') < html.find('id="flow-diffs-footer"')
-    # A field pick must not submit an unrelated origin edit.
-    assert 'hx-include="#flow-origin-country"' not in html
-    to_draft = html.split("To the draft", 1)[0]
-    to_draft = to_draft[to_draft.rfind("<button") :]
-    assert " disabled" in to_draft or 'disabled="True"' in to_draft
-    assert 'hx-post="/batch/flow/job-9/proceed"' not in to_draft
-    assert 'hx-disinherit' in html
+    assert "country.origin_country" not in html
+    assert "disabled" in html  # The genuine weight conflict is unresolved.
 
 
 def test_draft_pending_polls_until_decision_items_exist() -> None:
@@ -1014,7 +998,8 @@ def test_draft_reviewer_invoice_ref_overrides_extracted_number() -> None:
     )
 
     assert "MANUAL-INV-1" in html
-    assert "PAT2024000000118" not in html
+    assert "PAT2024000000118" not in html.split('id="flow-source-review"')[0]
+    assert "PAT2024000000118" in html  # Original evidence remains inspectable.
 
 
 def test_draft_duty_cell_explains_missing_procedure_in_bulgarian() -> None:
@@ -1649,16 +1634,16 @@ def test_matched_weight_row_shows_source_document() -> None:
     )
 
     assert "22840 KGS" in html
-    assert "From packing_list.pdf" in html
-    assert "Match" in html
+    assert "packing_list.pdf" in html
+    assert "Values without an independent comparison" in html
 
 
-def test_diffs_missing_cards_use_field_specific_copy() -> None:
+def test_draft_missing_cards_use_field_specific_copy() -> None:
     """Missing invoice value and weights must not share one customs-value note."""
 
     set_lang("en")
     html = to_xml(
-        render_flow_diffs_body(
+        render_draft_source_review(
             "job-missing",
             _matrix(
                 _field(
@@ -1685,12 +1670,12 @@ def test_diffs_missing_cards_use_field_specific_copy() -> None:
     assert "Net weight is usually on the packing list" in html
 
 
-def test_diffs_origin_missing_card_does_not_claim_packet_absence() -> None:
+def test_draft_origin_missing_card_does_not_claim_packet_absence() -> None:
     """Origin missing copy must not say the packet has no country of origin."""
 
     set_lang("en")
     html = to_xml(
-        render_flow_diffs_body(
+        render_draft_source_review(
             "job-origin-missing",
             _matrix(
                 _field(
@@ -1702,7 +1687,7 @@ def test_diffs_origin_missing_card_does_not_claim_packet_absence() -> None:
         )
     )
 
-    assert "was not extracted" in html
+    assert "not extracted" in html
     assert "found in the packet" not in html
     assert "certificate of origin may already be in the packet" not in html
     assert "OCR did not read" not in html
@@ -1710,12 +1695,12 @@ def test_diffs_origin_missing_card_does_not_claim_packet_absence() -> None:
     assert "Confirm the document type" not in html
 
 
-def test_diffs_singleton_mismatch_uses_confirm_copy() -> None:
+def test_draft_singleton_ambiguity_has_source_correction() -> None:
     """A one-option weight card must not say documents disagree."""
 
     set_lang("en")
     html = to_xml(
-        render_flow_diffs_page(
+        render_draft_source_review(
             "job-confirm",
             _matrix(
                 _field(
@@ -1744,10 +1729,10 @@ def test_diffs_singleton_mismatch_uses_confirm_copy() -> None:
         )
     )
 
-    assert "Confirm: Package Net Weight" in html or "Confirm:" in html
+    assert "Package Net_Weight" in html and "/draft/review-field" in html
     assert "Documents disagree" not in html
-    assert "Only one value was extracted" in html
-    assert "Use 23.375,00 KGS" in html
+    assert "Check" in html or "check" in html
+    assert "23.375,00 KGS" in html
 
 
 def test_scan_inspection_certificate_is_a_dropdown_type() -> None:
@@ -2045,7 +2030,7 @@ def test_diffs_choice_with_braces_still_renders() -> None:
         )
     )
     assert "Seller GmbH" in html
-    assert "was not extracted" in html
+    assert "was not extracted" not in html
     assert 'id="flow-diffs-body"' in html
 
 
@@ -3537,7 +3522,7 @@ def test_reextracting_scan_keeps_classified_copy() -> None:
         matrix=matrix,
         reextracting=True,
     )
-    assert view.phase == "ready_diffs"
+    assert view.phase == "ready_draft"
     assert view.reextracting is True
     assert view.terminal is False
     html = to_xml(render_scan_list_panel(view))
@@ -3550,7 +3535,7 @@ def test_reextracting_scan_keeps_classified_copy() -> None:
     assert " disabled" in continue_btn or 'disabled="True"' in continue_btn
 
 
-def test_diffs_to_draft_waits_for_required_origin() -> None:
+def test_diffs_to_draft_defers_missing_origin() -> None:
     """Picking conflicts is not enough while country of origin is still blank."""
 
     set_lang("en")
@@ -3569,8 +3554,8 @@ def test_diffs_to_draft_waits_for_required_origin() -> None:
     html = to_xml(render_flow_diffs_page("job-origin", matrix))
     waiting_button = html.split("To the draft", 1)[0]
     waiting_button = waiting_button[waiting_button.rfind("<button") :]
-    assert " disabled" in waiting_button or 'disabled="True"' in waiting_button
-    assert 'hx-post="/batch/flow/job-origin/proceed"' not in waiting_button
+    assert " disabled" not in waiting_button
+    assert 'hx-post="/batch/flow/job-origin/proceed"' in waiting_button
 
     filled = _matrix(
         _field(
@@ -3595,7 +3580,7 @@ def test_diffs_to_draft_waits_for_required_origin() -> None:
     assert "Origin is saved for the draft." in ready
 
 
-def test_diffs_to_draft_waits_for_unknown_document_role() -> None:
+def test_diffs_to_draft_defers_unknown_document_role() -> None:
     """To-draft stays disabled until ignore/support is chosen for unknown files."""
 
     set_lang("en")
@@ -3615,11 +3600,9 @@ def test_diffs_to_draft_waits_for_unknown_document_role() -> None:
     )
     waiting_button = pending.split("To the draft", 1)[0]
     waiting_button = waiting_button[waiting_button.rfind("<button") :]
-    assert " disabled" in waiting_button or 'disabled="True"' in waiting_button
-    assert 'hx-post="/batch/flow/job-unknown-role/proceed"' not in waiting_button
-    first_unknown_input = pending.split('name="unknown-doc-unk"', 1)[1]
-    first_unknown_input = first_unknown_input[: first_unknown_input.find(">")]
-    assert "checked" not in first_unknown_input.casefold()
+    assert " disabled" not in waiting_button
+    assert 'hx-post="/batch/flow/job-unknown-role/proceed"' in waiting_button
+    assert 'name="unknown-doc-unk"' not in pending
 
     chosen = to_xml(
         render_flow_diffs_page(
@@ -3661,9 +3644,9 @@ def test_diffs_missing_seller_buyer_do_not_block_draft() -> None:
         )
     )
 
-    assert "Party Seller was not extracted" in html
-    assert "Party Buyer was not extracted" in html
-    assert "add it on the draft" in html.lower()
+    assert "Party Seller was not extracted" not in html
+    assert "Party Buyer was not extracted" not in html
+    assert "Approve data and create draft" in html
     to_draft = html.split("To the draft", 1)[0]
     to_draft = to_draft[to_draft.rfind("<button") :]
     assert " disabled" not in to_draft
@@ -3671,7 +3654,7 @@ def test_diffs_missing_seller_buyer_do_not_block_draft() -> None:
     assert 'hx-post="/batch/flow/job-parties/proceed"' in to_draft
 
 
-def test_diffs_missing_origin_still_blocks_draft_when_parties_are_deferred() -> None:
+def test_diffs_missing_origin_and_parties_are_draft_repairs() -> None:
     """Origin still needs an ISO code even when seller/buyer can wait for the draft."""
 
     set_lang("en")
@@ -3691,8 +3674,8 @@ def test_diffs_missing_origin_still_blocks_draft_when_parties_are_deferred() -> 
 
     to_draft = html.split("To the draft", 1)[0]
     to_draft = to_draft[to_draft.rfind("<button") :]
-    assert " disabled" in to_draft or 'disabled="True"' in to_draft
-    assert 'hx-post="/batch/flow/job-origin-block/proceed"' not in to_draft
+    assert " disabled" not in to_draft
+    assert 'hx-post="/batch/flow/job-origin-block/proceed"' in to_draft
 
 
 def test_flow_visible_diffs_resolved_defers_missing_seller_buyer(
@@ -3723,7 +3706,7 @@ def test_flow_visible_diffs_resolved_defers_missing_seller_buyer(
         "app.routes.batch_flow_resolution.comparison_matrix_for_job",
         lambda _job: blocked,
     )
-    assert flow_visible_diffs_resolved(SimpleNamespace()) is False
+    assert flow_visible_diffs_resolved(SimpleNamespace()) is True
 
 
 def test_diffs_optional_missing_weights_do_not_block_draft() -> None:
@@ -3875,7 +3858,7 @@ def test_flow_approve_after_diffs_despite_workbench_gate() -> None:
 
     set_lang("en")
     html = to_xml(_draft_body({}, job))
-    assert "flow-spinner" in html
+    assert 'id="flow-source-review"' in html
     assert 'hx-get="/batch/flow/flow-approve-1/draft/body"' in html
     assert "highlighted packet inconsistency" not in html
 
@@ -3892,7 +3875,7 @@ def test_htmx_redirect_is_204_without_swap_body() -> None:
     assert scan_redirect.headers["HX-Redirect"] == "/batch/flow/job-9/diffs"
 
 
-def test_scan_continue_paints_diffs_root_instead_of_204(monkeypatch) -> None:
+def test_scan_continue_skips_diffs_when_no_meaningful_questions(monkeypatch) -> None:
     """Leaving Analysis must swap Diffs into #flow-root, not blank the panel."""
 
     import app.main as app_main
@@ -3926,14 +3909,14 @@ def test_scan_continue_paints_diffs_root_instead_of_204(monkeypatch) -> None:
     assert response.headers["HX-Retarget"] == "#flow-root"
     assert response.headers["HX-Reswap"] == "outerHTML"
     assert response.headers["HX-Reselect"] == "unset"
-    assert response.headers["HX-Push-Url"] == f"/batch/flow/{job.job_id}/diffs"
+    assert response.headers["HX-Push-Url"] == f"/batch/flow/{job.job_id}/draft"
     assert 'id="flow-root"' in response.text
-    assert 'id="flow-diffs-body"' in response.text
-    assert 'id="flow-diffs-footer"' in response.text
+    assert 'id="flow-draft-body"' in response.text
+    assert 'id="flow-source-review"' in response.text
     assert "flow-btn-primary" in response.text
     assert full_page.status_code == 200
-    assert 'id="flow-diffs-body"' in full_page.text
-    assert 'id="flow-diffs-footer"' in full_page.text
+    assert 'id="flow-draft-body"' in full_page.text
+    assert 'id="flow-source-review"' in full_page.text
 
 
 def test_scan_continue_missing_job_does_not_swap_page(
@@ -4665,7 +4648,7 @@ def test_draft_body_parks_when_packet_was_never_approved() -> None:
 
 
 def test_draft_body_polls_after_approval_while_blocked_before_decision() -> None:
-    """Diffs Continue must wait for classification, not park on the empty draft."""
+    """An explicitly approved packet polls while its source rows stay visible."""
 
     set_lang("en")
     fixture = build_happy_path_golden_packet()
@@ -4691,8 +4674,8 @@ def test_draft_body_polls_after_approval_while_blocked_before_decision() -> None
         is True
     )
     html = to_xml(_draft_body({"flow_diffs_jobs": ["park-draft-2"]}, job))
-    assert "flow-pending" in html
-    assert "flow-spinner" in html
+    assert 'id="flow-source-review"' in html
+    assert 'id="flow-draft-body"' in html
     assert 'hx-get="/batch/flow/park-draft-2/draft/body"' in html
     assert "The packet needs review before classification can continue." not in html
     assert "Back to analysis" not in html
@@ -4926,7 +4909,6 @@ def _post_flow_proceed(
     monkeypatch.setattr(app_main, "batch_processor", processor)
     monkeypatch.setattr(flow_routes, "flow_visible_diffs_resolved", lambda _job: True)
     monkeypatch.setattr(flow_routes, "_flow_ready_for_draft", lambda _job: True)
-    monkeypatch.setattr(flow_routes, "approve_packet_after_flow_diffs", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
         processor,
         "schedule_approved_job_resume",
@@ -4940,50 +4922,51 @@ def _post_flow_proceed(
             item.duty_amount = 1671.31
 
     monkeypatch.setattr(flow_routes, "refresh_line_duty_from_taric", fake_refresh)
-    fixture = build_happy_path_golden_packet()
-    bundle = fixture.document_bundle
-    ledger, command_log = initialize_packet_review_state(
-        packet_id=job_id,
-        owner_id="owner-1",
-        bundle=bundle,
-    )
-    job = BatchJob(
-        job_id=job_id,
-        owner_id="owner-1",
-        status=status,
-        document_bundle=bundle,
-        document_validation_report=fixture.validation_report,
-        packet_snapshot_ledger=ledger,
-        packet_review_command_log=command_log,
-        items=list(items or []),
-    )
-    assert (
-        approve_packet_after_flow_diffs(
-            job,
-            actor_id="owner-1",
-            reason="flow_proceed",
-        )
-        is True
-    )
-    if origin_country:
-        apply_diff_value_pick(
-            job,
-            field_key="country.origin_country",
-            value=origin_country,
-            actor_id="owner-1",
-        )
-    if status == JobStatus.COMPLETE:
-        from customs_assistant.batch.approved_snapshot_handoff import ApprovedExtractionSnapshotHandoff
-        approve_packet_after_flow_diffs(job, actor_id="owner-1", reason="Reviewed fixture")
-        approval = job.packet_snapshot_ledger.active_approval
-        assert approval is not None
-        job.approved_extraction_handoff = ApprovedExtractionSnapshotHandoff(
-            status="ready", snapshot_id=approval.snapshot_id,
-            snapshot_sha256=approval.snapshot_sha256, approval_id=approval.approval_id,
-        )
-        job.decision_output_snapshot_id = approval.snapshot_id
-        job.decision_output_snapshot_sha256 = approval.snapshot_sha256
     with TestClient(app_main.app) as client:
+        bound_owner = bind_job_to_client(client, BatchJob(job_id=job_id)).owner_id
+        fixture = build_happy_path_golden_packet()
+        bundle = fixture.document_bundle
+        ledger, command_log = initialize_packet_review_state(
+            packet_id=job_id,
+            owner_id=bound_owner,
+            bundle=bundle,
+        )
+        job = BatchJob(
+            job_id=job_id,
+            owner_id=bound_owner,
+            status=status,
+            document_bundle=bundle,
+            document_validation_report=fixture.validation_report,
+            packet_snapshot_ledger=ledger,
+            packet_review_command_log=command_log,
+            items=list(items or []),
+        )
+        assert (
+            approve_packet_after_flow_diffs(
+                job,
+                actor_id="owner-1",
+                reason="flow_proceed",
+            )
+            is True
+        )
+        if origin_country:
+            apply_diff_value_pick(
+                job,
+                field_key="country.origin_country",
+                value=origin_country,
+                actor_id="owner-1",
+            )
+        if status == JobStatus.COMPLETE:
+            from customs_assistant.batch.approved_snapshot_handoff import ApprovedExtractionSnapshotHandoff
+            approve_packet_after_flow_diffs(job, actor_id="owner-1", reason="Reviewed fixture")
+            approval = job.packet_snapshot_ledger.active_approval
+            assert approval is not None
+            job.approved_extraction_handoff = ApprovedExtractionSnapshotHandoff(
+                status="ready", snapshot_id=approval.snapshot_id,
+                snapshot_sha256=approval.snapshot_sha256, approval_id=approval.approval_id,
+            )
+            job.decision_output_snapshot_id = approval.snapshot_id
+            job.decision_output_snapshot_sha256 = approval.snapshot_sha256
         job = bind_job_to_client(client, job)
         processor.jobs[job.job_id] = job
         response = client.post(
@@ -5056,7 +5039,7 @@ def test_proceed_applies_packet_origin_only_to_inheriting_lines(
     )
 
     assert resume_calls == []
-    assert duty_calls == [("3917211090", "DE")]
+    assert duty_calls == []
     assert response.status_code == 200
     assert "JP" in response.text
     assert "CN" in response.text
@@ -5086,21 +5069,21 @@ def test_proceed_skips_resume_when_complete_job_already_has_items(
     )
 
     assert resume_calls == []
-    assert duty_calls == [("3917211090", "DE")]
+    assert duty_calls == []
     assert response.status_code == 200
     assert response.headers["HX-Retarget"] == "#flow-root"
     assert response.headers["HX-Push-Url"] == "/batch/flow/flow-proceed-complete/draft"
     assert 'id="flow-draft-body"' in response.text
     assert "is-wide flow-pending" not in response.text
     assert "packet needs review" not in response.text.casefold()
-    assert ">DE<" in response.text or ">DE</" in response.text
-    assert "6.5" in response.text
+    assert "DE" in response.text
+    assert "/draft/calculate" in response.text
 
 
-def test_proceed_refreshes_unbound_results_while_keeping_draft_visible(
+def test_proceed_keeps_unbound_results_provisional_until_explicit_calculation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Existing rows stay visible while an approval-bound refresh is scheduled."""
+    """Navigation leaves recalculation to an explicit reviewer action."""
 
     item = ProcessedLineItem(
         line_number=1,
@@ -5118,7 +5101,7 @@ def test_proceed_refreshes_unbound_results_while_keeping_draft_visible(
         items=[item],
     )
 
-    assert resume_calls == [True]
+    assert resume_calls == []
     assert duty_calls == []
     assert "3917211090" not in response.text
     assert response.status_code == 200
@@ -5127,10 +5110,10 @@ def test_proceed_refreshes_unbound_results_while_keeping_draft_visible(
     assert "is-wide flow-pending" not in response.text
 
 
-def test_proceed_swaps_draft_pending_into_flow_root(
+def test_proceed_opens_provisional_draft_without_starting_calculations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """To-draft must paint the draft spinner instead of an empty Diffs swap."""
+    """To-draft exposes saved inputs without creating an approval or worker."""
 
     response, resume_calls, duty_calls = _post_flow_proceed(
         monkeypatch,
@@ -5138,7 +5121,7 @@ def test_proceed_swaps_draft_pending_into_flow_root(
         status=JobStatus.BLOCKED_BEFORE_DECISION,
     )
 
-    assert resume_calls == [True]
+    assert resume_calls == []
     assert duty_calls == []
     assert response.status_code == 200
     assert response.headers["HX-Retarget"] == "#flow-root"
@@ -5147,8 +5130,8 @@ def test_proceed_swaps_draft_pending_into_flow_root(
     assert "HX-Redirect" not in response.headers
     assert 'id="flow-root"' in response.text
     assert 'id="flow-draft-body"' in response.text
-    assert "flow-pending" in response.text
-    assert 'hx-get="/batch/flow/flow-proceed-draft/draft/body"' in response.text
+    assert 'id="flow-source-review"' in response.text
+    assert "/draft/calculate" in response.text
     assert "The packet needs review before classification can continue." not in response.text
 
 
@@ -5277,7 +5260,8 @@ def test_origin_and_value_sheets_keep_override_kinds() -> None:
     assert "TR" in origin_html
     assert "value" in value_html
     assert 'hx-post="/batch/flow/job-draft/line/2/override"' in value_html
-    assert "Method" in value_html
+    assert 'name="transport_eur"' in value_html
+    assert 'name="insurance_eur"' in value_html
 
 
 def test_value_sheet_shows_usd_to_eur_conversion_and_eur_header() -> None:
@@ -5398,7 +5382,7 @@ def test_draft_table_uses_eur_customs_value_and_line_measures() -> None:
             lodging_office="BG003240",
         )
     )
-    table = html.split("<table", 1)[-1]
+    table = html.split("<table", 1)[-1].split("</table>", 1)[0]
     assert "USD 9 294.28" not in table
     assert "EUR 9 294.28" in table
     assert "EUR 26 819.08" in table

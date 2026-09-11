@@ -488,7 +488,7 @@ class DocumentReconciler(
         re.IGNORECASE,
     )
     _PACKAGE_RE = re.compile(
-        r"\b(?P<count>\d+(?:[.,]\d+)?)\s*"
+        r"(?<![\w/.,])(?P<count>\d+(?:[.,]\d+)?)\s*"
         r"(?P<type>cartons?|cases?|packages?|boxes?|pallets?|drums?|barrels?|"
         r"crates?|bundles?|rolls?|tins?|cans?|big\s*bags?|bigbags?|bags?|"
         r"pcs|pieces|colli|kolli)\b",

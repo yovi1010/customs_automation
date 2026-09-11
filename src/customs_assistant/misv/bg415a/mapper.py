@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.misv.bg415a.codes import bg415a_country_code, bg415a_package_type
 from customs_assistant.misv.bg415a.metadata_profile import (
     Bg415AMetadataIssue,
     Bg415AMetadataProfile,
@@ -405,11 +406,11 @@ def _goods_item(
     commodity = _commodity(line, issues)
     gross_mass = _required_decimal(line.gross_mass, "line.gross_mass", line, issues)
     net_mass = _optional_decimal(line.net_mass, "line.net_mass", line, issues)
-    package_type = _required_line_text(line.package_type, "line.package_type", line, issues)
+    package_type = _required_line_text(bg415a_package_type(line.package_type), "line.package_type", line, issues)
     package_count = _optional_int(line.package_count, "line.package_count", line, issues)
     invoice_value = _required_decimal(line.invoice_value, "line.value", line, issues)
     quantity = _optional_decimal(line.quantity, "line.quantity", line, issues)
-    origin_country = _required_line_text(line.origin_country, "line.origin_country", line, issues)
+    origin_country = _required_line_text(bg415a_country_code(line.origin_country), "line.origin_country", line, issues)
     procedure_mapping = context.procedure_by_line.get(line.line_id) or context.default_procedure
     if procedure_mapping is None:
         issues.append(

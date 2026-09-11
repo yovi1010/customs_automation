@@ -9,6 +9,7 @@ Classification is shown per uploaded file, not per page segment.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping
@@ -226,6 +227,7 @@ class ScanView:
     finalization_stage: str = ""
     finalization_percent: int = 0
     finalization_message: str = ""
+    review_revision: int = 0
 
     @property
     def terminal(self) -> bool:
@@ -1041,6 +1043,9 @@ def build_scan_view(
     has_open_diffs = (
         bool(diff_count) or bool(required_missing) or bool(unknown_documents)
     )
+    if matrix is not None and hasattr(matrix, "question_fields"):
+        diff_count = len(matrix.question_fields)
+        has_open_diffs = bool(matrix.question_fields)
     status_value = getattr(getattr(job, "status", None), "value", "") if job else ""
     bundle_ready = job is not None and getattr(job, "document_bundle", None) is not None
     unknown_count = sum(1 for row in documents if row.is_unknown)
@@ -1050,15 +1055,15 @@ def build_scan_view(
         job is not None
         and status_value == "blocked_before_decision"
         and bundle_ready
-        and has_open_diffs
     ):
         done_count = sum(1 for row in documents if row.status in {"done", "failed"})
         return ScanView(
-            phase="ready_diffs",
+            phase="ready_diffs" if has_open_diffs else "ready_draft",
             log_lines=tuple(lines),
             documents=tuple(documents),
             facts=facts,
             job_id=job_id,
+            review_revision=getattr(getattr(job, "packet_review_command_log", None), "revision", 0),
             error_message=error_message,
             diff_count=diff_count,
             missing_count=missing_count,
@@ -1079,6 +1084,7 @@ def build_scan_view(
             documents=tuple(documents),
             facts=facts,
             job_id=job_id,
+            review_revision=getattr(getattr(job, "packet_review_command_log", None), "revision", 0),
             block_stage=blocked_stage_for_job(job),
             unknown_count=unknown_count,
             failed_files=failed_files,
@@ -1108,6 +1114,7 @@ def build_scan_view(
         documents=tuple(documents),
         facts=facts,
         job_id=job_id,
+        review_revision=getattr(getattr(job, "packet_review_command_log", None), "revision", 0),
         error_message=error_message,
         diff_count=diff_count,
         missing_count=missing_count,
@@ -1505,7 +1512,7 @@ def _scan_footer(view: ScanView) -> object:
             ),
         )
     if view.phase == "ready_types":
-        types_ready = scan_completed_files_have_types(view)
+        types_ready = view.phase in {"ready_diffs", "ready_draft"} or scan_completed_files_have_types(view)
         continue_btn = Button(
             t("flow.scan_confirm_types"),
             cls="flow-btn flow-btn-primary",
@@ -1571,7 +1578,7 @@ def _scan_footer(view: ScanView) -> object:
                 cls="flow-btn flow-btn-primary",
                 type="button",
                 hx_post=f"/batch/flow/{view.job_id}/scan/continue",
-                hx_vals='{"next": "draft"}',
+                hx_vals=json.dumps({"next": "draft", "approve_calculation": "yes", "expected_revision": view.review_revision}),
                 hx_include="#flow-scan-panel select[name^='document_type_']",
                 hx_target="#flow-root",
                 hx_swap="outerHTML",
@@ -1780,6 +1787,7 @@ def render_document_preview(
     file_id: int,
     filename: str,
     mime_type: str = "",
+    page: int = 1,
 ) -> object:
     """Render the source-document viewer modal.
 
@@ -1805,7 +1813,7 @@ def render_document_preview(
         )
         if is_image
         else Iframe(
-            src=f"{stream}#view=FitH",
+            src=f"{stream}#page={max(1, page)}&view=FitH",
             title=filename or t("flow.scan_preview_title"),
             cls="flow-preview-frame",
             id="flow-preview-frame",

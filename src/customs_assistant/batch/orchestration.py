@@ -1303,14 +1303,18 @@ def _apply_manual_draft_override_values(
 
     origin_records = list(prior.origin_override_records)
     valuation_records = list(prior.valuation_override_records)
-    field_paths = {record.field_path for record in (*origin_records, *valuation_records)}
+    draft_records = list(prior.draft_valuation_override_records)
+    field_paths = {record.field_path for record in (*origin_records, *valuation_records, *draft_records)}
     if not field_paths:
         return refreshed
     updates: dict[str, object] = {
         "user_edited": prior.user_edited or refreshed.user_edited,
         "origin_override_records": origin_records,
         "valuation_override_records": valuation_records,
+        "draft_valuation_override_records": draft_records,
     }
+    if draft_records:
+        updates["draft_valuation_state"] = prior.draft_valuation_state
     if "origin_country" in field_paths:
         updates["origin_country"] = prior.origin_country
     if "taric_code" in field_paths:

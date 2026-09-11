@@ -1132,6 +1132,8 @@ async def test_triage_emits_deterministic_disagreement_and_grouping_events(caplo
     ]
     assert disagreement_payloads
     assert all("triage_disagreement_scope" in payload for payload in disagreement_payloads)
+    assert all(payload["evidence_preview"].startswith("[redacted:") for payload in disagreement_payloads)
+    assert all("Cargo movement document" not in json.dumps(payload) for payload in disagreement_payloads)
 
 
 @pytest.mark.asyncio

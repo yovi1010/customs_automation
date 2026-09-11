@@ -316,3 +316,12 @@ async def test_missing_layout_capability_is_persisted_in_the_run_trace() -> None
     assert evidence_event.status == ExtractionRunStatus.NEEDS_REVIEW
     assert "layout_geometry_unavailable" in trace.issue_codes
     assert trace.input_artifact_ids
+
+
+def test_first_data_row_is_not_header_when_layout_already_names_columns() -> None:
+    artifact = _artifact()
+    table = artifact.pages[0].tables[0]
+    table.cells = [cell for cell in table.cells if cell.row_index == 1]
+    pack = build_extraction_evidence_pack(artifact, requested_schema_keys=["line_items.description"])
+    region = next(r for r in pack.regions if r.table_id == table.table_id)
+    assert region.kind == EvidenceRegionKind.TABLE_ROW

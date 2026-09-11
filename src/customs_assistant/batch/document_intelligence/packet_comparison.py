@@ -16,9 +16,14 @@ import re
 from dataclasses import replace
 from decimal import Decimal
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from customs_assistant.batch.document_intelligence.field_evidence import (
+    package_evidence_unit,
+    party_evidence_rejection, is_ratio_package_evidence,
+)
 
 from customs_assistant.batch.document_intelligence.checklist_field_sources import (
     checklist_source_rank,
@@ -95,6 +100,7 @@ class ComparisonSourceValue(BaseModel):
     evidence_role: str = ""
     option_id: str = ""
     source_file_id: int | None = None
+    rejection_reason: str = ""
 
 
 class ComparisonValueOption(BaseModel):
@@ -145,6 +151,59 @@ class PacketComparisonField(BaseModel):
     selected_value: str = ""
     agreed_value: str = ""
     review_reason: str = ""
+    policy_version: str = "meaningful_review.v2"
+    rejected_sources: list[ComparisonSourceValue] = Field(default_factory=list)
+    independent_source_count: int | None = None
+
+    @computed_field
+    @property
+    def comparison_basis(self) -> Literal["missing", "single_source", "corroborated", "different", "not_comparable"]:
+        """Describe evidence agreement separately from extraction completeness."""
+        count = self.independent_source_count
+        if count is None:
+            count = len({s.source_document for s in self.sources})
+        if not self.sources:
+            return "missing"
+        if self.status == ComparisonFieldStatus.MISMATCH and len(self.options) > 1:
+            if self.review_reason == "party_role_confirmation":
+                return "not_comparable"
+            if self.field_key == "package.package_count":
+                units = {unit for source in self.sources
+                         if (unit := package_evidence_unit(source.excerpt))}
+                if len(units) > 1:
+                    return "not_comparable"
+            return "different" if count > 1 else "not_comparable"
+        return "corroborated" if count > 1 else "single_source"
+
+    @computed_field
+    @property
+    def action(self) -> Literal["none", "resolve_difference", "confirm_source", "enter_value"]:
+        """Distinguish business differences from source interpretation and missing data."""
+        if self.review_reason == "invoice_arithmetic":
+            return "confirm_source"
+        if self.selected_value.strip():
+            return "none"
+        if self.status == ComparisonFieldStatus.MISSING:
+            return "enter_value" if self.required else "none"
+        if self.status == ComparisonFieldStatus.MISMATCH:
+            if len(self.options) > 1 and self.comparison_basis == "different":
+                return "resolve_difference"
+            return "confirm_source"
+        return "none"
+
+    @computed_field
+    @property
+    def requires_question(self) -> bool:
+        """Return whether this field warrants interrupting the path to draft."""
+        return self.action == "resolve_difference" or (
+            self.action == "confirm_source" and (len(self.options) > 1 or self.review_reason == "invoice_arithmetic")
+        )
+
+    @computed_field
+    @property
+    def blocking_scope(self) -> Literal["none", "dependent_output"]:
+        """Editing stays available while unresolved data gates dependent outputs."""
+        return "none" if self.action == "none" else "dependent_output"
 
 
 class PacketComparisonMatrix(BaseModel):
@@ -159,6 +218,16 @@ class PacketComparisonMatrix(BaseModel):
     """
 
     fields: list[PacketComparisonField] = Field(default_factory=list)
+
+    @property
+    def question_fields(self) -> list[PacketComparisonField]:
+        """Return differences and competing credible values, in stable field order."""
+        return [field for field in self.fields if field.requires_question]
+
+    @property
+    def repair_fields(self) -> list[PacketComparisonField]:
+        """Return missing/ambiguous extraction fields editable from the draft."""
+        return [field for field in self.fields if field.action in {"confirm_source", "enter_value"}]
     match_count: int = Field(default=0, ge=0)
     mismatch_count: int = Field(default=0, ge=0)
     missing_count: int = Field(default=0, ge=0)
@@ -627,7 +696,22 @@ def build_packet_comparison_matrix(
     fields.extend(_goods_line_comparisons(bundle, primary_documents, selected_values))
     source_files = {record.filename: record.source_file_id for record in bundle.documents if record.source_file_id}
     for field in fields:
-        for source in field.sources:
+        source_identities = {record.filename: record.source_content_sha256 or record.source_file_id or record.filename
+                             for record in bundle.documents}
+        field.independent_source_count = len({source_identities.get(s.source_document, s.source_document)
+                                             for s in field.sources})
+        spec = next((s for s in _FIELD_SPECS if s.field_key == field.field_key), None)
+        if spec is not None:
+            represented = {(source.source_document, spec.normalizer(source.value_text)) for source in field.sources}
+            rejected = [o for o in observations if _canonical_field_key(o.field_key) in spec.source_keys
+                        and (not _observation_usable_for_spec(spec, o)
+                             or (o.source_document, spec.normalizer(o.value)) not in represented)]
+            field.rejected_sources = [ComparisonSourceValue(
+                source_document=o.source_document or "bundle", value_text=str(o.value),
+                excerpt=o.excerpt, page_range=list(o.page_range),
+                rejection_reason=party_evidence_rejection(str(o.value)) or "source_role_or_scope_not_comparable",
+            ) for o in rejected]
+        for source in (*field.sources, *field.rejected_sources):
             source.source_file_id = source_files.get(source.source_document)
         if field.status != ComparisonFieldStatus.MISSING:
             continue
@@ -765,9 +849,11 @@ def _build_field(
             selected_value=selected_value,
         )
 
-    if spec.field_key in {"party.buyer", "party.seller"}:
+    if spec.field_key in {"party.buyer", "party.seller", "invoice.total_amount"}:
         # A delivery recipient/exporter need not be the contractual buyer/seller.
         # When the contractual role is known, compare that role only.
+        # Likewise, a goods subtotal is not an alternative to an explicit
+        # invoice total that includes tax or other separately checked amounts.
         exact_role = [o for o in field_observations if o.field_key == spec.field_key]
         if exact_role:
             field_observations = exact_role
@@ -880,11 +966,13 @@ def _observation_usable_for_spec(
     """Return whether an observation may appear as a diffs-screen option."""
 
     if spec.field_key in {"party.seller", "party.buyer"}:
-        return observation.source_document_type not in _NON_COMPARABLE_PARTY_OPTION_TYPES
+        return (observation.source_document_type not in _NON_COMPARABLE_PARTY_OPTION_TYPES
+                and party_evidence_rejection(str(observation.value)) is None)
     if spec.field_key == "currency.transaction_currency":
         return observation.source_document_type not in _NON_COMPARABLE_CURRENCY_OPTION_TYPES
     if spec.field_key == "package.package_count":
-        return not _is_marks_range_package_observation(observation)
+        return (not _is_marks_range_package_observation(observation)
+                and not is_ratio_package_evidence(str(observation.value), observation.excerpt))
     return True
 
 

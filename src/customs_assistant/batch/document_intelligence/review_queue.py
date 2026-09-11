@@ -110,6 +110,8 @@ class ReviewQueueItem(BaseModel):
     evidence_options: list[ReviewQueueEvidenceOption] = Field(default_factory=list)
     suggested_action: str = ""
     status: ReviewQueueItemStatus = "open"
+    blocks_stage: Literal["none", "evidence_approval", "decision", "filing_export"] | None = None
+    related_issue_ids: tuple[str, ...] = ()
 
     @field_validator("evidence_snippets", mode="before")
     @classmethod
@@ -429,6 +431,8 @@ def _item_from_validation_issue(issue: DocumentValidationIssue) -> ReviewQueueIt
         source_references=source_references,
         evidence_options=evidence_options,
         suggested_action=issue.suggested_action,
+        blocks_stage=issue.blocks_stage,
+        related_issue_ids=issue.related_issue_ids,
     )
 
 

@@ -1098,13 +1098,14 @@ def test_validation_includes_packet_consistency_review_issues() -> None:
         "invoice_arithmetic:line_subtotal",
         "packet_consistency:value_mismatch:invoice_total_vs_line_sum",
         "packet_consistency:value_mismatch:invoice_goods_value_vs_line_sum",
+        "fact_resolution:invoice.total_amount",
     ]
     assert len(issue_ids) == len(set(issue_ids))
     assert "value_mismatch:invoice_total_vs_line_sum" not in issue_ids
     assert "invoice_total_mismatch" not in issue_ids
     assert report.status == DocumentValidationStatus.BLOCKED
     assert report.can_process is False
-    assert report.review_issue_count == 2
+    assert report.review_issue_count == 3
     assert report.blocking_issue_count == 1
 
     assert report.issues[0].severity == DocumentValidationSeverity.BLOCKING

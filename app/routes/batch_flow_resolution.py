@@ -14,7 +14,6 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from app.pages.batch_flow.diffs import DRAFT_DEFERRED_MISSING_FIELD_KEYS
 from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     _FIELD_SPECS,
@@ -24,6 +23,7 @@ from customs_assistant.batch.document_intelligence.packet_comparison import (
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
 )
+from customs_assistant.batch.document_intelligence.fact_resolution import resolve_packet_facts, reviewed_fact_selections
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
 )
@@ -169,30 +169,9 @@ def ensure_job_packet_review_state(job: BatchJob) -> None:
 
 
 def flow_visible_diffs_resolved(job: BatchJob) -> bool:
-    """Return whether every diffs-screen field action has a reviewer value.
+    """Allow draft navigation when no meaningful comparison needs a decision."""
 
-    Mismatches need a picked value. Required missing fields (origin, or
-    logistics mass/packages when the packet has no commercial quantity) need a
-    typed value. Missing seller/buyer can be typed on the draft. Optional
-    missing logistics cards are informational. Unknown document role cards are
-    gated separately until the reviewer picks ignore or support.
-    """
-
-    matrix = comparison_matrix_for_job(job)
-    for field in getattr(matrix, "fields", ()) or ():
-        status = str(getattr(getattr(field, "status", None), "value", "") or getattr(field, "status", "") or "")
-        selected = str(getattr(field, "selected_value", "") or "").strip()
-        required = bool(getattr(field, "required", True))
-        field_key = str(getattr(field, "field_key", "") or "")
-        if status == "mismatch" and not selected:
-            return False
-        if status == "missing" and required and not selected:
-            if field_key in DRAFT_DEFERRED_MISSING_FIELD_KEYS:
-                continue
-            if field_key == "country.origin_country" and origin_is_explicitly_unknown(job):
-                continue
-            return False
-    return True
+    return not comparison_matrix_for_job(job).question_fields
 
 
 def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
@@ -209,16 +188,19 @@ def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
     if bundle is None:
         return PacketComparisonMatrix()
     ledger = job.packet_snapshot_ledger
-    evidence_bundle = bundle.model_copy(deep=True)
+    evidence_bundle = None
     if ledger is not None and ledger.snapshots:
+        evidence_bundle = bundle.model_copy(deep=True)
         bundle = project_reviewed_packet(bundle, ledger.current_snapshot)
         _apply_document_inclusion(evidence_bundle, excluded_document_ids_for_snapshot(ledger.current_snapshot))
     consistency_report = PacketConsistencyReviewer().review(bundle)
-    matrix = build_packet_comparison_matrix(
+    matrix = resolve_packet_facts(
         bundle,
         consistency_report=consistency_report,
         selected_values=matrix_selected_values(job),
-    )
+    ).matrix
+    if evidence_bundle is None:
+        return matrix
     original_fields = {field.field_key: field for field in build_packet_comparison_matrix(
         evidence_bundle, consistency_report=consistency_report).fields}
     for field in matrix.fields:
@@ -226,6 +208,8 @@ def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
         if original is not None and original.sources:
             # A reviewer correction must never rewrite what a document said.
             field.sources = original.sources
+            field.rejected_sources = original.rejected_sources
+            field.independent_source_count = original.independent_source_count
             if field.status == "mismatch" and original.options:
                 field.options = original.options
     return matrix
@@ -241,35 +225,9 @@ def matrix_selected_values(job: BatchJob) -> dict[str, str]:
         Mapping of comparison field key to the last picked value.
     """
 
-    log = job.packet_review_command_log
-    if log is None:
-        return {}
-    selected: dict[str, str] = {}
-    for command in log.commands:
-        if (command.command_type is ReviewCommandType.EDIT_GOODS_ROW
-                and str(command.field_key or "").startswith("goods-line:")
-                and command.after_value is not None):
-            selected[command.field_key] = command.after_value
-        if (
-            command.command_type is ReviewCommandType.CORRECT_FACT
-            and command.target_id in COMPARISON_FIELD_KEYS
-            and command.after_value is not None
-        ):
-            selected[command.target_id] = command.after_value
-    ledger = getattr(job, "packet_snapshot_ledger", None)
-    if ledger is not None and len(ledger.current_snapshot.reviewed_rows) == 1:
-        row = ledger.current_snapshot.reviewed_rows[0]
-        for command in reversed(log.commands):
-            if (
-                command.command_type is ReviewCommandType.EDIT_GOODS_ROW
-                and command.target_id == row.line_id
-                and command.goods_row is not None
-            ):
-                selected["goods.description"] = command.goods_row.description
-                break
-    if origin_is_explicitly_unknown(job):
-        selected.pop("country.origin_country", None)
-    return selected
+    ledger = job.packet_snapshot_ledger
+    snapshot = ledger.current_snapshot if ledger and ledger.snapshots else None
+    return reviewed_fact_selections(job.packet_review_command_log, snapshot)
 
 
 def origin_is_explicitly_unknown(job: BatchJob) -> bool:

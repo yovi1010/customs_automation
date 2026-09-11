@@ -6420,7 +6420,7 @@ Language instruction: {language_instruction}
         for candidate in invoice_extraction.candidates:
             if candidate.candidate_id in affected_candidate_ids:
                 affected_observation_ids.update(candidate.observation_ids)
-        return tuple(
+        affected = tuple(
             region
             for region in evidence_pack.regions
             if (
@@ -6431,6 +6431,16 @@ Language instruction: {language_instruction}
                 )
             )
         )
+        # Include nearby structural context, never unrelated goods rows. Column
+        # names and printed totals are needed to interpret unfamiliar layouts.
+        tables = {region.table_id for region in affected if region.table_id}
+        pages = {region.page_number for region in affected if region.page_number}
+        context = tuple(region for region in evidence_pack.regions
+                        if (region.table_id in tables and region.kind == "table_header")
+                        or (region.page_number in pages and region.kind == "total"))
+        selected = {region.region_id for region in (*affected, *context)}
+        return tuple(region for region in evidence_pack.regions if region.region_id in selected)
+
 
     @staticmethod
     def _targeted_repair_candidate_hash(candidate: GoodsLineCandidate) -> str:
@@ -9476,6 +9486,15 @@ OCR text:
         accepted_rows = 0
         currency = self._schema_currency(extraction, bundle)
         for index, item in enumerate(extraction.line_items, start=1):
+            from customs_assistant.batch.document_intelligence.field_evidence import is_packaging_summary
+
+            excerpts = [p.excerpt for p in item.source_provenance if p.excerpt]
+            excerpts = excerpts or [item.source_excerpt]
+            if (schema.document_type == DocumentType.COMMERCIAL_INVOICE
+                    and excerpts and all(is_packaging_summary(text) for text in excerpts)):
+                # Keep the raw proposal in extraction/fusion for an explicit
+                # disposition. A shipment summary cannot authorize a goods row.
+                continue
             if schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES:
                 self._append_technical_analysis_row(
                     bundle,

@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from fasthtml.common import H1, A, Button, Details, Div, Form, Input, Label, P, Span, Strong, Summary
+from fasthtml.common import H1, A, Button, Details, Div, Form, Input, Label, P, Span, Strong, Summary, Table, Tbody, Td, Th, Thead, Tr, Template
 from fasthtml.core import to_xml
 
 from app.i18n import get_lang, t
@@ -64,7 +64,7 @@ def _field_label(field_item: object) -> str:
     )
 
 
-def _source_card(source: object) -> object:
+def _source_card(source: object, *, preview_url: str = "") -> object:
     raw_name = str(getattr(source, "source_document", "") or "")
     pages = list(getattr(source, "page_range", None) or [])
     page_suffix = f" · {t('flow.diffs_page')} {pages[0]}" if pages else ""
@@ -72,8 +72,8 @@ def _source_card(source: object) -> object:
     return Div(
         Div(
             A(f"{source_filename(raw_name)}{page_suffix}",
-              href=f"/batch/flow/file/{source.source_file_id}/preview",
-              hx_get=f"/batch/flow/file/{source.source_file_id}/preview",
+              href=preview_url or f"/batch/flow/file/{source.source_file_id}/preview?page={pages[0] if pages else 1}",
+              hx_get=preview_url or f"/batch/flow/file/{source.source_file_id}/preview?page={pages[0] if pages else 1}",
               hx_target="#flow-modal", hx_swap="innerHTML")
             if getattr(source, "source_file_id", "") else f"{source_filename(raw_name)}{page_suffix}",
             cls="doc",
@@ -102,8 +102,8 @@ def _source_chip(source: object) -> object:
         return Span(label, cls="flow-source-chip")
     return A(
         label,
-        href=f"/batch/flow/file/{file_id}/preview",
-        hx_get=f"/batch/flow/file/{file_id}/preview",
+        href=f"/batch/flow/file/{file_id}/preview?page={pages[0] if pages else 1}",
+        hx_get=f"/batch/flow/file/{file_id}/preview?page={pages[0] if pages else 1}",
         hx_target="#flow-modal",
         hx_swap="innerHTML",
         cls="flow-source-chip",
@@ -174,21 +174,21 @@ def _choice_row(
     )
 
 
-def _manual_value_form(job_id: str, field_item: object) -> object:
+def _manual_value_form(job_id: str, field_item: object, *, compact: bool = False) -> object:
     """Submit an explicit correction through the existing audited pick route."""
     return Div(Details(
-        Summary(t("flow.diffs_manual_value")),
+        Summary(t("flow.diffs_edit_value") if compact else t("flow.diffs_manual_action")),
         Form(
             Input(type="hidden", name="field_key", value=getattr(field_item, "field_key", "")),
             Label(t("flow.diffs_manual_value"), Input(name="value", required=True,
                   value=getattr(field_item, "selected_value", ""), cls="flow-text")),
-            Button(t("flow.diffs_save_value"), type="submit", cls="flow-btn flow-btn-secondary"),
+            Button(t("flow.diffs_save_short"), type="submit", cls="flow-btn flow-btn-secondary"),
             hx_post=f"/batch/flow/{job_id}/diffs/pick",
-            style="display:grid;gap:8px;max-width:440px;margin-top:12px",
+            cls="flow-manual-form",
             **flow_diffs_body_swap_attrs(),
         ),
         P(t("flow.diffs_unresolved_note"), cls="flow-muted"),
-        cls="flow-pad",
+        cls="flow-manual-value",
     ), _decision_status(field_item))
 
 
@@ -196,7 +196,7 @@ def _decision_status(field_item: object, *, oob: bool = False) -> object:
     key = str(getattr(field_item, "field_key", ""))
     value = str(getattr(field_item, "selected_value", ""))
     return Div(
-        P(_fill_flow_template("flow.diffs_decision_saved", value=value), cls="flow-pad") if value else None,
+        Span(_fill_flow_template("flow.diffs_decision_saved", value=value), cls="visually-hidden") if value else None,
         id="flow-decision-" + hashlib.sha256(key.encode()).hexdigest()[:16],
         role="status", **({"hx_swap_oob": "innerHTML"} if oob else {}),
     )
@@ -208,6 +208,7 @@ def _conflict_card(job_id: str, field_item: object) -> object:
     options = list(getattr(field_item, "options", ()) or ())
     singleton = len(options) <= 1
     role_review = getattr(field_item, "review_reason", "") == "party_role_confirmation"
+    source_review = getattr(field_item, "action", "") == "confirm_source"
     reason = str(getattr(field_item, "review_reason", ""))
     note_key = {
         "party_role_confirmation": "flow.diffs_party_role_note",
@@ -215,21 +216,22 @@ def _conflict_card(job_id: str, field_item: object) -> object:
         "weight_mismatch": "flow.diffs_weight_integrity",
         "weight_scope_mismatch": "flow.diffs_weight_scope",
         "package_total_mismatch": "flow.diffs_weight_sum",
-    }.get(reason, "flow.diffs_confirm_note" if singleton else "flow.diffs_review_note")
+        "invoice_arithmetic": "flow.diffs_arithmetic_note",
+    }.get(reason, "flow.repair_confirm_source" if source_review else "flow.diffs_confirm_note" if singleton else "flow.diffs_review_note")
     note = (
         P(
             t(note_key),
             cls="flow-pad",
             style="padding-top:0;margin:0 0 8px",
         )
-        if singleton or role_review
+        if singleton or role_review or source_review
         else None
     )
     return Div(
         Div(
             Strong(
                 _fill_flow_template("flow.diffs_confirm_title", field=label)
-                if singleton or role_review
+                if singleton or role_review or source_review
                 else label,
                 cls="flow-conflict-title",
             ),
@@ -259,6 +261,7 @@ def _conflict_card(job_id: str, field_item: object) -> object:
         Div(*(_source_card(source) for source in sources if not getattr(source, "option_id", "")), cls="flow-compare"),
         _manual_value_form(job_id, field_item),
         cls="flow-card",
+        data_field_key=getattr(field_item, "field_key", ""),
         style="overflow:hidden",
     )
 
@@ -269,8 +272,15 @@ def _matched_source_label(field_item: object) -> str:
         return ""
     documents = []
     seen: set[str] = set()
-    for source in sources[:3]:
-        document = str(getattr(source, "source_document", "") or "").strip()
+    for source in sources:
+        raw_name = str(getattr(source, "source_document", "") or "").strip()
+        pages = list(getattr(source, "page_range", ()) or ())
+        if not pages:
+            match = re.search(r"#pages=(\d+)", raw_name)
+            pages = [int(match[1])] if match else []
+        document = source_filename(raw_name)
+        if pages:
+            document += f" ({t('flow.diffs_page')} {', '.join(map(str, pages))})"
         if not document or document in seen:
             continue
         seen.add(document)
@@ -295,13 +305,86 @@ def _matched_row(field_item: object) -> object:
     return Div(
         Span(_field_label(field_item)),
         Div(
-            Span(value, cls="flow-mono"),
+            Span(value, cls="flow-matched-value" + (" flow-mono" if re.fullmatch(r"[A-Z0-9.,%/ -]+", value) else "")),
             Span(source_label, cls="flow-matched-source") if source_label else None,
             cls="flow-matched-meta",
         ),
         flow_badge(t("flow.diffs_match_badge"), "ok"),
         cls="flow-matched",
     )
+
+
+def _amount_review_message(matrix: object) -> str:
+    from customs_assistant.core.money import parse_money_amount
+
+    fields = list(getattr(matrix, "fields", ()))
+    if not any(getattr(f, "review_reason", "") == "invoice_arithmetic" and getattr(f, "requires_question", False) for f in fields):
+        return ""
+    def amount(field):
+        sources = getattr(field, "sources", ())
+        value = getattr(field, "selected_value", "") or getattr(field, "agreed_value", "") or (getattr(sources[0], "value_text", "") if sources else "")
+        return parse_money_amount(str(value))
+    invoice = next((amount(f) for f in fields if f.field_key == "invoice.total_amount"), None)
+    lines = [amount(f) for f in fields if f.field_key.startswith("goods-line:") and f.field_key.endswith(":line_value")]
+    if invoice and lines and all(v is not None for v in lines):
+        total = sum(v.amount for v in lines)
+        if total != invoice.amount:
+            return _fill_flow_template("flow.diffs_amount_mismatch", invoice=f"{invoice.amount:,.2f} {invoice.currency or ''}", lines=f"{total:,.2f} {invoice.currency or ''}")
+    return t("flow.diffs_arithmetic_note")
+
+
+def _amount_notice(field: object, message: str, *, oob: bool = False) -> object:
+    key = str(getattr(field, "field_key", ""))
+    affected = key == "invoice.total_amount" or (key.startswith("goods-line:") and key.endswith(":line_value"))
+    return Div(message if affected else "", id="flow-amount-notice-" + hashlib.sha256(key.encode()).hexdigest()[:16],
+               cls="flow-amount-warning", role="status", **({"hx_swap_oob": "outerHTML"} if oob else {}))
+
+
+def _single_source_row(job_id: str, field: object, *, oob: bool = False, review_message: str = "") -> object:
+    """Keep the editor in the value cell and audited actions in the action cell."""
+    key = str(getattr(field, "field_key", ""))
+    row_id = "flow-review-row-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+    form_id = row_id + "-form"
+    sources = list(getattr(field, "sources", ()) or ())
+    value = getattr(field, "selected_value", "") or getattr(field, "agreed_value", "")
+    value = value or (getattr(sources[0], "value_text", "") if sources else "")
+    excerpts = list(dict.fromkeys(str(getattr(s, "excerpt", "") or "").strip() for s in sources))
+    return Tr(
+            Td(_field_label(field)),
+            Td(Span(humanize_fact_value(value) or "—", cls="flow-inline-read"),
+               Div(Input(name="value", value=humanize_fact_value(value), form=form_id,
+                         required=True, cls="flow-text", aria_label=_field_label(field)),
+                   Span("ⓘ", title=t("flow.diffs_unresolved_note")), cls="flow-inline-editor"),
+               Span(t("flow.diffs_saved_short"), cls="flow-inline-saved", role="status")
+               if getattr(field, "selected_value", "") else None, _amount_notice(field, review_message), cls="flow-review-value"),
+            Td(Div(*(_source_chip(s) for s in sources),
+               Details(Summary("ⓘ", aria_label=t("flow.diffs_view_quote"), title=t("flow.diffs_view_quote")),
+                       *(P(excerpt, cls="flow-choice-quote") for excerpt in excerpts if excerpt),
+                       cls="flow-evidence-quote") if any(excerpts) else None,
+               cls="flow-review-sources")),
+            Td(Form(Input(type="hidden", name="field_key", value=key),
+                    Button(t("flow.diffs_edit_value"), type="button", cls="flow-inline-read flow-inline-action",
+                           onclick="var r=this.closest('tr');r.classList.add('is-editing');r.querySelector('input[name=value]').focus()"),
+                    Div(Button(t("flow.diffs_save_short"), type="submit", cls="flow-inline-action"),
+                        Button(t("flow.diffs_cancel"), type="button", cls="flow-inline-action",
+                               onclick="this.form.reset();this.closest('tr').classList.remove('is-editing')"),
+                        cls="flow-inline-editor"),
+                    id=form_id, hx_post=f"/batch/flow/{job_id}/diffs/pick",
+                    **flow_diffs_body_swap_attrs()),
+               _decision_status(field)),
+            id=row_id, data_field_key=key,
+            **({"hx_swap_oob": "outerHTML"} if oob else {}),
+    )
+
+
+def _single_source_table(job_id: str, fields: list[object], review_message: str = "") -> object:
+    """Show non-conflicting facts compactly, with evidence and edits on demand."""
+    return Div(Table(
+        Thead(Tr(*(Th(t(key)) for key in (
+            "flow.diffs_column_field", "flow.diffs_column_value", "flow.diffs_column_source", "flow.diffs_column_action",
+        )))),
+        Tbody(*(_single_source_row(job_id, field, review_message=review_message) for field in fields)), cls="flow-data flow-single-source-table",
+    ), cls="flow-review-table-wrap")
 
 
 _DOCUMENTS_NOTE_RE = re.compile(r"^Supported by (\d+) documents\.$")
@@ -515,6 +598,8 @@ def _unresolved_diff_fields(
 ) -> list[object]:
     """Return mismatch/missing/unknown items that still need a reviewer choice."""
 
+    if hasattr(matrix, "question_fields"):
+        return list(matrix.question_fields)
     fields = list(getattr(matrix, "fields", ()) or ())
     mismatches = [f for f in fields if getattr(f, "status", "") == "mismatch"]
     pending_unknown = [
@@ -543,6 +628,9 @@ def _diffs_resolution_progress(
 ) -> tuple[int, int]:
     """Return resolved and total decisions represented by the footer."""
 
+    if hasattr(matrix, "question_fields"):
+        decisions = [f for f in matrix.fields if f.requires_question or (len(f.options) > 1 and f.status == "mismatch")]
+        return sum(not f.requires_question for f in decisions), len(decisions)
     fields = list(getattr(matrix, "fields", ()) or ())
     review_fields = [
         field
@@ -581,8 +669,10 @@ def _diffs_footer_bar(
     job_id: str,
     unresolved: list[object],
     *,
+    expected_revision: int = 0,
     resolved: int = 0,
     total: int = 0,
+    review_message: str = "",
 ) -> object:
     """Sticky diffs footer with the To-draft control."""
 
@@ -597,7 +687,7 @@ def _diffs_footer_bar(
         button_attrs.update(
             {
                 "hx_post": f"/batch/flow/{job_id}/proceed",
-                "hx_vals": '{"mode": "resolve"}',
+                "hx_vals": json.dumps({"mode": "resolve", "approve_calculation": "yes", "expected_revision": expected_revision}),
                 "hx_include": "#flow-origin-country",
                 "hx_target": "#flow-root",
                 "hx_swap": "outerHTML",
@@ -616,7 +706,9 @@ def _diffs_footer_bar(
             else t("flow.diffs_footer_hint"),
             cls="flow-hint flow-footer-progress",
         ),
+        Span(review_message or (_fill_flow_template("flow.diffs_remaining_specific", count=len(unresolved), fields=", ".join(_field_label(f) for f in unresolved)) if unresolved else ""), cls="flow-hint", role="status"),
         Div(cls="flow-spacer"),
+        A(t("flow.diffs_resolve_mismatch") if review_message else t("flow.diffs_review_remaining"), href="#flow-diffs-questions", cls="flow-inline-action", onclick="var q=document.querySelector('#flow-diffs-questions');if(q){q.scrollIntoView({block:'center'});var e=q.querySelector('input,summary,button');if(e){e.focus({preventScroll:true})}}") if unresolved else None,
         A(
             t("flow.diffs_back"),
             href="/batch/flow/scan",
@@ -627,11 +719,23 @@ def _diffs_footer_bar(
     )
 
 
+def _questions_panel(job_id: str, matrix: object, *, oob: bool = False) -> object:
+    """Keep answered choices visible and expose any new dependent question."""
+    fields = [field for field in getattr(matrix, "fields", ()) if
+              getattr(field, "requires_question", False) or
+              (getattr(field, "status", "") == "mismatch" and
+               (not hasattr(matrix, "question_fields") or len(getattr(field, "options", ())) > 1))]
+    return Div(*(_conflict_card(job_id, field) for field in fields),
+               id="flow-diffs-questions", cls="flow-stack",
+               **({"hx_swap_oob": "outerHTML"} if oob else {}))
+
+
 def origin_pick_status_partial(
     job_id: str,
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
+    expected_revision: int = 0,
     origin_explicitly_unknown: bool = False,
     message: str | None = None,
 ) -> str:
@@ -656,8 +760,10 @@ def origin_pick_status_partial(
                 unknown_documents,
                 origin_explicitly_unknown=origin_explicitly_unknown,
             ),
+            expected_revision=expected_revision,
             resolved=resolved,
             total=total,
+            review_message=_amount_review_message(matrix),
         ),
         id="flow-diffs-footer",
         hx_swap_oob="outerHTML",
@@ -678,35 +784,13 @@ def origin_pick_status_partial(
     return to_xml(footer) + to_xml(status)
 
 
-def render_flow_diffs_body(
-    job_id: str,
-    matrix: object,
-    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
-    error_message: str = "",
-    *,
-    origin_explicitly_unknown: bool = False,
-) -> object:
-    """Render the diffs questions partial (conflict cards, matched list).
-
-    Args:
-        job_id: Batch job identifier.
-        matrix: ``PacketComparisonMatrix`` with current selections.
-        unknown_documents: Unrecognized documents awaiting a role choice.
-        error_message: Optional reviewer-facing error kept inside the body.
-
-    Returns:
-        FastHTML div with id ``flow-diffs-body`` for HTMX innerHTML swaps.
-        The footer is a sibling on the page so a bad pick cannot remove it.
-    """
-
-    fields = list(getattr(matrix, "fields", ()) or ())
-    corrected = [f for f in fields if getattr(f, "selected_value", "")]
-    pending = [f for f in fields if not getattr(f, "selected_value", "")]
-    mismatches = [f for f in pending if getattr(f, "status", "") == "mismatch"]
-    missing = [f for f in pending if _is_displayed_missing(f)]
-    matched = [f for f in pending if getattr(f, "status", "") == "match"]
-    unchecked = [f for f in pending if getattr(f, "status", "") == "not_checked" and getattr(f, "sources", ())]
-    reviews = [f for f in mismatches if getattr(f, "review_reason", "")]
+def _diffs_summary(matrix: object, unknown_documents: tuple[UnknownDocumentCard, ...] = (), *, oob: bool = False) -> object:
+    """Render counts from the same current decisions as the footer."""
+    pending = [f for f in getattr(matrix, "fields", ()) if not getattr(f, "selected_value", "")]
+    mismatches = list(matrix.question_fields) if hasattr(matrix, "question_fields") else [f for f in pending if f.status == "mismatch"]
+    missing = [] if hasattr(matrix, "question_fields") else [f for f in pending if _is_displayed_missing(f)]
+    matched = [f for f in pending if f.comparison_basis == "corroborated"] if hasattr(matrix, "question_fields") else [f for f in pending if f.status == "match"]
+    reviews = [f for f in mismatches if getattr(f, "action", "") == "confirm_source"] if hasattr(matrix, "question_fields") else [f for f in mismatches if getattr(f, "review_reason", "")]
     difference_count = len(mismatches) - len(reviews)
 
     summary_badges = Div(
@@ -734,6 +818,55 @@ def render_flow_diffs_body(
         style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap",
     )
 
+    return Div(
+        H1(
+            _fill_flow_template("flow.diffs_review_title", count=len(mismatches)) if reviews else
+            _fill_flow_template(
+                "flow.diffs_title",
+                diffs=difference_count,
+                missing=len(missing),
+            )
+        ),
+        P(t("flow.diffs_lead"), cls="flow-lead"),
+        summary_badges,
+        id="flow-diffs-summary",
+        **({"hx_swap_oob": "outerHTML"} if oob else {}),
+    )
+
+
+def render_flow_diffs_body(
+    job_id: str,
+    matrix: object,
+    unknown_documents: tuple[UnknownDocumentCard, ...] = (),
+    error_message: str = "",
+    *,
+    origin_explicitly_unknown: bool = False,
+) -> object:
+    """Render the diffs questions partial (conflict cards, matched list).
+
+    Args:
+        job_id: Batch job identifier.
+        matrix: ``PacketComparisonMatrix`` with current selections.
+        unknown_documents: Unrecognized documents awaiting a role choice.
+        error_message: Optional reviewer-facing error kept inside the body.
+
+    Returns:
+        FastHTML div with id ``flow-diffs-body`` for HTMX innerHTML swaps.
+        The footer is a sibling on the page so a bad pick cannot remove it.
+    """
+
+    fields = list(getattr(matrix, "fields", ()) or ())
+    corrected = [f for f in fields if getattr(f, "selected_value", "")]
+    pending = [f for f in fields if not getattr(f, "selected_value", "")]
+    missing = [f for f in pending if _is_displayed_missing(f)]
+    matched = [f for f in pending if getattr(f, "status", "") == "match"]
+    unchecked = [f for f in pending if getattr(f, "status", "") == "not_checked" and getattr(f, "sources", ())]
+    if hasattr(matrix, "question_fields"):
+        missing = []
+        unknown_documents = ()
+        matched = [f for f in pending if f.comparison_basis == "corroborated"]
+        unchecked = [f for f in fields if f.comparison_basis == "single_source"]
+        corrected = [f for f in corrected if f not in unchecked and f.status != "mismatch"]
     matched_section = (
         Details(
             Summary(t("flow.diffs_matched_title"), cls="flow-label"),
@@ -745,21 +878,13 @@ def render_flow_diffs_body(
     )
 
     stage = Div(
-        H1(
-            _fill_flow_template(
-                "flow.diffs_title",
-                diffs=difference_count,
-                missing=len(missing),
-            )
-        ),
-        P(t("flow.diffs_lead"), cls="flow-lead"),
-        summary_badges,
+        _diffs_summary(matrix, unknown_documents),
         Div(
             *(
                 _unknown_document_card(job_id, card)
                 for card in unknown_documents
             ),
-            *(_conflict_card(job_id, field_item) for field_item in mismatches),
+            _questions_panel(job_id, matrix),
             *(
                 _missing_card(
                     job_id,
@@ -780,18 +905,12 @@ def render_flow_diffs_body(
             Details(
                 Summary(t("flow.diffs_unchecked_title")),
                 P(t("flow.diffs_unchecked_note")),
-                *(Div(Strong(_field_label(f)), Div(*(_source_card(s) for s in f.sources), cls="flow-compare"),
-                      _manual_value_form(job_id, f)) for f in unchecked),
+                _single_source_table(job_id, unchecked, _amount_review_message(matrix)),
                 cls="flow-card flow-pad",
             ) if unchecked else None,
             cls="flow-stack",
         ),
-        Div(
-            Div(P(error_message), cls="flow-banner flow-banner-err")
-            if error_message
-            else None,
-            id="flow-diffs-error",
-        ),
+        Div(P(error_message), cls="flow-banner flow-banner-err") if error_message else None,
         cls="flow-stage",
     )
     return Div(stage, Div(id="flow-modal"), id="flow-diffs-body", **flow_root_guard_attrs())
@@ -802,6 +921,7 @@ def render_flow_diffs_footer(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
+    expected_revision: int = 0,
     origin_explicitly_unknown: bool = False,
     oob: bool = False,
 ) -> object:
@@ -821,11 +941,14 @@ def render_flow_diffs_footer(
     if oob:
         attrs["hx_swap_oob"] = "outerHTML"
     return Div(
+        Div(id="flow-diffs-error"),
         _diffs_footer_bar(
             job_id,
             unresolved,
+            expected_revision=expected_revision,
             resolved=resolved,
             total=total,
+            review_message=_amount_review_message(matrix),
         ),
         **attrs,
     )
@@ -836,13 +959,15 @@ def render_flow_diffs_pick_html(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
+    expected_revision: int = 0,
     origin_explicitly_unknown: bool = False,
     error_message: str = "",
+    updated_field_key: str | None = None,
 ) -> str:
-    """Return OOB footer and error nodes; leave the questions in the browser.
+    """Refresh saved values, dependent questions and the authoritative footer.
 
-    HTMX ``hx-swap="none"`` still applies out-of-band swaps. Replacing
-    ``#flow-diffs-body`` is how the screen went blank after a radio click.
+    Keep the page shell and unrelated in-progress editors in place. A rejected
+    correction changes only the error and footer, preserving the typed input.
     """
 
     error = Div(
@@ -858,11 +983,25 @@ def render_flow_diffs_pick_html(
             matrix,
             unknown_documents,
             origin_explicitly_unknown=origin_explicitly_unknown,
+            expected_revision=expected_revision,
             oob=True,
         )
-    ) + to_xml(error) + "".join(to_xml(_decision_status(field, oob=True))
-        for field in getattr(matrix, "fields", ()) if getattr(field, "selected_value", "")
-        and getattr(field, "field_key", "") != "country.origin_country")
+    ) + to_xml(error) + ("" if error_message else (
+        to_xml(_diffs_summary(matrix, unknown_documents, oob=True)) +
+        to_xml(_questions_panel(job_id, matrix, oob=True)) + "".join(
+            to_xml(_amount_notice(field, _amount_review_message(matrix), oob=True))
+            for field in getattr(matrix, "fields", ())
+            if getattr(field, "comparison_basis", "") == "single_source" and field.field_key != updated_field_key
+        ) + "".join(
+            to_xml(Template(_single_source_row(job_id, field, oob=True, review_message=_amount_review_message(matrix))))
+            for field in getattr(matrix, "fields", ())
+            if getattr(field, "selected_value", "")
+            and (updated_field_key is None or field.field_key == updated_field_key)
+            and (getattr(field, "comparison_basis", "") == "single_source"
+                 or getattr(field, "status", "") == "not_checked")
+        )
+    ))
+
 
 
 def render_flow_diffs_page(
@@ -870,6 +1009,7 @@ def render_flow_diffs_page(
     matrix: object,
     unknown_documents: tuple[UnknownDocumentCard, ...] = (),
     *,
+    expected_revision: int = 0,
     origin_explicitly_unknown: bool = False,
 ) -> object:
     """Render the full diffs screen (screen 3).
@@ -898,6 +1038,7 @@ def render_flow_diffs_page(
             matrix,
             unknown_documents,
             origin_explicitly_unknown=origin_explicitly_unknown,
+            expected_revision=expected_revision,
         ),
         flow_busy_overlay(),
         id="flow-root",

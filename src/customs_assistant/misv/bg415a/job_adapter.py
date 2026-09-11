@@ -12,6 +12,7 @@ from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.document_intelligence import DocumentType
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
 from customs_assistant.batch.document_intelligence.review_state import project_reviewed_packet
+from customs_assistant.misv.bg415a.codes import bg415a_country_code, bg415a_transport_mode
 from customs_assistant.misv.bg415a.export_state import (
     Bg415AExportJobState,
     Bg415AFieldSourceRecord,
@@ -39,7 +40,7 @@ from customs_assistant.misv.bg415a.models import (
 )
 
 _IDENTIFIER_RE = re.compile(
-    r"\b(?:EORI|TIN|VAT|UIC|ЕИК|ДДС)?\s*[:#-]?\s*([A-Z]{2}?[A-Z0-9]{6,18})\b",
+    r"\b(?:EORI|TIN|VAT|UIC|ЕИК|ДДС)\b\s*[:#-]?\s*([A-Z0-9]{6,17})\b",
     re.IGNORECASE,
 )
 
@@ -273,6 +274,19 @@ def build_bg415a_field_source_records(job: object) -> dict[str, Bg415AFieldSourc
         state.procedure_template.requested_procedure,
         state.procedure_template.source_references,
     )
+    partial = build_bg415a_party_profiles_for_job(job)
+    for role, prefix in (
+        ("exporter", "EXPORTER"), ("importer", "GOODSSHIPMENT/IMPORTER"),
+        ("buyer", "GOODSSHIPMENT/BUYER"), ("seller", "GOODSSHIPMENT/SELLER"),
+    ):
+        party = partial[role]
+        configured = getattr(profile, role, Bg415AProfileParty())
+        for leaf, value, configured_value in (
+            ("Name", party.name, configured.name),
+            ("TIN", party.tin or party.eori, configured.tin or configured.eori),
+        ):
+            _add_record(records, f"BG415A/CUSDEC/{prefix}/{leaf}",
+                        "profile" if configured_value else "document", value, party.source_references)
     return records
 
 
@@ -318,6 +332,29 @@ def _line_procedure_mappings(
     return mappings
 
 
+def build_bg415a_party_profiles_for_job(job: object) -> dict[str, Bg415AProfileParty]:
+    """Preserve each explicit party role independently in incomplete drafts.
+
+    Commercial buyer/seller roles do not imply customs importer/exporter roles.
+    Reviewer profile values take precedence over document evidence.
+    """
+    bundle = effective_document_bundle_for_job(job)
+    profile = bg415a_export_state_for_job(job).reviewer_profile
+    result: dict[str, Bg415AProfileParty] = {}
+    for role in ("declarant", "importer", "exporter", "representative", "buyer", "seller"):
+        fact_party = _party_profile_from_fact(_document_party_fact(bundle, role))
+        configured = getattr(profile, role, Bg415AProfileParty())
+        result[role] = Bg415AProfileParty(
+            name=configured.name or fact_party.name,
+            tin=configured.tin or (None if configured.eori else fact_party.tin),
+            eori=configured.eori or fact_party.eori,
+            country=configured.country or fact_party.country,
+            address=configured.address or fact_party.address,
+            source_references=(*configured.source_references, *fact_party.source_references),
+        )
+    return result
+
+
 def _parties(bundle: DocumentBundle | None, profile: Bg415AWorkspaceProfile) -> Bg415AParties | None:
     parties = {
         "declarant": _party(Bg415APartyRole.DECLARANT, profile.declarant, _document_party_fact(bundle, "declarant")),
@@ -325,7 +362,7 @@ def _parties(bundle: DocumentBundle | None, profile: Bg415AWorkspaceProfile) -> 
         "exporter": _party(
             Bg415APartyRole.EXPORTER,
             profile.exporter,
-            _document_party_fact(bundle, "exporter") or _document_party_fact(bundle, "seller"),
+            _document_party_fact(bundle, "exporter"),
         ),
         "representative": _party(
             Bg415APartyRole.REPRESENTATIVE,
@@ -354,7 +391,7 @@ def _party(
 ) -> Bg415AParty | None:
     profile_from_fact = _party_profile_from_fact(fact)
     name = profile_party.name or profile_from_fact.name
-    tin = profile_party.tin or profile_from_fact.tin
+    tin = profile_party.tin or (None if profile_party.eori else profile_from_fact.tin)
     eori = profile_party.eori or profile_from_fact.eori
     country = profile_party.country or profile_from_fact.country
     address = profile_party.address or profile_from_fact.address
@@ -399,7 +436,7 @@ def _party_profile_from_fact(fact: object | None) -> Bg415AProfileParty:
     text = _fact_text(fact)
     identifier = _identifier_from_text(text)
     return Bg415AProfileParty(
-        name=text if text and text != identifier else None,
+        name=text if text and text.upper() != identifier else None,
         tin=identifier,
         source_references=_fact_sources(fact),
     )
@@ -412,7 +449,7 @@ def _delivery_terms(bundle: DocumentBundle | None, state: Bg415AExportJobState) 
     return Bg415ADeliveryTerms(
         incoterm=incoterm,
         place=state.delivery_place or _fact_text(_document_fact(bundle, "incoterms.named_place")),
-        country=state.delivery_country or _fact_text(_document_fact(bundle, "countries.destination_country")),
+        country=bg415a_country_code(state.delivery_country or _fact_text(_document_fact(bundle, "countries.destination_country"))),
         source_references=(
             "bg415a_mapping_context:delivery_terms",
             *_document_fact_sources(bundle, "incoterms.incoterm"),
@@ -424,7 +461,7 @@ def _transport(bundle: DocumentBundle | None, state: Bg415AExportJobState) -> Bg
     reference = state.transport_reference or _fact_text(
         _document_fact(bundle, "reference_numbers.transport_reference")
     )
-    mode = state.transport_mode or _fact_text(_document_fact(bundle, "transport.mode"))
+    mode = bg415a_transport_mode(state.transport_mode or _fact_text(_document_fact(bundle, "transport.mode")))
     if not reference and not mode:
         return None
     return Bg415ATransport(
@@ -462,21 +499,9 @@ def _document_groups(
                 source_references=_document_fact_sources(bundle, "reference_numbers.transport_reference"),
             )
         )
-    for line in lines:
-        for reference in line.document_references:
-            source_document = getattr(reference, "source_document", None)
-            if not source_document:
-                continue
-            groups.append(
-                Bg415ADocumentMapping(
-                    line_id=line.line_id,
-                    group_type=Bg415ADocumentGroupType.SUPPORTING_DOCUMENT,
-                    type_code="N380",
-                    reference=str(source_document),
-                    document_id=str(source_document),
-                    source_references=(f"normalized_line:{line.line_id}:document_reference",),
-                )
-            )
+    # Line document_references identify evidence files, not legal document
+    # numbers. Keep that provenance on the lines; never invent N380 invoices
+    # from arbitrary source filenames (packing lists, certificates, etc.).
     return _dedupe_document_groups(groups)
 
 
@@ -578,12 +603,17 @@ def _shipment_id(job: object) -> str:
 
 
 def _identifier_from_text(text: str | None) -> str | None:
+    """Accept labelled IDs or a standalone country-prefixed ID, never names."""
     if not text:
         return None
-    match = _IDENTIFIER_RE.search(text.upper())
-    if not match:
-        return None
-    return match.group(1)
+    text = text.strip().upper()
+    labelled = {match.group(1) for match in _IDENTIFIER_RE.finditer(text)
+                if any(char.isdigit() for char in match.group(1))}
+    if labelled:
+        return next(iter(labelled)) if len(labelled) == 1 else None
+    if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{6,15}", text) and any(char.isdigit() for char in text):
+        return text
+    return None
 
 
 def _document_id_for_type(bundle: DocumentBundle | None, document_type: DocumentType) -> str | None:

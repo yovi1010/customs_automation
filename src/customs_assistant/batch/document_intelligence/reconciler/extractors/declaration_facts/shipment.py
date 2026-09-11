@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from customs_assistant.batch.document_intelligence.field_evidence import count_follows_product_ratio
+
 import hashlib
 import logging
 import re
@@ -360,6 +362,8 @@ class ShipmentFactExtractorMixin:
             normalized_text,
             language_codes=applied_language_codes,
         )
+        if document_record.document_type == DocumentType.CMR:
+            self._extract_cmr_party_boxes(bundle, normalized_text, filename=filename, source_type=source_type)
         self._add_evidence_backed_declaration_facts(
             bundle,
             origin_evidence=origin_evidence,
@@ -541,6 +545,8 @@ class ShipmentFactExtractorMixin:
                 requires_confirmation=True,
                 confidence=min(candidate.confidence, reconciler_confidence("invoice_goods_value")),
             )
+            bundle.invoice.goods_value.value_origin = FieldValueOrigin.CALCULATED
+            bundle.invoice.goods_value.notes = "Derived from the invoice line value."
         if (
             bundle.invoice.total_amount is None
             and bundle.invoice.goods_value is not None
@@ -1136,7 +1142,8 @@ class ShipmentFactExtractorMixin:
     ) -> None:
         """Extract package and weight facts from one line."""
 
-        package_match = self._PACKAGE_RE.search(line)
+        package_match = next((match for match in self._PACKAGE_RE.finditer(line)
+                              if not count_follows_product_ratio(line, match.start())), None)
         if (
             package_match
             and package_match.group("type").lower()
@@ -1275,7 +1282,8 @@ class ShipmentFactExtractorMixin:
                     row_excerpt = " | ".join([line, *continuation_lines])
 
             container_match = self._CONTAINER_RE.search(row_excerpt)
-            package_match = self._PACKAGE_RE.search(row_excerpt)
+            package_match = next((match for match in self._PACKAGE_RE.finditer(row_excerpt)
+                                  if not count_follows_product_ratio(row_excerpt, match.start())), None)
             net_match = self._package_row_weight_match(row_excerpt, gross=False)
             gross_match = self._package_row_weight_match(row_excerpt, gross=True)
             marks_match = re.search(

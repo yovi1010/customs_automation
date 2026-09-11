@@ -1603,7 +1603,9 @@ def append_packet_review_command(
     previous = ledger.current_snapshot
     if previous.owner_id != job.owner_id or previous.packet_id != job.job_id:
         raise PermissionError("packet snapshot is not accessible")
-    if command_type in _CANDIDATE_REVIEW_COMMANDS and not get_config().schema_extraction_enabled:
+    if (command_type in _CANDIDATE_REVIEW_COMMANDS
+            and command_type is not ReviewCommandType.REJECT_CANDIDATE
+            and not get_config().schema_extraction_enabled):
         raise ValueError("extraction candidate review is disabled")
     log = job.packet_review_command_log or PacketReviewCommandLog(
         base_artifact_sha256=next(iter(previous.base_artifact_hashes.values()), previous.content_sha256)
@@ -2235,7 +2237,14 @@ def _rerun_review_validation(
     effective_bundle = (
         project_reviewed_packet(bundle, ledger.current_snapshot) if ledger is not None and ledger.snapshots else bundle
     )
-    report = DocumentValidationEngine().validate(effective_bundle)
+    from customs_assistant.batch.document_intelligence.fact_resolution import reviewed_fact_selections
+
+    report = DocumentValidationEngine().validate(
+        effective_bundle,
+        selected_values=reviewed_fact_selections(
+            job.packet_review_command_log, ledger.current_snapshot if ledger and ledger.snapshots else None,
+        ),
+    )
     job.document_validation_report = report
     job.packet_review_summary = build_packet_review_summary(report)
     job.packet_review_queue = rebuild_review_queue_after_validation(

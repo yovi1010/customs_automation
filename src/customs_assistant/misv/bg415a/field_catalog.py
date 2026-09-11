@@ -787,6 +787,35 @@ BG415A_FIELD_CATALOG: Final[tuple[Bg415AFieldCatalogEntry, ...]] = (
         workbook_row=305,
         xsd_required=True,
     ),
+    # Leaf fields present in the MISV XSD but previously hidden behind groups.
+    *(
+        _entry(
+            f"BG415A/CUSDEC/{path}", label, optionality="O", format_type=fmt,
+            xsd_source=_xsd(source, line, f'xs:element name="{path.rsplit("/", 1)[-1]}"'),
+            note="XSD-derived review field; conditional submission requirements remain in export validation.",
+        )
+        for path, label, fmt, source, line in (
+            ("EXPORTER/Name", "Exporter name", "an..70", "complex_types.xsd", 317),
+            ("EXPORTER/TIN", "Exporter identification No.", "an..17", "complex_types.xsd", 324),
+            ("GOODSSHIPMENT/BUYER/Name", "Buyer name", "an..70", "complex_types.xsd", 317),
+            ("GOODSSHIPMENT/BUYER/TIN", "Buyer identification No.", "an..17", "complex_types.xsd", 324),
+            ("GOODSSHIPMENT/SELLER/Name", "Seller name", "an..70", "complex_types.xsd", 317),
+            ("GOODSSHIPMENT/SELLER/TIN", "Seller identification No.", "an..17", "complex_types.xsd", 324),
+            ("GOODSSHIPMENT/GOODITEM/ORIGIN/CountryOfOrigin", "Country of origin", "a2", "common-elements.xsd", 431),
+            ("GOODSSHIPMENT/GOODITEM/EXPORTCOUNTRY/CountryOfDispatch", "Country of dispatch", "a2", "common-elements.xsd", 423),
+            ("GOODSSHIPMENT/GOODITEM/PACKAGING/NumberOfPackages", "Number of packages", "n..8", "common-elements.xsd", 286),
+            ("GOODSSHIPMENT/DeliveryTerms/incotermCode", "Incoterm", "a3", "common-elements.xsd", 479),
+            ("GOODSSHIPMENT/DeliveryTerms/country", "Delivery country", "a2", "common-elements.xsd", 481),
+            ("GOODSSHIPMENT/DeliveryTerms/location", "Delivery place", "an..35", "common-elements.xsd", 482),
+            ("GOODSSHIPMENT/CONSIGNMENT/InlandModeOfTransport", "Inland transport mode", "n1", "cusdec.xsd", 39),
+            ("GOODSSHIPMENT/CONSIGNMENT/TransportDocument/referenceNumber", "Transport document reference", "an..70", "common-elements.xsd", 168),
+            ("GOODSSHIPMENT/CONSIGNMENT/TransportDocument/type", "Transport document type", "an4", "common-elements.xsd", 167),
+            ("GOODSSHIPMENT/SupportingDocument/referenceNumber", "Supporting document reference", "an..70", "common-elements.xsd", 56),
+            ("GOODSSHIPMENT/SupportingDocument/type", "Supporting document type", "an4", "common-elements.xsd", 57),
+            ("GOODSSHIPMENT/GOODITEM/SupportingDocument/referenceNumber", "Supporting document reference", "an..70", "common-elements.xsd", 150),
+            ("GOODSSHIPMENT/GOODITEM/SupportingDocument/type", "Supporting document type", "an4", "common-elements.xsd", 151),
+        )
+    ),
     _entry(
         "BG415A/AUTHORIZATIONREQUEST8F",
         "Authorization Request 8f",

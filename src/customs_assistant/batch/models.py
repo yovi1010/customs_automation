@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from customs_assistant.batch.approved_snapshot_handoff import ApprovedExtractionSnapshotHandoff
+from customs_assistant.batch.draft_valuation import DraftValuationState
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
 from customs_assistant.batch.decision_trace import PacketDecisionTrace
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
@@ -917,6 +918,8 @@ class ProcessedLineItem(BaseModel):
     valuation_override_records: list[BatchReviewerOverrideRecord] = Field(default_factory=list)
     declaration_valuation_worksheet: DeclarationValuationLineWorksheet | None = None
     provisional_valuation: ProvisionalValuation | None = None
+    draft_valuation_state: DraftValuationState | None = None
+    draft_valuation_override_records: list[BatchReviewerOverrideRecord] = Field(default_factory=list)
     filing_readiness: FilingReadiness | None = None
 
     # Declaration evidence lineage captured during document intake
@@ -1379,6 +1382,16 @@ class BatchJob(BaseModel):
         self.processed_items = 0
         self.status = JobStatus.AWAITING_REVIEW
         self.error = "Packet inputs changed; refresh decisions for the current approved revision."
+
+    def provisional_draft_items(self) -> list[ProcessedLineItem]:
+        """Project saved source rows for display without approving or persisting them."""
+        ledger = self.packet_snapshot_ledger
+        if ledger is None or not ledger.snapshots:
+            return []
+        return [
+            _failed_draft_item_from_reviewed_row(index, ledger.current_snapshot, row, self.document_bundle)
+            for index, row in enumerate(ledger.current_snapshot.reviewed_rows, 1)
+        ]
 
     def restore_failed_draft_inputs(self, *, overlay_existing: bool = False) -> None:
         """Expose saved review rows after failure without inventing decisions."""

@@ -16,6 +16,7 @@ import logging
 import re
 import threading
 import uuid
+from decimal import Decimal, InvalidOperation
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,8 @@ from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response
 
 from app.components.runtime_readiness import RuntimeReadinessBanner
+from customs_assistant.batch.draft_valuation import DraftValuationState, build_draft_valuation, draft_valuation_basis
+from customs_assistant.valuation.currency_service import CurrencyService, CustomsExchangeRateQuote
 from app.i18n import get_lang, t
 from app.pages.batch_flow.declaration import (
     EDITABLE_XML_PATHS,
@@ -82,13 +85,9 @@ from app.routes.batch_flow_resolution import (
 )
 from app.routes.batch_review_surface import (
     append_packet_review_command,
-    approve_packet_after_flow_diffs,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
-)
-from customs_assistant.batch.document_intelligence.review_questions import (
-    ReviewImpactDomain,
 )
 from customs_assistant.batch.draft_duty import (
     apply_manual_duty_percent,
@@ -220,6 +219,7 @@ def _render_diffs_root(session, job: BatchJob) -> object:
         job.job_id,
         matrix,
         _unknown_document_cards(job),
+        expected_revision=_log_revision(job),
         origin_explicitly_unknown=origin_is_explicitly_unknown(job),
     )
 
@@ -298,8 +298,9 @@ def _diffs_body_response(
     job_id: str,
     *,
     error_message: str = "",
+    updated_field_key: str | None = None,
 ) -> Response:
-    """Keep Differences still; only the footer and error banner may change."""
+    """Refresh saved evidence and dependent questions without replacing the shell."""
 
     try:
         return _hx_diffs_body_fragment(
@@ -307,8 +308,10 @@ def _diffs_body_response(
                 job_id,
                 comparison_matrix_for_job(job),
                 _unknown_document_cards(job),
+                expected_revision=_log_revision(job),
                 origin_explicitly_unknown=origin_is_explicitly_unknown(job),
                 error_message=error_message,
+                updated_field_key=updated_field_key,
             )
         )
     except Exception:
@@ -371,17 +374,25 @@ def _hx_stay_on_scan_root(session, *, error_message: str = "") -> Response:
 def _flow_ready_for_draft(job: BatchJob) -> bool:
     """Return whether every Diffs choice is in place for To-the-draft."""
 
-    if not flow_visible_diffs_resolved(job):
-        return False
-    return all(
-        card.chosen_role in {"ignore", "support"}
-        for card in _unknown_document_cards(job)
-    )
+    return flow_visible_diffs_resolved(job)
+
+
+def _prepare_flow_draft(appmain, job: BatchJob) -> None:
+    """Persist editable review state without claiming a human approved it."""
+    ensure_job_packet_review_state(job)
+    matrix = comparison_matrix_for_job(job)
+    _logger.info("flow.review_policy policy=meaningful_review.v1 questions=%d repairs=%d rejected_sources=%d",
+                 len(matrix.question_fields), len(matrix.repair_fields),
+                 sum(len(field.rejected_sources) for field in matrix.fields))
+    appmain.batch_processor.save_authorized_job(job)
 
 
 def _scan_continue_redirect(session, job_id: str, next_step: str) -> Response:
     """Leave Analysis by swapping the next screen into #flow-root."""
 
+    job = _flow_job(session, job_id)
+    if job is not None:
+        next_step = "draft" if flow_visible_diffs_resolved(job) else "diffs"
     destination = (
         f"/batch/flow/{job_id}/draft"
         if next_step == "draft"
@@ -391,6 +402,7 @@ def _scan_continue_redirect(session, job_id: str, next_step: str) -> Response:
     if job is None:
         return _htmx_redirect(destination)
     if next_step == "draft":
+        _prepare_flow_draft(_appmain(), job)
         return _hx_draft_after_proceed(_appmain(), session, job)
     try:
         page = _render_diffs_root(session, job)
@@ -580,46 +592,6 @@ def _review_state_scan_file_types(appmain, files: Sequence[object]) -> dict[int,
     return chosen
 
 
-def _approve_flow_packet_for_draft(
-    appmain,
-    job: BatchJob,
-    *,
-    actor_id: str,
-    reason: str = "flow_proceed",
-) -> None:
-    """Approve the packet and resume classification only when no draft exists yet."""
-
-    ensure_job_packet_review_state(job)
-    if job.packet_snapshot_ledger is None or not job.packet_snapshot_ledger.snapshots:
-        raise ValueError("review_pending")
-    appmain.batch_processor.save_authorized_job(job)
-    ledger = job.packet_snapshot_ledger
-    already_approved = ledger is not None and ledger.active_approval is not None
-    if not already_approved:
-        if not _flow_ready_for_draft(job):
-            raise ValueError("review_pending")
-        expected_revision = _log_revision(job)
-        try:
-            appended = approve_packet_after_flow_diffs(
-                job,
-                actor_id=actor_id,
-                reason=reason,
-            )
-        except ValueError as exc:
-            _log_flow_proceed_failure(exc, "flow.proceed_approve_failed")
-            raise
-        if appended:
-            try:
-                appmain.batch_processor.save_reviewed_job(
-                    job, expected_revision=expected_revision
-                )
-            except ValueError:
-                appmain.batch_processor.save_authorized_job(job)
-    job.error = None
-    appmain.batch_processor.save_authorized_job(job)
-    _maybe_schedule_flow_resume(appmain, job)
-
-
 def _maybe_schedule_flow_resume(appmain, job: BatchJob) -> None:
     """Schedule only when an approved revision lacks matching decision outputs."""
 
@@ -706,35 +678,91 @@ def _draft_results_match_current_approval(job: BatchJob) -> bool:
     )
 
 
-def _refresh_revised_draft(appmain, job: BatchJob, *, actor_id: str) -> None:
-    """Approve and enqueue a saved Draft-source correction once.
-
-    Draft source edits are already reviewer-authenticated packet commands.
-    Reusing the existing packet approval path binds their replacement worker
-    to a new immutable snapshot instead of leaving the prior completed draft
-    current. Manual line overrides are intentionally not folded into this
-    packet-level approval; their row-level precedence remains owned by the
-    normal override contracts.
-    """
-
-    if not job.items:
-        return
-    ledger = job.packet_snapshot_ledger
-    if ledger is None or not ledger.snapshots:
-        return
-    if ledger.active_approval is None:
-        expected_revision = _log_revision(job)
-        approved = approve_packet_after_flow_diffs(
-            job,
-            actor_id=actor_id,
-            reason="flow_draft_refresh",
-        )
-        if approved:
-            appmain.batch_processor.save_reviewed_job(
-                job,
-                expected_revision=expected_revision,
+async def _save_draft_review(request, job_id: str, session, *, action: str) -> object:
+    """Persist one owner-scoped, revision-checked draft decision atomically."""
+    appmain = _appmain()
+    original = _flow_job(session, job_id)
+    if original is None:
+        return PlainTextResponse("Job not found", status_code=404)
+    # Work on a copy: a rejected command or compare-and-swap must not mutate cache.
+    job = original.model_copy(deep=True)
+    form = await request.form()
+    try:
+        ensure_job_packet_review_state(job)
+        revision = int(str(form.get("expected_revision", "-1")))
+        if revision != _log_revision(job):
+            raise ValueError("revision_changed")
+        actor_id = _session_id(session) or "reviewer"
+        if action == "calculate":
+            job = _approve_flow_calculation(
+                appmain, job, expected_revision=revision, actor_id=actor_id,
             )
-    _maybe_schedule_flow_resume(appmain, job)
+            return _draft_body(session, job)
+        if action == "field":
+            changed = apply_diff_value_pick(
+                job, field_key=str(form.get("field_key") or ""),
+                value=str(form.get("value") or ""), actor_id=actor_id,
+                reason="draft_source_correction",
+            )
+        elif action == "candidate":
+            if form.get("action") != "reject_candidate" or not str(form.get("reason") or "").strip():
+                raise ValueError("invalid_candidate_action")
+            candidate_id = str(form.get("candidate_id") or "")
+            if job.document_bundle is None or not any(
+                candidate.candidate_id == candidate_id for candidate in job.document_bundle.invoice_line_extraction.candidates
+            ):
+                raise ValueError("unknown_candidate")
+            changed = append_packet_review_command(
+                job, actor_id=actor_id, expected_revision=revision,
+                command_type=ReviewCommandType.REJECT_CANDIDATE,
+                target_id=str(form.get("candidate_id") or ""),
+                reason=str(form["reason"]).strip(),
+            )
+        if changed:
+            appmain.batch_processor.save_reviewed_job(job, expected_revision=revision)
+        return _draft_body(session, job)
+    except (ValueError, RuntimeError) as exc:
+        _log_flow_proceed_failure(exc, "flow.draft_review_failed")
+        latest = _flow_job(session, job_id) or original
+        message = t("flow.review_revision_changed") if (str(exc) == "revision_changed" or type(exc).__name__ == "ReviewRevisionConflict") else t("flow.review_calculate_pending")
+        body = _draft_body(session, latest)
+        body.children = (Div(message, role="alert", cls="flow-banner flow-banner-warn"), *body.children)
+        return body
+
+
+def _approve_flow_calculation(appmain, job: BatchJob, *, expected_revision: int, actor_id: str) -> BatchJob:
+    """Approve the displayed revision explicitly, then resume the existing pipeline."""
+    reviewed = job.model_copy(deep=True)
+    ensure_job_packet_review_state(reviewed)
+    if expected_revision != _log_revision(reviewed):
+        raise ValueError("revision_changed")
+    if not _flow_ready_for_draft(reviewed):
+        raise ValueError("review_pending")
+    # This flow explicitly presents "Import into Bulgaria". Carry that known
+    # destination to TARIC discovery; procedure and preference stay unresolved.
+    if (reviewed.packet_snapshot_ledger.active_approval is None
+            and reviewed.regulatory_context.destination_country is None and not reviewed.target_market):
+        reviewed.regulatory_context = reviewed.regulatory_context.model_copy(
+            update={"destination_country": "BG"}, deep=True,
+        )
+    if reviewed.packet_snapshot_ledger.active_approval is None:
+        changed = append_packet_review_command(
+            reviewed, actor_id=actor_id, expected_revision=expected_revision,
+            command_type=ReviewCommandType.APPROVE_DOMAIN,
+            target_id="packet", reason="explicit_draft_calculation_approval",
+        )
+        if changed:
+            appmain.batch_processor.save_reviewed_job(reviewed, expected_revision=expected_revision)
+    _maybe_schedule_flow_resume(appmain, reviewed)
+    return reviewed
+
+
+def _refresh_revised_draft(appmain, job: BatchJob, *, actor_id: str) -> None:
+    """Keep corrections provisional until the reviewer explicitly calculates."""
+    # Saving a correction invalidates the prior approval through the command log.
+    # A source edit is not consent to approve the replacement packet.
+    if job.packet_snapshot_ledger and job.packet_snapshot_ledger.active_approval:
+        _maybe_schedule_flow_resume(appmain, job)
 
 
 def _log_flow_proceed_failure(exc: BaseException, event_id: str) -> None:
@@ -930,15 +958,8 @@ async def _apply_scan_type_reextract(
         session_id=session_id,
         overlays=overlays,
     )
-    if next_step != "draft":
-        return
-    job = appmain.batch_processor.jobs.get(job_id) or job
-    _approve_flow_packet_for_draft(
-        appmain,
-        job,
-        actor_id=session_id or "reviewer",
-        reason="flow_proceed",
-    )
+    _prepare_flow_draft(appmain, job)
+
 
 
 def _unknown_document_cards(job: BatchJob) -> tuple[UnknownDocumentCard, ...]:
@@ -1099,7 +1120,8 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
     origin_config = dict(stored_origin) if isinstance(stored_origin, dict) else {}
     stored_regulatory = session.get(appmain._BATCH_REGULATORY_CONTEXT_SESSION_KEY)
     regulatory_context = appmain._batch_regulatory_context_from_form(
-        {},
+        {"regulatory_destination_country": "BG"}
+        if not (isinstance(stored_regulatory, dict) and stored_regulatory.get("destination_country")) else {},
         fallback=stored_regulatory if isinstance(stored_regulatory, dict) else None,
     )
     form_snapshot, ocr_text = _agentic_finalization_form(appmain, files, review_state)
@@ -1299,6 +1321,7 @@ _RESUME_STORAGE_ERROR = "approved-stage resume requires durable batch storage"
 _RESUME_SNAPSHOT_NOT_APPROVED_ERROR = (
     "The current packet snapshot does not have an active approval."
 )
+_INPUTS_CHANGED_ERROR = "Packet inputs changed; refresh decisions for the current approved revision."
 
 _BLOCKING_JOB_ERRORS: frozenset[str] = frozenset(
     {
@@ -1373,15 +1396,24 @@ def _draft_ready(job: BatchJob) -> bool:
 def _draft_refresh_state(job: BatchJob) -> str:
     """Classify visible Draft output freshness without blanking old results."""
 
-    if not _draft_ready(job):
+    error = str(getattr(job, "error", "") or "").strip()
+    if getattr(job.status, "value", "") == "error":
+        return "failed"
+    # An input edit parks pending lines and sets a freshness marker. It is not
+    # evidence that classification or calculations ran and failed.
+    ledger = job.packet_snapshot_ledger
+    if (ledger is None or ledger.active_approval is None) and (
+        not error or error == _INPUTS_CHANGED_ERROR
+    ):
         return "unavailable"
+    if not _draft_ready(job):
+        return "refreshing" if _draft_pipeline_waiting(job) else "unavailable"
     if not job.decision_outputs_stale and _draft_results_match_current_approval(job):
         return "fresh"
-    error = str(getattr(job, "error", "") or "").strip()
-    if error:
-        return "failed"
     if _draft_pipeline_waiting(job):
         return "refreshing"
+    if error and error != _INPUTS_CHANGED_ERROR:
+        return "failed"
     return "stale"
 
 
@@ -1398,11 +1430,13 @@ def _draft_pipeline_waiting(job: BatchJob) -> bool:
     approved = ledger is not None and ledger.active_approval is not None
     if not approved:
         return False
+    if not job.decision_outputs_stale and _draft_results_match_current_approval(job):
+        return False
     status = getattr(getattr(job, "status", None), "value", "")
     if status == "error":
         return False
     raw_error = str(getattr(job, "error", "") or "").strip()
-    if raw_error and raw_error not in _BLOCKING_JOB_ERRORS:
+    if raw_error and raw_error not in _BLOCKING_JOB_ERRORS and raw_error != _INPUTS_CHANGED_ERROR:
         return False
     return True
 
@@ -1414,8 +1448,24 @@ def _draft_skip_diffs(session, job_id: str) -> bool:
     )
 
 
+async def _get_draft_exchange_quote(currency: str, customs_date: datetime.date) -> CustomsExchangeRateQuote:
+    """Retrieve a dated quote through the existing currency boundary."""
+    service = None
+    try:
+        service = CurrencyService()
+        return await service.get_customs_exchange_rate_quote(currency, customs_date, declaration_currency="EUR")
+    except Exception:
+        # An unavailable estimate is recoverable; never log commercial inputs.
+        return CustomsExchangeRateQuote(transaction_currency=currency, declaration_currency="EUR",
+            requested_customs_date=customs_date, customs_reference_date=customs_date,
+            status="not_available", reason="lookup_failed")
+    finally:
+        if service is not None:
+            service.close()
+
+
 def _draft_body(session, job: BatchJob) -> object:
-    if not _draft_ready(job):
+    if not _draft_ready(job) and job.document_bundle is None:
         raw_error = str(getattr(job, "error", "") or "")
         waiting = _draft_pipeline_waiting(job)
         skip_diffs = _draft_skip_diffs(session, job.job_id)
@@ -1432,6 +1482,10 @@ def _draft_body(session, job: BatchJob) -> object:
             blocked=True,
             skip_diffs=skip_diffs,
         )
+    if not job.items:
+        job = job.model_copy(deep=True)
+        ensure_job_packet_review_state(job)
+    draft_items = list(job.items) or job.provisional_draft_items()
     from customs_assistant.misv.bg415a.job_adapter import bg415a_export_state_for_job
 
     state = bg415a_export_state_for_job(job)
@@ -1443,7 +1497,7 @@ def _draft_body(session, job: BatchJob) -> object:
     diffs_seen = job.job_id in _diffs_seen_job_ids(session)
     return render_flow_draft_body(
         job.job_id,
-        items=list(job.items),
+        items=draft_items,
         matrix=matrix,
         worksheet=job.declaration_valuation_worksheet,
         flagged=flagged,
@@ -1548,6 +1602,8 @@ def _reviewer_edited_paths(job: BatchJob) -> frozenset[str]:
 
 
 def _declaration_body(job: BatchJob) -> object:
+    from app.pages.batch_flow.declaration import add_declaration_review_context
+
     readiness_check, xml_values, records = _declaration_context(job)
     from customs_assistant.misv.bg415a.field_catalog import get_bg415a_field_catalog
 
@@ -1557,6 +1613,7 @@ def _declaration_body(job: BatchJob) -> object:
         field_sources=records,
         reviewer_edited_paths=_reviewer_edited_paths(job),
     )
+    sections = add_declaration_review_context(sections, job)
     missing_required = sum(
         1
         for _, views in sections
@@ -1889,14 +1946,14 @@ def register_batch_flow_routes(rt) -> None:
         return _hx_scan_panel_fragment(render_scan_list_panel(_scan_view(session)))
 
     @rt("/batch/flow/file/{file_id}/preview")
-    async def get(file_id: int, session):
+    async def get(file_id: int, session, page: int = 1):
         appmain = _appmain()
         row = appmain._get_session_batch_file(_session_id(session), file_id)
         if not row:
             return PlainTextResponse("Not found", status_code=404)
         filename = str(appmain._batch_row_value(row, "filename", "") or "")
         mime = str(appmain._batch_row_value(row, "mime_type", "") or "")
-        return render_document_preview(file_id, filename, mime)
+        return render_document_preview(file_id, filename, mime, page=max(1, page))
 
     @rt("/batch/flow/ocr/retry")
     async def post(session):
@@ -1911,6 +1968,8 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
+        if _flow_ready_for_draft(job):
+            return Response(status_code=303, headers={"Location": f"/batch/flow/{job_id}/draft"})
         return appmain.layout(
             _render_diffs_root(session, job),
         )
@@ -1937,6 +1996,7 @@ def register_batch_flow_routes(rt) -> None:
                             job_id,
                             matrix,
                             _unknown_document_cards(job),
+                            expected_revision=_log_revision(job),
                             message="",
                         ),
                         media_type="text/html",
@@ -1951,6 +2011,7 @@ def register_batch_flow_routes(rt) -> None:
                             job_id,
                             matrix,
                             _unknown_document_cards(job),
+                            expected_revision=_log_revision(job),
                             message=t("flow.error_review_pending"),
                         ),
                         media_type="text/html",
@@ -1991,6 +2052,7 @@ def register_batch_flow_routes(rt) -> None:
                             job_id,
                             matrix,
                             _unknown_document_cards(job),
+                            expected_revision=_log_revision(job),
                             message=_flow_review_error_message(exc),
                         ),
                         media_type="text/html",
@@ -2007,7 +2069,7 @@ def register_batch_flow_routes(rt) -> None:
                 except Exception:
                     _logger.exception("flow.diffs_pick_save_failed")
                     return _diffs_body_response(
-                        job, job_id, error_message=t("flow.error_review_pending")
+                        _flow_job(session, job_id) or job, job_id, error_message=t("flow.error_review_pending")
                     )
             else:
                 appmain.batch_processor.save_authorized_job(job)
@@ -2016,14 +2078,14 @@ def register_batch_flow_routes(rt) -> None:
                     matrix = comparison_matrix_for_job(job)
                     return Response(
                         origin_pick_status_partial(
-                            job_id, matrix, _unknown_document_cards(job)
+                            job_id, matrix, _unknown_document_cards(job), expected_revision=_log_revision(job)
                         ),
                         media_type="text/html",
                     )
                 except Exception:
                     _logger.exception("flow.diffs_origin_status_failed")
                     return _diffs_body_response(job, job_id)
-            return _diffs_body_response(job, job_id)
+            return _diffs_body_response(job, job_id, updated_field_key=field_key)
         except Exception:
             _logger.exception("flow.diffs_pick_failed")
             return _diffs_body_response(
@@ -2075,6 +2137,7 @@ def register_batch_flow_routes(rt) -> None:
                 job_id,
                 matrix,
                 _unknown_document_cards(job),
+                expected_revision=_log_revision(job),
                 origin_explicitly_unknown=origin_is_explicitly_unknown(job),
                 message=t("flow.diffs_origin_unknown_saved"),
             ),
@@ -2208,6 +2271,13 @@ def register_batch_flow_routes(rt) -> None:
             return _htmx_ignore()
         form = await request.form()
         next_step = str(form.get("next") or "diffs").strip()
+        approve_calculation = form.get("approve_calculation") == "yes"
+        try:
+            displayed_revision = int(str(form.get("expected_revision", "-1")))
+        except ValueError:
+            displayed_revision = -1
+        if approve_calculation and displayed_revision != _log_revision(job):
+            return _hx_stay_on_scan_root(session, error_message=t("flow.review_revision_changed"))
         if next_step not in {"diffs", "draft"}:
             next_step = "diffs"
         posted_types, has_invalid_type = _posted_scan_file_type_overrides(form)
@@ -2216,11 +2286,7 @@ def register_batch_flow_routes(rt) -> None:
                 session,
                 error_message=t("flow.error_invalid_document_type"),
             )
-        if any(document_type in {"", "unknown"} for document_type in posted_types.values()):
-            return _hx_stay_on_scan_root(
-                session,
-                error_message=t("flow.error_types_unconfirmed"),
-            )
+        posted_types = {key: value for key, value in posted_types.items() if value not in {"", "unknown"}}
         if posted_types:
             files = list(appmain.get_session_batch_files(_session_id(session)))
             normalized_types = {
@@ -2285,28 +2351,17 @@ def register_batch_flow_routes(rt) -> None:
         overlays = _type_overrides(job)
         changed = changed_scan_type_overrides(job.document_bundle, overlays)
         if not changed:
-            if next_step == "draft":
+            if approve_calculation and displayed_revision == _log_revision(job) and _flow_ready_for_draft(job):
                 try:
-                    _approve_flow_packet_for_draft(
-                        appmain,
-                        job,
+                    job = _approve_flow_calculation(
+                        appmain, job, expected_revision=displayed_revision,
                         actor_id=_session_id(session) or "reviewer",
-                        reason="flow_proceed",
                     )
-                except ValueError as exc:
-                    return _hx_stay_on_scan_root(
-                        session,
-                        error_message=(
-                            t("flow.error_review_pending")
-                            if str(exc) == "review_pending"
-                            else _flow_review_error_message(exc)
-                        ),
-                    )
-                except RuntimeError as exc:
-                    return _hx_stay_on_scan_root(
-                        session,
-                        error_message=_flow_review_error_message(exc),
-                    )
+                    return _hx_draft_after_proceed(appmain, session, job)
+                except (ValueError, RuntimeError) as exc:
+                    _log_flow_proceed_failure(exc, "flow.scan_calculation_pending")
+                    return _hx_stay_on_scan_root(session, error_message=t("flow.review_calculate_pending"))
+            _prepare_flow_draft(appmain, job)
             return _scan_continue_redirect(session, job_id, next_step)
         if _changed_file_ids_missing_ocr(appmain, job, changed):
             return _hx_stay_on_scan_root(
@@ -2335,6 +2390,15 @@ def register_batch_flow_routes(rt) -> None:
             return _htmx_ignore()
         form = await request.form()
         mode = str(form.get("mode") or "resolve")
+        approve_calculation = form.get("approve_calculation") == "yes" and mode != "flag"
+        try:
+            displayed_revision = int(str(form.get("expected_revision", "-1")))
+        except ValueError:
+            displayed_revision = -1
+        if approve_calculation and displayed_revision != _log_revision(job):
+            return _diffs_body_response(job, job_id, error_message=t("flow.review_revision_changed"))
+        if approve_calculation:
+            job = job.model_copy(deep=True)
         origin_typed = str(form.get("origin_country") or "").strip()
         if origin_typed:
             if len(origin_typed) == 2:
@@ -2352,105 +2416,41 @@ def register_batch_flow_routes(rt) -> None:
                     appmain.batch_processor.save_reviewed_job(
                         job, expected_revision=expected_origin_revision
                     )
-                    job = _flow_job(session, job_id) or job
+                    if not approve_calculation:
+                        job = _flow_job(session, job_id) or job
             except ValueError as exc:
                 _log_flow_proceed_failure(exc, "flow.proceed_origin_pick_failed")
+                if approve_calculation:
+                    return _diffs_body_response(job, job_id, error_message=_flow_review_error_message(exc))
 
         ensure_job_packet_review_state(job)
         if job.packet_snapshot_ledger is None or not job.packet_snapshot_ledger.snapshots:
             return _diffs_body_response(
                 job, job_id, error_message=t("flow.error_review_pending")
             )
-        appmain.batch_processor.save_authorized_job(job)
+        if not approve_calculation:
+            appmain.batch_processor.save_authorized_job(job)
 
         if mode == "flag":
-            snapshot_ledger = job.packet_snapshot_ledger
-            snapshot = (
-                snapshot_ledger.current_snapshot
-                if snapshot_ledger is not None and snapshot_ledger.snapshots
-                else None
-            )
-            open_issues = tuple(
-                issue
-                for issue in (getattr(snapshot, "issues", ()) or ())
-                if not getattr(issue, "resolved", False)
-                and str(getattr(issue, "severity", "")) != "blocking"
-            )
-            for issue in open_issues:
-                expected_revision = _log_revision(job)
-                try:
-                    appended = append_packet_review_command(
-                        job,
-                        actor_id=_session_id(session) or "reviewer",
-                        expected_revision=expected_revision,
-                        command_type=ReviewCommandType.RESOLVE_ISSUE,
-                        target_id=str(getattr(issue, "issue_id", "")),
-                        reason="flow_continue_with_flagged_differences",
-                        field_key=str(getattr(issue, "field_key", "") or "packet"),
-                        after_value="acknowledged",
-                        observation_ids=("flow:flagged",),
-                        invalidated_domains=(ReviewImpactDomain.READINESS,),
-                        idempotency_key=(
-                            f"flow_flag:{getattr(issue, 'issue_id', '')}:"
-                            f"{expected_revision}"
-                        ),
-                    )
-                except ValueError:
-                    continue
-                if appended:
-                    appmain.batch_processor.save_reviewed_job(
-                        job, expected_revision=expected_revision
-                    )
-                    job = _flow_job(session, job_id) or job
             flagged = _flagged_job_ids(session)
             flagged.add(job_id)
             session[_FLOW_FLAGGED_SESSION_KEY] = sorted(flagged)
 
-        ledger = job.packet_snapshot_ledger
-        already_approved = ledger is not None and ledger.active_approval is not None
-        reason = "flow_proceed_with_flags" if mode == "flag" else "flow_proceed"
-        if not already_approved:
-            if mode != "flag" and not _flow_ready_for_draft(job):
-                return _diffs_body_response(
-                    job, job_id, error_message=t("flow.diffs_to_draft_blocked")
-                )
-            expected_revision = _log_revision(job)
+        if mode != "flag" and not _flow_ready_for_draft(job):
+            return _diffs_body_response(job, job_id, error_message=t("flow.diffs_to_draft_blocked"))
+        if approve_calculation:
             try:
-                appended = approve_packet_after_flow_diffs(
-                    job,
+                job = _approve_flow_calculation(
+                    appmain, job, expected_revision=_log_revision(job),
                     actor_id=_session_id(session) or "reviewer",
-                    reason=reason,
                 )
-            except ValueError as exc:
-                _log_flow_proceed_failure(exc, "flow.proceed_approve_failed")
-                return _diffs_body_response(
-                    job, job_id, error_message=_flow_review_error_message(exc)
-                )
-            if appended:
-                try:
-                    appmain.batch_processor.save_reviewed_job(
-                        job, expected_revision=expected_revision
-                    )
-                except ValueError:
-                    appmain.batch_processor.save_authorized_job(job)
-        job.error = None
-        appmain.batch_processor.save_authorized_job(job)
-        try:
-            _maybe_schedule_flow_resume(appmain, job)
-        except RuntimeError as exc:
-            job = _flow_job(session, job_id) or job
-            return _diffs_body_response(
-                job, job_id, error_message=_flow_review_error_message(exc)
-            )
-        job = _flow_job(session, job_id) or job
-        expected_items = [item.model_copy(deep=True) for item in job.items]
-        job = job.model_copy(deep=True)
-        await _apply_diffs_origin_and_refresh_duty(job)
-        for index, expected_item in enumerate(expected_items):
-            appmain.batch_processor.save_authorized_item(
-                job, item_index=index, expected_item=expected_item,
-            )
-        job = _flow_job(session, job_id) or job
+            except (ValueError, RuntimeError) as exc:
+                _log_flow_proceed_failure(exc, "flow.proceed_calculation_pending")
+                latest = _flow_job(session, job_id) or job
+                message = t("flow.review_revision_changed") if type(exc).__name__ == "ReviewRevisionConflict" else t("flow.review_calculate_pending")
+                return _diffs_body_response(latest, job_id, error_message=message)
+        else:
+            _prepare_flow_draft(appmain, job)
         _mark_diffs_seen(session, job_id)
         return _hx_draft_after_proceed(appmain, session, job)
 
@@ -2460,6 +2460,8 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
+        if job_id not in _flagged_job_ids(session) and not _flow_ready_for_draft(job):
+            return Response(status_code=303, headers={"Location": f"/batch/flow/{job_id}/diffs"})
         page = render_flow_draft_page(
             job_id,
             _draft_body(session, job),
@@ -2475,6 +2477,64 @@ def register_batch_flow_routes(rt) -> None:
             return PlainTextResponse("Job not found", status_code=404)
         return _draft_body(session, job)
 
+    @rt("/batch/flow/{job_id}/draft/evidence")
+    async def get(job_id: str, session, field_key: str = "", source_index: int = 0):
+        """Preview only a source belonging to this authorized job and session."""
+        import base64
+        from fasthtml.common import A, Button, Img
+        from app.pages.batch_flow.evidence_preview import render_evidence_crop
+
+        appmain = _appmain()
+        job = _flow_job(session, job_id)
+        if job is None or job.document_bundle is None:
+            return PlainTextResponse("Not found", status_code=404)
+        field = next((f for f in comparison_matrix_for_job(job).fields if f.field_key == field_key), None)
+        if field is None or not 0 <= source_index < len(field.sources):
+            return PlainTextResponse("Not found", status_code=404)
+        source = field.sources[source_index]
+        row = appmain._get_session_batch_file(_session_id(session), source.source_file_id)
+        if row is None:
+            return PlainTextResponse("Not found", status_code=404)
+        page = source.page_range[0] if source.page_range else 1
+        content = appmain._batch_file_content(row)
+        record = next((d for d in job.document_bundle.documents
+                       if d.filename == source.source_document and d.source_file_id == source.source_file_id), None)
+        store = getattr(appmain, "_ocr_layout_artifact_store", None)
+        crop = None
+        if record is not None and store is not None and record.source_content_sha256 == hashlib.sha256(content).hexdigest():
+            for artifact_id in record.source_artifact_ids:
+                try:
+                    artifact = await asyncio.to_thread(store.load, artifact_id)
+                    if artifact is not None:
+                        crop = await asyncio.to_thread(render_evidence_crop, content, artifact, page, source.excerpt)
+                except (OSError, ValueError):
+                    continue
+                if crop:
+                    break
+        if crop is None:
+            return render_document_preview(source.source_file_id, source_filename(source.source_document),
+                                           str(appmain._batch_row_value(row, "mime_type", "")), page=page)
+        url = f"/batch/flow/file/{source.source_file_id}/preview?page={page}"
+        return Div(Div(
+            Button("×", hx_get="/batch/flow/modal/close", hx_target="#flow-modal", aria_label=t("flow.scan_preview_close")),
+            P(source_filename(source.source_document)),
+            Img(src="data:image/png;base64," + base64.b64encode(crop).decode("ascii"),
+                alt=source.excerpt, style="max-width:100%;height:auto"),
+            A(t("flow.repair_open_document"), href=url, hx_get=url, hx_target="#flow-modal"),
+            cls="flow-card flow-pad"), cls="flow-modal-back flow-preview-back")
+
+    @rt("/batch/flow/{job_id}/draft/review-field")
+    async def post(request, job_id: str, session):
+        return await _save_draft_review(request, job_id, session, action="field")
+
+    @rt("/batch/flow/{job_id}/draft/candidate")
+    async def post(request, job_id: str, session):
+        return await _save_draft_review(request, job_id, session, action="candidate")
+
+    @rt("/batch/flow/{job_id}/draft/calculate")
+    async def post(request, job_id: str, session):
+        return await _save_draft_review(request, job_id, session, action="calculate")
+
     @rt("/batch/flow/{job_id}/draft/refresh")
     async def post(job_id: str, session):
         """Retry the current approval-bound Draft refresh without new input."""
@@ -2488,8 +2548,27 @@ def register_batch_flow_routes(rt) -> None:
         except RuntimeError as exc:
             _log_flow_proceed_failure(exc, "flow.draft_refresh_retry_failed")
             return _draft_body(session, job)
-        job.error = None
         return _draft_body(session, job)
+
+    @rt("/batch/flow/{job_id}/draft/exchange-rates")
+    async def post(job_id: str, session):
+        job = _flow_job(session, job_id)
+        if job is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        job = job.model_copy(deep=True)
+        quotes = {}
+        for index, item in enumerate(job.items):
+            view = build_draft_valuation(item, job.regulatory_context.effective_date)
+            if view.invoice_currency == "EUR" or not view.invoice_currency or view.customs_date is None or view.invoice_amount is None:
+                continue
+            expected = item.model_copy(deep=True)
+            key = (view.invoice_currency, view.customs_date)
+            if key not in quotes:
+                quotes[key] = await _get_draft_exchange_quote(*key)
+            state = item.draft_valuation_state or DraftValuationState()
+            item.draft_valuation_state = state.model_copy(update={"quote": quotes[key]})
+            _appmain().batch_processor.save_authorized_item(job, item_index=index, expected_item=expected)
+        return _draft_body(session, _flow_job(session, job_id) or job)
 
     @rt("/batch/flow/sheet/close")
     async def get(session):
@@ -2522,7 +2601,7 @@ def register_batch_flow_routes(rt) -> None:
                 packet_default=_diffs_picked_origin_country(job),
             )
         return render_value_sheet(
-            job_id, item, worksheet=job.declaration_valuation_worksheet
+            job_id, item, worksheet=job.declaration_valuation_worksheet, job=job
         )
 
     @rt("/batch/flow/{job_id}/line/{line_number}/override")
@@ -2539,6 +2618,55 @@ def register_batch_flow_routes(rt) -> None:
         form = await request.form()
         kind = str(form.get("kind") or "")
         value = str(form.get("value") or "").strip()
+        if kind == "duty_retry":
+            # Retry enrichment without treating the click as tariff approval.
+            from customs_assistant.batch.decision_pipeline import duty_lookup_context
+
+            if value != str(item.taric_code or ""):
+                return _draft_body(session, job)
+            expected = item.model_copy(deep=True)
+            item_index = job.items.index(item)
+            job = job.model_copy(deep=True)
+            item = job.items[item_index]
+            dispatch, proofs = duty_lookup_context(bundle=job.document_bundle, item=item)
+            await _refresh_line_duty_with_job_context(job, item, dispatch_country=dispatch, proof_types=proofs)
+            appmain.batch_processor.save_authorized_item(job, item_index=item_index, expected_item=expected)
+            return _draft_body(session, _flow_job(session, job_id) or job)
+        if kind == "value_components":
+            def value_error(message: str) -> Response:
+                return Response(to_xml(_error_fragment(message)), media_type="text/html", headers={"HX-Retarget": "#flow-value-error", "HX-Reswap": "innerHTML"})
+
+            current_date = job.regulatory_context.effective_date
+            view = build_draft_valuation(item, current_date)
+            if str(form.get("valuation_basis") or "") != draft_valuation_basis(item, view.customs_date):
+                return value_error(t("flow.draft_value_stale"))
+            if view.base_eur is None:
+                return value_error(t("flow.draft_fx_missing"))
+            try:
+                changes = {name: Decimal(str(form.get(name) or "0")) for name in ("transport_eur", "insurance_eur")}
+                state = DraftValuationState(**{**(item.draft_valuation_state or DraftValuationState()).model_dump(), **changes})
+            except (ValueError, InvalidOperation):
+                return value_error(t("flow.error_invalid_value"))
+            expected = item.model_copy(deep=True)
+            job = job.model_copy(deep=True)
+            item_index = next(i for i, row in enumerate(job.items) if row.line_number == line_number)
+            item = job.items[item_index]
+            for name, amount in changes.items():
+                old = getattr(item.draft_valuation_state, name, None)
+                if old is None and amount == getattr(view, name):
+                    # Merely displaying a default does not confirm a cost fact.
+                    setattr(state, name, None)
+                    continue
+                if old != amount:
+                    item.draft_valuation_override_records.append(BatchReviewerOverrideRecord(
+                        override_id=f"flow-estimate:{uuid.uuid4().hex}", field_path=f"draft_valuation_state.{name}",
+                        old_value=str(old) if old is not None else None, new_value=str(amount), scope="item",
+                        reviewer_identity=_session_id(session) or "reviewer", reason="flow_draft_estimate_adjustment"))
+            item.draft_valuation_state = state
+            item.user_edited = True
+            if not appmain.batch_processor.save_authorized_item(job, item_index=item_index, expected_item=expected):
+                return value_error(t("flow.draft_value_stale"))
+            return _draft_body(session, _flow_job(session, job_id) or job)
         if kind not in {"duty", "origin"} and not value:
             return _error_fragment(t("flow.error_empty_override"))
 

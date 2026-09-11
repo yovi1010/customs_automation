@@ -5,9 +5,13 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
+
+from customs_assistant.batch.document_intelligence.fact_resolution import (
+    PacketFactResolution, resolve_packet_facts, reconcile_fact_amounts,
+)
 
 from customs_assistant.batch.document_intelligence.legacy_link_migration import resolve_authoritative_entity_graph
 from customs_assistant.batch.document_intelligence.models import (
@@ -34,13 +38,9 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
 )
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import CustomsMetadataValue  # noqa: TC001 - Pydantic field
-from customs_assistant.core.money import (
-    MoneyReconciliationInput,
-    reconcile_money_equations,
-)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from customs_assistant.batch.declaration_lines import (
         DeclarationLineNormalizationResult,
@@ -151,6 +151,8 @@ class DocumentValidationIssue(BaseModel):
     evidence_snippets: list[str] = Field(default_factory=list)
     evidence_options: list[DocumentValidationEvidenceOption] = Field(default_factory=list)
     suggested_action: str = ""
+    blocks_stage: Literal["none", "evidence_approval", "decision", "filing_export"] | None = None
+    related_issue_ids: tuple[str, ...] = ()
 
 
 class DocumentValidationReport(BaseModel):
@@ -173,6 +175,7 @@ class DocumentValidationReport(BaseModel):
     can_process: bool = True
     requires_primary_invoice_confirmation: bool = False
     document_checklist: PacketDocumentChecklist = Field(default_factory=PacketDocumentChecklist)
+    fact_resolution: PacketFactResolution | None = None
 
 
 PACKET_DOCUMENT_CHECKLIST_KEYS: tuple[str, ...] = (
@@ -475,6 +478,7 @@ class DocumentValidationEngine:
         expected_document_keys: Iterable[str] | None = None,
         not_required_document_keys: Iterable[str] | None = None,
         packet_consistency_report: PacketConsistencyReport | None = None,
+        selected_values: Mapping[str, str] | None = None,
     ) -> DocumentValidationReport:
         """Validate a document bundle.
 
@@ -495,6 +499,9 @@ class DocumentValidationEngine:
         """
 
         resolve_authoritative_entity_graph(bundle)
+        if packet_consistency_report is None:
+            packet_consistency_report = PacketConsistencyReviewer().review(bundle)
+        resolution = resolve_packet_facts(bundle, consistency_report=packet_consistency_report, selected_values=selected_values)
         document_checklist = build_packet_document_checklist(
             bundle,
             expected_document_keys=expected_document_keys,
@@ -520,7 +527,59 @@ class DocumentValidationEngine:
                 packet_consistency_report=packet_consistency_report,
             )
         )
-        return self._report_from_issues(issues, document_checklist=document_checklist)
+        return self._report_from_issues(
+            self._resolve_field_issues(issues, resolution),
+            document_checklist=document_checklist, fact_resolution=resolution,
+        )
+
+    def _resolve_field_issues(
+        self, issues: list[DocumentValidationIssue], resolution: PacketFactResolution,
+    ) -> list[DocumentValidationIssue]:
+        """Retain legacy issue IDs as audit evidence, using one field decision."""
+        output = []
+        related: dict[str, list[str]] = {}
+        for issue in issues:
+            fact = resolution.fact(issue.field_key)
+            same_evidence = resolution.covers_values(issue.field_key, issue.evidence_snippets)
+            candidate_issue = issue.issue_id.startswith(("bundle_conflict:", "confirmation_required:"))
+            comparison_issue = issue.issue_id.startswith((
+                "packet_consistency:party_mismatch:", "packet_consistency:transport_mismatch:",
+                "packet_consistency:single_source:",
+            ))
+            # Explicit financial/coverage blockers and unknown rule families are
+            # never waived merely because the comparison happens to agree.
+            if fact and issue.severity != DocumentValidationSeverity.BLOCKING and (
+                (candidate_issue and same_evidence)
+                or (comparison_issue and (same_evidence or issue.issue_id.startswith("packet_consistency:single_source:")))
+            ) and fact.state != "missing_uncertain":
+                related.setdefault(fact.field_key, []).append(issue.issue_id)
+                issue = issue.model_copy(update={
+                    "severity": DocumentValidationSeverity.INFO, "blocks_stage": "none",
+                    "suggested_action": "Field disposition is recorded by the canonical fact resolution.",
+                })
+            elif fact and candidate_issue and issue.severity != DocumentValidationSeverity.BLOCKING:
+                # An ungrounded extractor assertion cannot overrule the field
+                # policy and stop classification. Preserve it for completion /
+                # filing review; uncertainty is not a fabricated Diffs choice.
+                issue = issue.model_copy(update={"blocks_stage": "filing_export"})
+            output.append(issue)
+        for field in resolution.matrix.question_fields:
+            output.append(DocumentValidationIssue(
+                issue_id=f"fact_resolution:{field.field_key}",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                blocks_stage="evidence_approval", field_key=field.field_key,
+                document=field.sources[0].source_document if field.sources else "",
+                page_range=field.sources[0].page_range if field.sources else [],
+                message=(("Printed row amount conflicts with quantity times unit price."
+                          if field.field_key.startswith("goods-line:")
+                          else "Printed invoice total conflicts with its line amounts or adjustments.")
+                         if field.review_reason == "invoice_arithmetic"
+                         else "The field has multiple credible source interpretations."),
+                evidence_snippets=[source.excerpt for source in field.sources if source.excerpt],
+                suggested_action="Review the source evidence and correct or confirm the field.",
+                related_issue_ids=tuple(sorted(related.get(field.field_key, []))),
+            ))
+        return output
 
     def _goods_identity_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Surface missing merchandise identity before any classification call."""
@@ -622,6 +681,7 @@ class DocumentValidationEngine:
         return self._report_from_issues(
             issues,
             document_checklist=report.document_checklist,
+            fact_resolution=report.fact_resolution,
         )
 
     def validate_for_approval(
@@ -629,10 +689,40 @@ class DocumentValidationEngine:
         bundle: DocumentBundle,
         *,
         existing_report: DocumentValidationReport | None = None,
+        selected_values: Mapping[str, str] | None = None,
     ) -> DocumentValidationReport:
         """Validate stricter material evidence required for document approval."""
 
-        report = self.validate_pre_decision(bundle, existing_report=existing_report)
+        # A stored report describes an earlier evidence revision. Recompute all
+        # owned checks against the reviewed projection, preserving external rules.
+        checklist = existing_report.document_checklist.items if existing_report else []
+        expected = {item.key for item in checklist if (item.issue_id or "").startswith("document_checklist_")}
+        not_required = {item.key for item in checklist if item.status == PacketDocumentChecklistStatus.NOT_REQUIRED}
+        fresh = self.validate(
+            bundle, expected_document_keys=expected | {"commercial_invoice"} if expected else None,
+            not_required_document_keys=not_required or None,
+            selected_values=selected_values,
+        )
+        if existing_report is not None:
+            fresh_ids = {issue.issue_id for issue in fresh.issues}
+            owned_prefixes = (
+                "bundle_conflict:", "confirmation_required:", "missing_information:", "missing_fact:",
+                "packet_consistency:", "fact_resolution:", "invoice_arithmetic:", "pre_decision_",
+                "triage_disagreement:", "ocr_quality:", "ocr_routing_review:", "goods.identity_requires_review:",
+                "invalid_primary_type:", "invalid_primary_selection:", "document_checklist_",
+                "certificate_markers_missing:", "certificate_goods_row_coverage:", "certificate_origin_country_conflict:",
+            )
+            owned_ids = {
+                "missing_primary_goods_invoice", "multiple_primary_goods_invoices",
+                "primary_invoice_missing_goods_value_table", "invoice_line_extraction_not_checked",
+                "invoice_line_extraction_failed", "invoice_line_coverage_incomplete",
+                "invoice_material_verifier_dispute", "origin_country_mismatch",
+            }
+            for issue in existing_report.issues:
+                if (issue.issue_id not in fresh_ids and issue.issue_id not in owned_ids
+                        and not issue.issue_id.startswith(owned_prefixes)):
+                    fresh.issues.append(issue)
+        report = self.with_pre_decision_issues(fresh, bundle)
         issues = list(report.issues)
         seen_issue_ids = {issue.issue_id for issue in issues}
         for issue in self._invoice_extraction_approval_issues(bundle):
@@ -643,6 +733,7 @@ class DocumentValidationEngine:
         return self._report_from_issues(
             issues,
             document_checklist=report.document_checklist,
+            fact_resolution=report.fact_resolution,
         )
 
     def _document_checklist_issues(
@@ -1710,37 +1801,7 @@ class DocumentValidationEngine:
     def _totals_reconciliation_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Return non-waivable exact invoice arithmetic blockers."""
 
-        invoice = bundle.declaration_facts.invoice
-        goods_value = self._decimal_from_fact(invoice.goods_value)
-        total_amount = self._decimal_from_fact(invoice.total_amount)
-        line_values = [
-            value
-            for line in bundle.declaration_facts.goods.lines
-            if (value := self._decimal_from_fact(line.value)) is not None
-        ]
-        line_subtotal = sum(line_values, Decimal("0")) if line_values else None
-        if goods_value is None and line_subtotal is None:
-            return []
-        adjustments = {
-            record.amount.key: self._decimal_from_fact(record.amount) or Decimal("0")
-            for record in invoice.amount_records
-        }
-        result = reconcile_money_equations(
-            MoneyReconciliationInput(
-                line_subtotal=line_subtotal,
-                goods_subtotal=goods_value,
-                discount=adjustments.get("invoice.discount_amount", Decimal("0")),
-                credit=adjustments.get("invoice.credit_amount", Decimal("0")),
-                tax=self._decimal_from_fact(invoice.tax_amount) or Decimal("0"),
-                freight=adjustments.get("valuation.freight_amount", Decimal("0")),
-                insurance=adjustments.get("valuation.insurance_amount", Decimal("0")),
-                document_total=total_amount,
-                currency=self._fact_text(
-                    bundle.declaration_facts.currencies.transaction_currency
-                ).upper()
-                or None,
-            )
-        )
+        result = reconcile_fact_amounts(bundle)
 
         return [
             DocumentValidationIssue(
@@ -2086,6 +2147,7 @@ class DocumentValidationEngine:
         issues: list[DocumentValidationIssue],
         *,
         document_checklist: PacketDocumentChecklist | None = None,
+        fact_resolution: PacketFactResolution | None = None,
     ) -> DocumentValidationReport:
         """Build aggregate report fields from issues."""
 
@@ -2110,6 +2172,7 @@ class DocumentValidationEngine:
                 for issue in issues
             ),
             document_checklist=document_checklist or PacketDocumentChecklist(),
+            fact_resolution=fact_resolution,
         )
 
     def _decimal_from_fact(self, fact: DeclarationFact | None) -> Decimal | None:

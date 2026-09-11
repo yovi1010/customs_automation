@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from decimal import Decimal
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -328,6 +329,7 @@ def project_reviewed_packet_with_outcomes(
         )
     ]
     active_conflict_fields = set(snapshot.reviewed_conflict_field_keys)
+    _refresh_line_derived_subtotal(effective, bundle)
     effective.conflicts = [
         conflict
         for conflict in effective.conflicts
@@ -353,6 +355,41 @@ def project_reviewed_packet_with_outcomes(
         rejected_corrections=rejected_corrections,
         nonprojected_value_keys=tuple(nonprojected_value_keys),
     )
+
+
+def _refresh_line_derived_subtotal(effective: DocumentBundle, source: DocumentBundle) -> None:
+    """Refresh the single-line extraction fallback, never a printed subtotal.
+
+    Older packets marked this fallback as printed. Its goods-description anchor
+    and exact source-row amount identify that alias without changing independent
+    invoice subtotal evidence or an explicit reviewer subtotal correction.
+    """
+    fact = effective.declaration_facts.invoice.goods_value
+    original = source.declaration_facts.invoice.goods_value
+    source_rows = source.declaration_facts.goods.lines
+    if (fact is None or original is None or fact.value_origin == FieldValueOrigin.REVIEWER
+            or len(source_rows) != 1 or source_rows[0].value is None
+            or not original.anchors
+            or any(a.field_path != "goods.description" for a in original.anchors)):
+        return
+    original_amount = parse_money_amount(str(original.value))
+    source_amount = parse_money_amount(str(source_rows[0].value.value))
+    if original_amount is None or source_amount is None or original_amount.amount != source_amount.amount:
+        return
+    rows = effective.declaration_facts.goods.lines
+    values = [parse_money_amount(str(row.value.value)) if row.value is not None else None for row in rows]
+    if (not rows or any(v is None for v in values)
+            or len({v.currency for v in values if v is not None and v.currency}) > 1):
+        effective.declaration_facts.invoice.goods_value = None
+        effective.valuation_evidence.goods_value = None
+        return
+    subtotal = sum((v.amount for v in values if v is not None), Decimal("0"))
+    currency = next((v.currency for v in values if v is not None and v.currency), original_amount.currency) or ""
+    fact.value = f"{subtotal:f} {currency}".strip()
+    fact.value_origin = FieldValueOrigin.CALCULATED
+    fact.notes = "Derived from the current reviewed invoice line values."
+    fact.anchors = [anchor for row in rows for anchor in row.value.anchors]
+    effective.valuation_evidence.goods_value = fact.to_evidence_fact()
 
 
 def excluded_document_ids_for_snapshot(snapshot: ReviewedPacketSnapshot) -> frozenset[str]:

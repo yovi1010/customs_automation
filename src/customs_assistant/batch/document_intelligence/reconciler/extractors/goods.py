@@ -2461,7 +2461,7 @@ class GoodsExtractorMixin:
             if parsed is None:
                 index += 1
                 continue
-            quantity, unit, value, row_currency, end_index, value_lines = parsed
+            quantity, unit, value, row_currency, end_index, value_lines, unit_price = parsed
             if value <= 0:
                 index = max(end_index + 1, index + 1)
                 continue
@@ -2479,6 +2479,7 @@ class GoodsExtractorMixin:
                     line_number=line_number,
                     confidence=0.78,
                     table_id="invoice-description-weight-amount",
+                    unit_price=unit_price,
                 )
             )
             index = max(end_index + 1, index + 1)
@@ -2555,11 +2556,12 @@ class GoodsExtractorMixin:
         self,
         lines: Sequence[tuple[int, str]],
         start_index: int,
-    ) -> tuple[float, str | None, float, str, int, list[str]] | None:
+    ) -> tuple[float, str | None, float, str, int, list[str], float | None] | None:
         """Return quantity and non-unit-price amount after a standalone description."""
 
         quantity: float | None = None
         unit: str | None = None
+        unit_price: float | None = None
         money_rows: list[tuple[int, str, float, str]] = []
         consumed: list[str] = []
         end_index = start_index
@@ -2580,6 +2582,28 @@ class GoodsExtractorMixin:
                 unit = row_unit
                 consumed.append(line)
                 end_index = index
+                # OCR can flatten quantity, unit price and row value onto one line.
+                # Keep both printed prices so arithmetic can challenge an OCR total.
+                quantity_match = self._rightmost_quantity_unit_match(line)
+                tail = line[quantity_match.end():].strip() if quantity_match else ""
+                total_match = self._rightmost_precise_amount_match(tail)
+                if total_match and total_match.groupdict().get("currency"):
+                    before_total = tail[:total_match.start()].strip()
+                    price_match = self._rightmost_precise_amount_match(before_total)
+                    if (
+                        price_match
+                        and price_match.groupdict().get("currency")
+                        and not before_total[:price_match.start()].strip()
+                        and not before_total[price_match.end():].strip()
+                        and self._currency_from_text(price_match.group())
+                        == self._currency_from_text(total_match.group())
+                    ):
+                        unit_price = self._parse_decimal_amount(price_match.group("amount"))
+                        row_value = self._parse_decimal_amount(total_match.group("amount"))
+                        if row_value is not None:
+                            money_rows.append(
+                                (index, line, row_value, self._currency_from_text(total_match.group()))
+                            )
                 continue
 
             row_value = self._numeric_amount_from_text(line)
@@ -2602,7 +2626,7 @@ class GoodsExtractorMixin:
 
         line_value_index, _line_value_text, line_value, row_currency = money_rows[-1]
         end_index = max(end_index, line_value_index)
-        return quantity, unit, line_value, row_currency, end_index, consumed
+        return quantity, unit, line_value, row_currency, end_index, consumed, unit_price
 
     @staticmethod
     def _looks_like_party_name(description: str) -> bool:

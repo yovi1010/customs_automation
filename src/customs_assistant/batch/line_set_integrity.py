@@ -863,7 +863,15 @@ def _authoritative_extraction_candidates(
 ) -> tuple[GoodsLineCandidate, ...]:
     """Return primary-invoice candidates before downstream fact filtering."""
 
-    candidates = tuple(bundle.invoice_line_extraction.candidates)
+    promoted_ids = {candidate_id for line in bundle.declaration_facts.goods.lines
+                    for candidate_id in line.source_candidate_ids}
+    # Coverage acceptance inventories a proposal; it does not promote it into
+    # the commercial ledger. Keep proposals in the extraction artifact and
+    # let the extraction-state gate request review, rather than alleging that
+    # an unpromoted row disappeared during normalization.
+    candidates = tuple(candidate for candidate in bundle.invoice_line_extraction.candidates
+                       if candidate.strategy_name != "schema_agent_candidate_r4"
+                       or candidate.candidate_id in promoted_ids)
     if not candidates:
         return ()
     coverage = bundle.invoice_line_extraction.coverage

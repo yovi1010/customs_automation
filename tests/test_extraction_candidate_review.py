@@ -530,3 +530,14 @@ def test_htmx_route_accepts_candidate_promotion(monkeypatch) -> None:
     assert response.status_code == 200
     assert saves == [0]
     assert job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0].line_id == "candidate-001"
+
+
+def test_rejecting_persisted_candidate_remains_possible_with_generation_disabled(monkeypatch) -> None:
+    job = _job()
+    monkeypatch.setattr("app.routes.batch_review_surface.get_config",
+                        lambda: type("Config", (), {"schema_extraction_enabled": False})())
+    assert append_packet_review_command(job, actor_id="reviewer-1", expected_revision=0,
+        command_type=ReviewCommandType.REJECT_CANDIDATE, target_id="candidate-001",
+        reason="The cited region is a packaging summary.")
+    assert job.packet_review_command_log.commands[-1].command_type == ReviewCommandType.REJECT_CANDIDATE
+    assert job.packet_snapshot_ledger.active_approval is None

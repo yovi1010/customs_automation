@@ -180,6 +180,8 @@ def test_unknown_origin_does_not_resolve_an_unrelated_difference(
     import app.main  # noqa: F401 - registers the batch-flow route package first.
     from app.routes.batch_flow_resolution import flow_visible_diffs_resolved
 
+    from customs_assistant.batch.document_intelligence.packet_comparison import ComparisonSourceValue, ComparisonValueOption
+
     matrix = PacketComparisonMatrix(
         fields=[
             PacketComparisonField(
@@ -194,6 +196,10 @@ def test_unknown_origin_does_not_resolve_an_unrelated_difference(
                 label_en="Invoice total",
                 label_bg="Обща сума",
                 status=ComparisonFieldStatus.MISMATCH,
+                sources=[ComparisonSourceValue(source_document="invoice.pdf", value_text="100"),
+                         ComparisonSourceValue(source_document="supporting.pdf", value_text="120")],
+                options=[ComparisonValueOption(option_id="a", value_text="100", source_documents=["invoice.pdf"]),
+                         ComparisonValueOption(option_id="b", value_text="120", source_documents=["supporting.pdf"])],
                 required=True,
             ),
         ]

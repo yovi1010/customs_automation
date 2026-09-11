@@ -2803,7 +2803,7 @@ class DocumentTriageClassifier:
             "final_confidence": final_decision.confidence,
             "evidence_hash": text_digest(evidence_text),
             "evidence_length": len(evidence_text),
-            "evidence_preview": safe_evidence_log(evidence_text, source_id=doc_id),
+            "evidence_preview": f"[redacted:{text_digest(evidence_text)}]",
             "final_decision_reason": final_decision_reason,
             "triage_disagreement_scope": disagreement_scope,
         }
