@@ -263,6 +263,7 @@ class ShipmentFactExtractorMixin:
                 line_number=line_number,
                 language_codes=applied_language_codes,
                 currency_hint=currency_hint,
+                following_line=lines[line_index + 1].strip() if line_index + 1 < len(lines) else "",
                 country_context_values=self._nearby_country_context_values(
                     stripped,
                     lines=lines,
@@ -567,6 +568,7 @@ class ShipmentFactExtractorMixin:
         line_number: int,
         language_codes: list[str],
         currency_hint: str | None,
+        following_line: str = "",
         country_context_values: Sequence[str] = (),
         allow_invoice_amount_facts: bool = True,
         allow_bare_invoice_date_label: bool = False,
@@ -710,6 +712,7 @@ class ShipmentFactExtractorMixin:
                 line_number=line_number,
                 language_codes=language_codes,
                 currency_hint=currency_hint,
+                following_line=following_line if re.match(r"^\s*(?:credit\s+note|discount)\b", line, re.IGNORECASE) else "",
             )
         self._extract_incoterm_facts(
             bundle,

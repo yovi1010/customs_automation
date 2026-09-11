@@ -4245,7 +4245,7 @@ class GoodsExtractorMixin:
                 normalized = normalized.replace(",", "")
         elif "," in normalized:
             digits = len(normalized.rsplit(",", 1)[-1])
-            if digits == 2 or (quantity and metric_ton and digits == 3):
+            if digits != 3 or normalized.split(",", 1)[0].lstrip("+-") == "0" or (quantity and metric_ton and digits == 3):
                 normalized = normalized.replace(",", ".")
             else:
                 normalized = normalized.replace(",", "")
@@ -4256,6 +4256,7 @@ class GoodsExtractorMixin:
             if (
                 not (quantity and metric_ton and len(decimal) == 3)
                 and len(decimal) == 3
+                and integer.lstrip("+-") != "0"
                 and 1 <= len(integer.lstrip("+-")) <= 3
             ):
                 normalized = normalized.replace(".", "")
@@ -4287,13 +4288,13 @@ class GoodsExtractorMixin:
                 "tonne",
                 "tonnes",
             }
-            return digits if digits == 2 or (quantity and metric_ton and digits == 3) else 0
+            return digits if digits != 3 or compact.split(",", 1)[0].lstrip("+-") == "0" or (quantity and metric_ton and digits == 3) else 0
         if "." not in compact:
             return 0
         if compact.count(".") > 1:
             return 0
         integer, decimal = compact.rsplit(".", 1)
-        if len(decimal) == 3 and 1 <= len(integer.lstrip("+-")) <= 3:
+        if len(decimal) == 3 and integer.lstrip("+-") != "0" and 1 <= len(integer.lstrip("+-")) <= 3:
             metric_ton = (unit or "").strip().casefold() in {
                 "mt",
                 "t",

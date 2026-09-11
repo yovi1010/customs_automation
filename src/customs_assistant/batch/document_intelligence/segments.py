@@ -150,6 +150,10 @@ def build_document_page_segments(
     """
 
     raw_pages = list(page_texts or [])
+    # Persisted OCR retains form-feed page boundaries even when the transient
+    # page cache is absent. Never feed the whole attachment into a page-1 group.
+    if (not raw_pages or (len(raw_pages) == 1 and "\f" in raw_pages[0])) and "\f" in full_text:
+        raw_pages = full_text.split("\f")
     normalized_pages = [normalize_ocr_text(text).normalized_text for text in raw_pages]
     normalized_full_text = normalize_ocr_text(full_text).normalized_text
     segment_pages = [_segment_source_text(text) for text in raw_pages]

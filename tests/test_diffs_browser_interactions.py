@@ -7,6 +7,7 @@ TestClient or the local asset; no external services are contacted.
 
 import asyncio
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -118,6 +119,8 @@ def test_browser_save_cancel_reconcile_and_continue(tmp_path, monkeypatch) -> No
         save = manual.locator('button[type="submit"]')
         assert abs(manual_input.bounding_box()["y"] - save.bounding_box()["y"]) < 8
         assert save.bounding_box()["x"] > manual_input.bounding_box()["x"]
+        assert manual_input.bounding_box()["width"] >= 200
+        assert save.bounding_box()["width"] < 150
         question.locator('input[type="radio"]').first.check()
         expect(proceed).to_be_enabled()
         expect(page.locator("#flow-diffs-footer")).to_contain_text("1 от 1 разрешени")
@@ -146,7 +149,30 @@ from tests.test_draft_valuation_routes import draft_client as draft_client
 def test_browser_draft_cost_preview_save_and_reload(draft_client, monkeypatch, tmp_path):
     """Exercise the real HTMX modal with a fake dated currency quote."""
     from playwright.sync_api import expect, sync_playwright
-    client, load, _ = draft_client
+    client, load, processor = draft_client
+    job = load()
+    job.items[0].taric_code = "3901209000"
+    job.items[0].origin_country = "DE"
+    processor.save_authorized_item(job, item_index=0)
+    launch = Mock(side_effect=AssertionError("Origin must not launch classification"))
+    monkeypatch.setattr(processor, "_launch_approved_job_resume", launch)
+    duty_calls = []
+
+    async def refresh(_job, item, **kwargs):
+        duty_calls.append((item.taric_code, item.origin_country))
+        item.duty_lookup_failed = True
+
+    monkeypatch.setattr(routes, "_refresh_line_duty_with_job_context", refresh)
+    from tests.test_draft_valuation_estimate import quote
+    quote_calls = []
+
+    async def get_quote(*args):
+        quote_calls.append(args)
+        if len(quote_calls) == 1:
+            return quote().model_copy(update={"status": "not_available", "rate": None, "reason": "upstream_failure"})
+        return quote()
+
+    monkeypatch.setattr(routes, "_get_draft_exchange_quote", get_quote)
     monkeypatch.setattr(routes, "_flow_ready_for_draft", lambda _: True)
     if sys.platform == "win32":
         monkeypatch.setattr(asyncio, "new_event_loop", asyncio.ProactorEventLoop)
@@ -170,14 +196,28 @@ def test_browser_draft_cost_preview_save_and_reload(draft_client, monkeypatch, t
         page.route("**/*", serve)
         page.goto("http://testserver/batch/flow/estimate/draft", wait_until="domcontentloaded")
         chip = page.locator('[hx-get="/batch/flow/estimate/sheet/value/1"]')
-        expect(chip).to_contain_text("EUR 17 820.00")
+        expect(chip).to_contain_text("EUR —")
         chip.click()
         form = page.locator("#flow-sheet-form-value-1")
+        expect(page.locator('button[form="flow-sheet-form-value-1"]')).to_be_disabled()
+        form.locator('button[hx-post$="/draft/exchange-rates"]').click()
+        expect(chip).to_contain_text("EUR 17 820.00")
+        expect(page.locator('button[form="flow-sheet-form-value-1"]')).to_be_enabled()
+        expect(form).to_contain_text("EUR 17 820.00")
         assert float(form.locator('[name="transport_eur"]').input_value()) == 0
         form.locator('[name="transport_eur"]').fill("100.25")
-        expect(form.locator('[data-draft-total]')).to_have_text("EUR 17920.25")
+        expect(page.locator('#flow-sheet [data-draft-total]')).to_have_count(2)
+        expect(page.locator('#flow-sheet [data-draft-total]')).to_have_text(["EUR 17 920.25", "EUR 17 920.25"])
+        review = form.locator('[data-cost-confirmation="transport"]')
+        expect(review).to_be_visible()
+        page.locator('button[form="flow-sheet-form-value-1"]').click()
+        expect(chip).to_contain_text("EUR 17 820.00")
+        assert load().items[0].draft_valuation_state.transport_eur is None
+        form.locator('[name="confirm_transport"]').check()
+        form.locator('[name="transport_reason"]').fill("Synthetic freight document, only additional pre-entry cost")
         page.locator('button[form="flow-sheet-form-value-1"]').click()
         expect(chip).to_contain_text("EUR 17 920.25")
+        expect(page.locator("#flow-sheet")).not_to_have_class(re.compile("is-open"))
         assert load().items[0].customs_value is None
         page.reload(wait_until="domcontentloaded")
         expect(chip).to_contain_text("EUR 17 920.25")
@@ -185,4 +225,15 @@ def test_browser_draft_cost_preview_save_and_reload(draft_client, monkeypatch, t
         expect(form.locator('[name="transport_eur"]')).to_have_value("100.25")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.screenshot(path=str(tmp_path / "draft-cost-breakdown.png"))
+        page.locator('#flow-sheet .flow-sheet-f button[type="button"]').click()
+        origin = page.locator('[hx-get="/batch/flow/estimate/sheet/origin/1"]')
+        origin.click()
+        page.locator('#flow-sheet-form-origin-1 input[name="value"]').fill("BE")
+        page.locator('button[form="flow-sheet-form-origin-1"]').click()
+        expect(origin).to_contain_text("BE")
+        expect(page.locator("#flow-sheet")).not_to_have_class(re.compile("is-open"))
+        expect(chip).to_contain_text("EUR 17 920.25")
+        assert load().items[0].taric_code == "3901209000"
+        assert duty_calls == [("3901209000", "BE")]
+        launch.assert_not_called()
         browser.close()

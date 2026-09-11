@@ -6,9 +6,10 @@ import hashlib
 import json
 from datetime import date  # noqa: TC003 - Pydantic runtime schema
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
+from customs_assistant.valuation.incoterm_preprocessor import incoterm_cost_treatment
 
 from customs_assistant.valuation.currency_service import (
     CustomsExchangeRateQuote,  # noqa: TC001 - Pydantic runtime schema
@@ -19,12 +20,28 @@ if TYPE_CHECKING:
     from customs_assistant.valuation.declaration_worksheet import DeclarationValuationLineWorksheet
 
 
+class DraftCostConfirmation(BaseModel):
+    """Bind a manual line-cost decision to its amount and valuation inputs."""
+
+    amount_eur: Decimal = Field(ge=0, allow_inf_nan=False, max_digits=18, decimal_places=2)
+    context_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class DraftValuationAdjustment(BaseModel):
+    """One signed EUR addition or deduction in the displayed calculation."""
+
+    key: str
+    amount_eur: Decimal
+
+
 class DraftValuationState(BaseModel):
     """Auditable optional line adjustments in EUR and the dated conversion quote."""
 
     quote: CustomsExchangeRateQuote | None = None
     transport_eur: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False, max_digits=18, decimal_places=2)
     insurance_eur: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False, max_digits=18, decimal_places=2)
+    confirmations: dict[Literal["transport", "insurance"], DraftCostConfirmation] = Field(default_factory=dict)
 
 
 class DraftValuationView(BaseModel):
@@ -44,6 +61,12 @@ class DraftValuationView(BaseModel):
     is_estimate: bool = True
     needs_rate: bool = False
     rate_attempted: bool = False
+    incoterm: str = ""
+    named_place: str = ""
+    cost_treatments: dict[Literal["transport", "insurance"], Literal["included", "additional", "review_required"]] = Field(default_factory=dict)
+    cost_review_required: tuple[str, ...] = ()
+    adjustments: list[DraftValuationAdjustment] = Field(default_factory=list)
+    rounding_eur: Decimal = Decimal("0")
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -73,6 +96,35 @@ def draft_valuation_basis(item: ProcessedLineItem, customs_date: date | None) ->
     ).hexdigest()
 
 
+def draft_cost_context(item: ProcessedLineItem) -> str:
+    """Fingerprint cost scope, excluding FX and origin-only duty refreshes."""
+    inputs = getattr(getattr(item, "declaration_valuation_worksheet", None), "valuation_input", None)
+    payload = {key: getattr(item, key, None) for key in (
+        "source_line_id", "line_id", "invoice_value", "currency", "quantity", "unit",
+    )}
+    payload["inputs"] = {key: getattr(inputs, key, None) for key in (
+        "base_price", "currency", "invoice_date", "incoterm", "incoterm_named_place",
+        "quantity", "unit", "additions", "deductions",
+    )}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def draft_cost_confirmation_required(
+    item: ProcessedLineItem, view: DraftValuationView,
+    cost: Literal["transport", "insurance"], amount: Decimal,
+) -> bool:
+    """Require review of changed costs, including zeroing a known charge."""
+    displayed = getattr(view, f"{cost}_eur").quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if amount != displayed:
+        return True
+    state = getattr(item, "draft_valuation_state", None)
+    if state is None or getattr(state, f"{cost}_eur") is None:
+        return False
+    confirmation = state.confirmations.get(cost)
+    return not (confirmation and confirmation.amount_eur == amount
+                and confirmation.context_sha256 == draft_cost_context(item))
+
+
 def build_draft_valuation(
     item: ProcessedLineItem,
     customs_date: date | None = None,
@@ -92,12 +144,25 @@ def build_draft_valuation(
     result = getattr(line, "valuation_result", None)
     currency = str(getattr(item, "currency", "") or "").upper()
     amount = _decimal(getattr(item, "invoice_value", None))
+    # The worksheet allocates invoice credits before currency conversion.
+    # Keep the printed goods-row amount intact, but estimate from that adjusted
+    # transaction basis so a credit is neither dropped nor applied twice.
+    if inputs is not None and getattr(inputs, "currency", "").upper() == currency:
+        worksheet_amount = _decimal(getattr(inputs, "base_price", None))
+        if worksheet_amount is not None:
+            amount = worksheet_amount
     effective_date = (
         customs_date
         or getattr(inputs, "invoice_date", None)
         or getattr(getattr(line, "currency_conversion", None), "invoice_date", None)
     )
     view = DraftValuationView(invoice_amount=amount, invoice_currency=currency, customs_date=effective_date)
+    view.incoterm = str(getattr(inputs, "incoterm", "") or "").strip().upper()
+    view.named_place = str(getattr(inputs, "incoterm_named_place", "") or "")
+    view.cost_treatments = {
+        name: incoterm_cost_treatment(view.incoterm, view.named_place, name)
+        for name in ("transport", "insurance")
+    }
     quote = state.quote
     if currency == "EUR":
         view.rate = Decimal("1")
@@ -140,6 +205,11 @@ def build_draft_valuation(
             override if override is not None else known * view.rate if view.rate is not None else Decimal("0"),
         )
     view.unconfirmed_costs = tuple(unconfirmed)
+    view.cost_review_required = tuple(
+        name for name in ("transport", "insurance")
+        if getattr(state, f"{name}_eur") is not None
+        and draft_cost_confirmation_required(item, view, name, getattr(state, f"{name}_eur"))
+    )
     if amount is None or amount < 0 or view.rate is None:
         if amount is None and currency == "EUR" and getattr(item, "customs_value", None) is not None:
             view.total_eur = _decimal(item.customs_value)
@@ -164,6 +234,14 @@ def build_draft_valuation(
         else Decimal("0")
     )
     view.other_adjustments_eur = other * view.rate
+    for direction, entries in ((1, additions), (-1, deductions)):
+        if entries is not None:
+            for key, raw in entries.model_dump().items():
+                if direction == 1 and key in {"transport_to_border", "insurance"}:
+                    continue
+                value = (_decimal(raw) or Decimal("0")) * view.rate * direction
+                if value:
+                    view.adjustments.append(DraftValuationAdjustment(key=key, amount_eur=value))
     matching_conversion = currency == "EUR" or (
         conversion is not None and conversion.invoice_date == effective_date and conversion.exchange_rate == view.rate
     )
@@ -179,8 +257,16 @@ def build_draft_valuation(
             view.other_adjustments_eur = (
                 completed_amount - view.base_eur - (known_transport + known_insurance) * view.rate
             )
+            residual = view.other_adjustments_eur - sum((entry.amount_eur for entry in view.adjustments), Decimal("0"))
+            if residual:
+                view.adjustments.append(DraftValuationAdjustment(key="valuation_method_adjustment", amount_eur=residual))
     view.is_estimate = not successful or state.transport_eur is not None or state.insurance_eur is not None
     total = view.base_eur + view.transport_eur + view.insurance_eur + view.other_adjustments_eur
     if total >= 0:
         view.total_eur = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        displayed_parts = [view.base_eur, view.transport_eur, view.insurance_eur,
+                           *(entry.amount_eur for entry in view.adjustments)]
+        view.rounding_eur = view.total_eur - sum(
+            (part.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) for part in displayed_parts), Decimal("0"),
+        )
     return view

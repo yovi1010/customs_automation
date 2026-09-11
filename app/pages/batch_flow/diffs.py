@@ -258,7 +258,7 @@ def _conflict_card(job_id: str, field_item: object) -> object:
             ),
             cls="flow-diff-option",
         ) for option in options),
-        Div(*(_source_card(source) for source in sources if not getattr(source, "option_id", "")), cls="flow-compare"),
+        Div(*(_source_card(source) for source in sources if not options or not getattr(source, "option_id", "")), cls="flow-compare"),
         _manual_value_form(job_id, field_item),
         cls="flow-card",
         data_field_key=getattr(field_item, "field_key", ""),

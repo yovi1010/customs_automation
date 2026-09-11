@@ -115,7 +115,7 @@ class ValuationExtractorMixin:
     )
     _AMOUNT_WORDS_CURRENCY_ARTIFACT_RE = re.compile(
         r"\b(?:amount\s+only|amount\s+in\s+words|say(?:s)?|словом)\b"
-        r".*[A-Za-zА-Яа-я]{4,}(?:usdollars?|us\s*dollars?|eur|euros?|"
+        r".*[A-Za-zА-Яа-я]{3,}\s*(?:usdollars?|us\s*dollars?|eur|euros?|"
         r"euro|gbp|pounds?|bgn|leva?)\s*%?\s*20\b",
         flags=re.IGNORECASE,
     )
@@ -457,12 +457,14 @@ class ValuationExtractorMixin:
                 normalized = normalized.replace(",", "")
         elif "," in normalized:
             decimal_part = normalized.rsplit(",", 1)[-1]
-            normalized = normalized.replace(",", ".") if len(decimal_part) == 2 else normalized.replace(",", "")
+            integer_part = normalized.split(",", 1)[0].lstrip("+-")
+            is_decimal = len(decimal_part) != 3 or integer_part == "0"
+            normalized = normalized.replace(",", ".") if is_decimal else normalized.replace(",", "")
         elif normalized.count(".") > 1:
             normalized = normalized.replace(".", "")
         elif "." in normalized:
             integer_part, decimal_part = normalized.rsplit(".", 1)
-            if len(decimal_part) == 3 and 1 <= len(integer_part.lstrip("+-")) <= 3:
+            if len(decimal_part) == 3 and integer_part.lstrip("+-") != "0" and 1 <= len(integer_part.lstrip("+-")) <= 3:
                 normalized = normalized.replace(".", "")
 
         try:

@@ -4100,7 +4100,7 @@ def test_scan_view_uses_durable_review_type_while_finalization_runs(
             "id": 4,
             "filename": "declaration_temp_storage.pdf",
             "is_primary": False,
-            "review_state": {"field_document_type": "other"},
+            "review_state_json": '{"field_document_type": "other"}',
         }
     ]
     monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
@@ -4679,6 +4679,94 @@ def test_draft_body_polls_after_approval_while_blocked_before_decision() -> None
     assert 'hx-get="/batch/flow/park-draft-2/draft/body"' in html
     assert "The packet needs review before classification can continue." not in html
     assert "Back to analysis" not in html
+
+
+def test_scan_type_choices_survive_missing_cookie_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later request must recover previous picks from the owned upload rows."""
+    import json
+    import app.main as app_main
+    from starlette.testclient import TestClient
+    from app.pages.batch_flow import routes as flow_routes
+
+    files = [
+        {"id": i, "filename": f"support-{i}.pdf", "session_id": "owner",
+         "review_state_json": '{"reviewer_note":"Keep this correction"}'}
+        for i in (4, 5)
+    ]
+    monkeypatch.setattr(flow_routes, "_session_id", lambda _session: "owner")
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _owner: files)
+    monkeypatch.setattr(app_main, "cached_scan_triage_types", lambda _ids: {})
+    monkeypatch.setattr(app_main, "cached_scan_preview_bundles", lambda *_args: {})
+    monkeypatch.setattr(flow_routes, "_ocr_file_states", lambda *_args: tuple(
+        (row["id"], row["filename"], "completed", False) for row in files
+    ))
+
+    def persist(owner, rows, state):
+        assert owner == "owner"
+        for row in rows:
+            if row["id"] in state:
+                row["review_state_json"] = json.dumps(state[row["id"]])
+        return set(state)
+
+    monkeypatch.setattr(app_main, "_persist_review_state", persist)
+    # Separate clients intentionally omit each prior response's cookie overlay.
+    for file_id, dtype in ((4, "service_invoice"), (5, "freight_invoice")):
+        with TestClient(app_main.app) as client:
+            response = client.post(f"/batch/flow/file/{file_id}/type", data={f"document_type_{file_id}": dtype})
+        assert response.status_code == 200
+
+    view = flow_routes._scan_view({"session_id": "owner"})
+    assert {row.file_id: row.type_value for row in view.documents} == {
+        4: "service_invoice", 5: "freight_invoice",
+    }
+    assert scan_completed_files_have_types(view)
+    for row in files:
+        state = json.loads(row["review_state_json"])
+        assert state["reviewer_note"] == "Keep this correction"
+        assert "field_document_review_confirmed" not in state
+    # Explicitly clearing a type must also survive a stale cookie.
+    with TestClient(app_main.app) as client:
+        client.post("/batch/flow/file/4/type", data={"document_type_4": "unknown"})
+    view = flow_routes._scan_view({"flow_scan_file_types": {"4": "service_invoice"}})
+    assert not scan_completed_files_have_types(view)
+    assert next(row for row in view.documents if row.file_id == 4).type_value == "unknown"
+
+
+def test_scan_seed_replaces_stale_cookie_and_prunes_old_packet_types() -> None:
+    """Durable choices win and completed older packets do not grow the cookie."""
+    session = {"flow_scan_file_types": {"4": "unknown", "999": "other"}}
+    assert _seed_scan_file_types(
+        session, ((4, "support.pdf", "completed", False),),
+        review_state_types={4: "service_invoice"},
+    ) == {4: "service_invoice"}
+    assert session["flow_scan_file_types"] == {"4": "service_invoice"}
+
+
+def test_scan_confirm_uses_fresh_rows_after_saving_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finalization must receive the draft bindings written by type confirmation."""
+    import app.main as app_main
+    from starlette.testclient import TestClient
+    from app.pages.batch_flow import routes as flow_routes
+
+    binding = {"value": ""}
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _owner: [
+        {"id": 4, "ocr_review_draft_ref_json": binding["value"]},
+    ])
+    monkeypatch.setattr(flow_routes, "_scan_view", lambda *_args, **_kwargs: ScanView(
+        phase="ready_types", documents=(), done_count=1, total_count=1,
+    ))
+    monkeypatch.setattr(flow_routes, "_persist_scan_file_types", lambda *_args: binding.update(value="new-binding"))
+    received = []
+
+    def start(_appmain, _session, files):
+        received.append(files[0]["ocr_review_draft_ref_json"])
+        return None
+
+    monkeypatch.setattr(flow_routes, "_auto_confirm_and_start", start)
+    with TestClient(app_main.app) as client:
+        response = client.post("/batch/flow/scan/confirm", data={"document_type_4": "service_invoice"})
+    assert response.status_code == 200
+    assert received == ["new-binding"]
 
 
 def test_scan_file_type_post_persists_in_session(

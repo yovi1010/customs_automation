@@ -125,6 +125,23 @@ class InvoiceFactExtractorMixin:
         """Extract invoice amount and currency facts."""
 
         amount_text = self._amount_text_from_line(line)
+        # An explicitly priced credit/discount row adjusts the invoice total;
+        # it is neither a goods subtotal nor another invoice total. Do not use
+        # the bare-number fallback here: credit-note dates are not amounts.
+        adjustment = re.match(r"^\s*(credit\s+note|discount)\b", line, re.IGNORECASE)
+        adjustment_line = line
+        if adjustment and not amount_text and re.match(r"^\s*\d{1,2}[./]\d{1,2}[./]\d{4}\s+", following_line):
+            amount_text = self._amount_text_from_line(following_line)
+            adjustment_line = f"{line} {following_line}"
+        if adjustment and amount_text:
+            key = "invoice.credit_amount" if adjustment.group(1).lower().startswith("credit") else "invoice.discount_amount"
+            self._append_invoice_amount_record(
+                bundle, amount_text=amount_text,
+                semantic_level=DeclarationAmountSemanticLevel.ADJUSTMENT,
+                complete=True, filename=filename, source_type=source_type,
+                line=adjustment_line, line_number=line_number, field_key=key,
+            )
+            return
         is_total_label = self._line_has_any_label(
             line,
             group_aliases(language_codes, "total_labels"),
@@ -473,6 +490,7 @@ class InvoiceFactExtractorMixin:
         source_type: str,
         line: str,
         line_number: int,
+        field_key: str | None = None,
     ) -> None:
         """Append one source-scoped invoice amount without promoting its scope."""
 
@@ -493,7 +511,7 @@ class InvoiceFactExtractorMixin:
                 record_id=record_id,
                 semantic_level=semantic_level,
                 amount=self._make_declaration_fact(
-                    key=f"invoice.amount.{semantic_level.value}.{digest}",
+                    key=field_key or f"invoice.amount.{semantic_level.value}.{digest}",
                     category=DeclarationFactCategory.INVOICE,
                     value=amount_text,
                     label=label,

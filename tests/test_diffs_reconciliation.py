@@ -69,7 +69,9 @@ def test_every_distinct_option_has_its_own_visible_evidence():
     set_lang("en")
     html = to_xml(_conflict_card("test", result))
     assert "Invoice number: INV-456" in html
-    assert html.count('class="flow-src-card') == 5
+    # Candidate evidence uses compact source badges inside each choice row.
+    for document in [*(f"a{i}.pdf" for i in range(4)), "z.pdf"]:
+        assert document in html
     assert "Enter another value" in html
 
 

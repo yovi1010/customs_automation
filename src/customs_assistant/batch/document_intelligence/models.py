@@ -5477,6 +5477,7 @@ class DeclarationAmountSemanticLevel(StrEnum):
     SUBTOTAL = "subtotal"
     DOCUMENT_TOTAL = "document_total"
     PACKET_TOTAL = "packet_total"
+    ADJUSTMENT = "adjustment"
 
 
 class DeclarationAmountRecord(BaseModel):

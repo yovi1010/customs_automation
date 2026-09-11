@@ -16,7 +16,7 @@ import logging
 import re
 import threading
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -26,7 +26,10 @@ from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response
 
 from app.components.runtime_readiness import RuntimeReadinessBanner
-from customs_assistant.batch.draft_valuation import DraftValuationState, build_draft_valuation, draft_valuation_basis
+from customs_assistant.batch.draft_valuation import (
+    DraftCostConfirmation, DraftValuationState, build_draft_valuation,
+    draft_cost_confirmation_required, draft_cost_context, draft_valuation_basis,
+)
 from customs_assistant.valuation.currency_service import CurrencyService, CustomsExchangeRateQuote
 from app.i18n import get_lang, t
 from app.pages.batch_flow.declaration import (
@@ -541,19 +544,23 @@ def _seed_scan_file_types(
     triage_types: dict[int, str] | None = None,
     review_state_types: dict[int, str] | None = None,
 ) -> dict[int, str]:
-    """Fill missing Scan types from review state, triage, then filename hints."""
+    """Restore durable picks and fill missing types from triage or filename hints."""
 
-    seeded = _scan_file_types(session)
-    changed = False
+    previous = _scan_file_types(session)
+    current_ids = {file_id for file_id, *_rest in ocr_files if file_id is not None}
+    seeded = {file_id: dtype for file_id, dtype in previous.items() if file_id in current_ids}
+    changed = seeded != previous
     durable = review_state_types or {}
     triage = triage_types or {}
     for file_id, name, status, _is_primary in ocr_files:
-        if file_id is None or status != "completed" or file_id in seeded:
+        if file_id is None or status != "completed":
             continue
         reviewed = str(durable.get(file_id) or "").strip()
-        if reviewed in FLOW_SCAN_TYPE_VALUES and reviewed != "unknown":
+        if reviewed in FLOW_SCAN_TYPE_VALUES:
+            changed = changed or seeded.get(file_id) != reviewed
             seeded[file_id] = reviewed
-            changed = True
+            continue
+        if file_id in seeded:
             continue
         triaged = str(triage.get(file_id) or "").strip()
         if triaged in FLOW_SCAN_TYPE_VALUES and triaged != "unknown":
@@ -574,22 +581,35 @@ def _review_state_scan_file_types(appmain, files: Sequence[object]) -> dict[int,
     """Return durable reviewer-selected Scan types from upload row review state."""
 
     chosen: dict[int, str] = {}
+    for file_id, state in appmain._stored_review_state(list(files)).items():
+        document_type = str(state.get("field_document_type") or "").strip()
+        if document_type in FLOW_SCAN_TYPE_VALUES:
+            chosen[file_id] = document_type
+    return chosen
+
+
+def _persist_scan_file_types(
+    appmain, session, files: Sequence[object], types: dict[int, str],
+) -> None:
+    """Save type picks on owned upload review drafts, independently of cookies."""
+    stored = appmain._stored_review_state(list(files))
+    updates: dict[int, dict[str, object]] = {}
     for row in files:
         file_id = appmain._batch_row_id(row)
         if file_id is None:
             continue
-        state = appmain._batch_row_value(row, "review_state", None)
-        if isinstance(state, str):
-            try:
-                state = json.loads(state)
-            except json.JSONDecodeError:
-                continue
-        if not isinstance(state, dict):
+        dtype = types.get(file_id, "")
+        if dtype not in FLOW_SCAN_TYPE_VALUES:
             continue
-        document_type = str(state.get("field_document_type") or "").strip()
-        if document_type in FLOW_SCAN_TYPE_VALUES and document_type != "unknown":
-            chosen[file_id] = document_type
-    return chosen
+        fields = dict(stored.get(file_id, {}))
+        type_fields = appmain._flow_scan_review_state_fields(row, dtype)
+        if dtype == "unknown":
+            type_fields = {"field_document_type": "unknown", "field_document_role": "unknown"}
+        fields.update(type_fields)
+        if fields != stored.get(file_id):
+            updates[file_id] = fields
+    if updates:
+        appmain._persist_review_state(_session_id(session), list(files), updates)
 
 
 def _maybe_schedule_flow_resume(appmain, job: BatchJob) -> None:
@@ -1464,7 +1484,7 @@ async def _get_draft_exchange_quote(currency: str, customs_date: datetime.date) 
             service.close()
 
 
-def _draft_body(session, job: BatchJob) -> object:
+def _draft_body(session, job: BatchJob, *, auto_quote: bool = True) -> object:
     if not _draft_ready(job) and job.document_bundle is None:
         raw_error = str(getattr(job, "error", "") or "")
         waiting = _draft_pipeline_waiting(job)
@@ -1507,6 +1527,7 @@ def _draft_body(session, job: BatchJob) -> object:
         show_atr_note=packet_has_atr_evidence_from_job(job),
         job=job,
         refresh_state=_draft_refresh_state(job),
+        auto_quote=auto_quote,
         origin_explicitly_unknown=origin_is_explicitly_unknown(job),
     )
 
@@ -1896,6 +1917,7 @@ def register_batch_flow_routes(rt) -> None:
         files = list(appmain.get_session_batch_files(_session_id(session)))
         row = _scan_file_row_by_id(appmain, files, file_id)
         document_type = _normalized_scan_type_for_file(appmain, row, document_type)
+        _persist_scan_file_types(appmain, session, files, {file_id: document_type})
         types = _scan_file_types(session)
         types[file_id] = document_type
         _store_scan_file_types(session, types)
@@ -1930,6 +1952,10 @@ def register_batch_flow_routes(rt) -> None:
                 )
                 for file_id, document_type in posted_types.items()
             }
+            _persist_scan_file_types(appmain, session, files, posted_types)
+            # Type saves create revisioned draft bindings. Finalization must not
+            # reuse the pre-save rows and try to create those drafts again.
+            files = list(appmain.get_session_batch_files(_session_id(session)))
             types = _scan_file_types(session)
             types.update(posted_types)
             _store_scan_file_types(session, types)
@@ -2551,7 +2577,8 @@ def register_batch_flow_routes(rt) -> None:
         return _draft_body(session, job)
 
     @rt("/batch/flow/{job_id}/draft/exchange-rates")
-    async def post(job_id: str, session):
+    async def post(request, job_id: str, session):
+        form = await request.form()
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
@@ -2568,7 +2595,18 @@ def register_batch_flow_routes(rt) -> None:
             state = item.draft_valuation_state or DraftValuationState()
             item.draft_valuation_state = state.model_copy(update={"quote": quotes[key]})
             _appmain().batch_processor.save_authorized_item(job, item_index=index, expected_item=expected)
-        return _draft_body(session, _flow_job(session, job_id) or job)
+        # A concurrent revision can reject the quote write. Do not emit another
+        # load-triggered request from its response and lock every page action.
+        latest = _flow_job(session, job_id) or job
+        body = _draft_body(session, latest, auto_quote=False)
+        line_number = str(form.get("line_number") or "")
+        if line_number.isdigit():
+            current = _line_item(latest, int(line_number))
+            if current is not None:
+                sheet = render_value_sheet(job_id, current, worksheet=latest.declaration_valuation_worksheet, job=latest)
+                sheet.attrs["hx-swap-oob"] = "outerHTML"
+                return body, sheet
+        return body
 
     @rt("/batch/flow/sheet/close")
     async def get(session):
@@ -2647,29 +2685,48 @@ def register_batch_flow_routes(rt) -> None:
                 state = DraftValuationState(**{**(item.draft_valuation_state or DraftValuationState()).model_dump(), **changes})
             except (ValueError, InvalidOperation):
                 return value_error(t("flow.error_invalid_value"))
+            reviewed_costs = set()
+            for cost in ("transport", "insurance"):
+                amount = changes[f"{cost}_eur"]
+                if not draft_cost_confirmation_required(item, view, cost, amount):
+                    continue
+                reason = str(form.get(f"{cost}_reason") or "").strip()
+                if str(form.get(f"confirm_{cost}") or "") != "on" or not 3 <= len(reason) <= 500:
+                    return value_error(t("flow.draft_cost_confirmation_required"))
+                state.confirmations[cost] = DraftCostConfirmation(
+                    amount_eur=amount, context_sha256=draft_cost_context(item), reason=reason,
+                )
+                reviewed_costs.add(cost)
             expected = item.model_copy(deep=True)
             job = job.model_copy(deep=True)
             item_index = next(i for i, row in enumerate(job.items) if row.line_number == line_number)
             item = job.items[item_index]
             for name, amount in changes.items():
                 old = getattr(item.draft_valuation_state, name, None)
-                if old is None and amount == getattr(view, name):
+                if old is None and amount == getattr(view, name).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
                     # Merely displaying a default does not confirm a cost fact.
                     setattr(state, name, None)
                     continue
-                if old != amount:
+                cost = name.removesuffix("_eur")
+                if old != amount or cost in reviewed_costs:
                     item.draft_valuation_override_records.append(BatchReviewerOverrideRecord(
                         override_id=f"flow-estimate:{uuid.uuid4().hex}", field_path=f"draft_valuation_state.{name}",
                         old_value=str(old) if old is not None else None, new_value=str(amount), scope="item",
-                        reviewer_identity=_session_id(session) or "reviewer", reason="flow_draft_estimate_adjustment"))
+                        reviewer_identity=_session_id(session) or "reviewer",
+                        reason=("flow_draft_estimate_adjustment: additional line cost to EU border; "
+                                + state.confirmations[cost].reason)))
             item.draft_valuation_state = state
             item.user_edited = True
             if not appmain.batch_processor.save_authorized_item(job, item_index=item_index, expected_item=expected):
                 return value_error(t("flow.draft_value_stale"))
-            return _draft_body(session, _flow_job(session, job_id) or job)
+            return _draft_body(session, _flow_job(session, job_id) or job), render_closed_sheet(oob=True)
         if kind not in {"duty", "origin"} and not value:
             return _error_fragment(t("flow.error_empty_override"))
 
+        baseline_item = item.model_copy(deep=True)
+        item_index = job.items.index(item)
+        job = job.model_copy(deep=True)
+        item = job.items[item_index]
         field_path = ""
         old_value: str | None = None
         refresh_duty = False
@@ -2691,7 +2748,7 @@ def register_batch_flow_routes(rt) -> None:
                 existing_override is not None
                 and effective_origin(item).country == country
             ):
-                return _draft_body(session, job)
+                return _draft_body(session, job), render_closed_sheet(oob=True)
             field_path = "origin_country"
             old_value = effective_origin(item).country
             item.origin_country = country
@@ -2741,7 +2798,9 @@ def register_batch_flow_routes(rt) -> None:
         expected_item = None
         if refresh_duty:
             # Persist the reviewer decision before awaiting external work.
-            appmain.batch_processor.save_authorized_item(job, item_index=item_index)
+            if not appmain.batch_processor.save_authorized_item(job, item_index=item_index, expected_item=baseline_item):
+                return Response(to_xml(_error_fragment(t("flow.draft_value_stale"))), media_type="text/html",
+                                headers={"HX-Retarget": "#flow-origin-error" if kind == "origin" else "#flow-sheet", "HX-Reswap": "innerHTML"})
             expected_item = item.model_copy(deep=True)
             job = job.model_copy(deep=True)
             item = job.items[item_index]
@@ -2767,7 +2826,7 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id) or job
         if kind == "duty":
             return render_draft_save_status()
-        return _draft_body(session, job)
+        return _draft_body(session, job), render_closed_sheet(oob=True)
 
     @rt("/batch/flow/{job_id}/draft/field")
     async def post(request, job_id: str, session):

@@ -216,7 +216,7 @@ main:has(#flow-root) > #main-content {
 .flow-manual-form { display:flex; align-items:flex-end; gap:8px; max-width:540px; margin-top:12px; }
 .flow-manual-form > label { min-width:0; flex:1; margin:0; }
 .flow-manual-form input { width:100%; min-width:0; margin:0; }
-.flow-manual-form button { flex:none; height:38px; margin:0; }
+.flow-manual-form button { flex:none; width:auto; height:38px; margin:0; }
 html:has(#flow-diffs-body), html:has(#flow-diffs-body) body { margin:0; overflow-x:clip; overflow-y:visible; }
 main:has(#flow-diffs-body), main:has(#flow-diffs-body) > #main-content { overflow:visible !important; }
 .flow-review-sources { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px; }

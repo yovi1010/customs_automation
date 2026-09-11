@@ -61,6 +61,18 @@ def test_eur_invoice_requires_no_quote():
     assert build_draft_valuation(item(currency="EUR"), date(2026, 9, 11)).total_eur == Decimal("19800.00")
 
 
+def test_draft_uses_credit_adjusted_worksheet_base_without_reducing_source_line():
+    from customs_assistant.core.models import ValuationInput
+
+    row = item(invoice_value=8500, draft_valuation_state=DraftValuationState(quote=quote()),
+               declaration_valuation_worksheet=SimpleNamespace(
+                   valuation_input=ValuationInput(base_price=8400, currency="USD", invoice_date=date(2026, 9, 11))))
+    view = build_draft_valuation(row, date(2026, 9, 11))
+    assert view.invoice_amount == Decimal("8400")
+    assert view.total_eur == Decimal("7560.00")
+    assert row.invoice_value == 8500
+
+
 def test_invalid_adjustments_are_rejected():
     import pytest
 
@@ -227,3 +239,27 @@ def test_review_only_draft_uses_warning_but_actual_failure_stays_red():
     assert render().select(".flow-banner-warn")
     job.error = "Calculation failed"
     assert render().select(".flow-banner-err")
+
+
+def test_value_sheet_distinguishes_source_freight_from_additional_charge(monkeypatch):
+    from fasthtml.core import to_xml
+    from app.i18n import set_lang
+    from app.pages.batch_flow.draft import render_value_sheet
+    from app.routes import batch_flow_resolution
+    from customs_assistant.core.models import ValuationInput
+
+    set_lang("en")
+    line = SimpleNamespace(
+        valuation_input=ValuationInput(base_price=1000, currency="EUR", invoice_date=date(2026, 9, 11), incoterm="CIF", incoterm_named_place="Varna"),
+        additions=[SimpleNamespace(key="transport_to_border", status="not_applicable")],
+    )
+    row = item(currency="EUR", invoice_value=1000, declaration_valuation_worksheet=line, line_number=1)
+    matrix = SimpleNamespace(fields=[SimpleNamespace(field_key="valuation.freight_amount", selected_value="70")])
+    monkeypatch.setattr(batch_flow_resolution, "comparison_matrix_for_job", lambda _: matrix)
+    bundle = SimpleNamespace(declaration_facts=SimpleNamespace(currencies=SimpleNamespace(freight_currency=SimpleNamespace(value="EUR"))))
+    html = to_xml(render_value_sheet("test", row, job=SimpleNamespace(document_bundle=bundle)))
+    assert "EUR 70" in html
+    assert "not automatically added again" in html
+    assert "Expected to be included in the invoice price" in html
+    assert "EUR 1 000.00" in html
+    assert 'value="0.00"' in html

@@ -25,7 +25,7 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     _normalized_text_value,
 )
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
-from customs_assistant.core.money import MoneyReconciliationInput, MoneyReconciliationResult, reconcile_money_equations
+from customs_assistant.core.money import MoneyReconciliationInput, MoneyReconciliationResult, parse_money_amount, reconcile_money_equations
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -250,8 +250,20 @@ def reconcile_fact_amounts(bundle: DocumentBundle) -> MoneyReconciliationResult:
         if values and all(v is not None for v in values)
         else None
     )
-    adjustments = {r.amount.key: amount(r.amount) or Decimal("0") for r in invoice.amount_records}
     currency = bundle.declaration_facts.currencies.transaction_currency
+    currency_code = _normalized_text_value(currency.value).upper() if currency else None
+    total_documents = {a.source_document for a in invoice.total_amount.anchors} if invoice.total_amount else set()
+    adjustments: dict[str, Decimal] = {}
+    seen_records: set[str] = set()
+    for record in invoice.amount_records:
+        parsed = parse_money_amount(str(record.amount.value))
+        source_documents = {a.source_document for a in record.amount.anchors}
+        if (record.record_id in seen_records or not record.complete or parsed is None
+                or parsed.amount < 0 or not currency_code or parsed.currency != currency_code
+                or (total_documents and not total_documents.intersection(source_documents))):
+            continue
+        seen_records.add(record.record_id)
+        adjustments[record.amount.key] = adjustments.get(record.amount.key, Decimal("0")) + parsed.amount
     return reconcile_money_equations(
         MoneyReconciliationInput(
             line_subtotal=subtotal,
@@ -262,6 +274,6 @@ def reconcile_fact_amounts(bundle: DocumentBundle) -> MoneyReconciliationResult:
             freight=adjustments.get("valuation.freight_amount", Decimal("0")),
             insurance=adjustments.get("valuation.insurance_amount", Decimal("0")),
             document_total=amount(invoice.total_amount),
-            currency=_normalized_text_value(currency.value).upper() if currency else None,
+            currency=currency_code,
         )
     )

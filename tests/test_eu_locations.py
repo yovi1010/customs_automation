@@ -154,3 +154,9 @@ def test_empty_and_whitespace():
     """Empty / whitespace-only input returns False, not a crash."""
     assert is_eu_location("") is False
     assert is_eu_location("   ") is False
+
+
+def test_location_name_must_not_be_a_substring_of_an_unrelated_word():
+    assert not is_eu_location("Hamburger warehouse")
+    assert not is_eu_location("Rotterdamville")
+    assert is_eu_location("Port of Rotterdam")

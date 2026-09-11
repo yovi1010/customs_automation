@@ -1395,7 +1395,7 @@ def _freight_charge_decision(
     unconsumed = not border_freight_included and not price_includes_freight and not consumed
     reason = _charge_evidence_reason(
         (
-            "CIF/CIP/CFR/CPT price to the named EU place already includes border freight, so do not add it again."
+            "The delivery term and named EU place indicate that border freight is already included; do not add it again."
             if border_freight_included
             else (
                 "The Incoterm includes carriage to its named place, but that place does not establish EU-border "
@@ -2391,6 +2391,34 @@ def _credit_note_adjustments_from_bundle(
 ) -> list[DeclarationValuationAdjustment]:
     scope_documents = set(bundle.primary_invoice_scope_documents(include_adjustments=True))
     adjustments: list[DeclarationValuationAdjustment] = []
+    invoice = bundle.declaration_facts.invoice
+    inline_credits = [r for r in invoice.amount_records if r.amount.key == "invoice.credit_amount"]
+    if inline_credits:
+        from customs_assistant.batch.document_intelligence.fact_resolution import reconcile_fact_amounts
+
+        reconciled = reconcile_fact_amounts(bundle).passed
+        total_documents = {a.source_document for a in invoice.total_amount.anchors} if invoice.total_amount else set()
+        seen: set[str] = set()
+        for record in inline_credits:
+            candidate = _money_candidate_from_declaration_fact(record.amount, fallback_currency=currency)
+            if candidate is None or record.record_id in seen:
+                continue
+            seen.add(record.record_id)
+            applies = (
+                reconciled and record.complete and candidate.amount > 0
+                and candidate.currency == currency and candidate.source_document in total_documents
+            )
+            adjustments.append(DeclarationValuationAdjustment(
+                adjustment_id=record.record_id, adjustment_type="credit_note",
+                amount=candidate.amount, currency=candidate.currency or currency, sign="subtract",
+                source_document=candidate.source_document,
+                reason="Credit printed in the invoice total reconciliation." if applies else "Invoice credit requires source reconciliation.",
+                reviewer_status="applied" if applies else "needs_review",
+                evidence_refs=list(candidate.evidence_refs),
+            ))
+        # The invoice already accounts for these credits. A separately attached
+        # copy of the credit note must not reduce the same transaction twice.
+        return adjustments
     for index, line in enumerate(bundle.declaration_facts.goods.lines, 1):
         if line.source_document_type != DocumentType.CREDIT_NOTE:
             continue
@@ -2721,10 +2749,9 @@ def _incoterm_price_includes_border_freight(
     incoterm: str | None,
     named_place: str | None,
 ) -> bool:
-    code = (incoterm or "").upper()
-    if code in {"CFR", "CPT"}:
-        return True
-    return code in {"CIF", "CIP"} and _named_place_is_eu(named_place)
+    from customs_assistant.valuation.incoterm_preprocessor import incoterm_cost_treatment
+
+    return incoterm_cost_treatment(incoterm, named_place, "transport") == "included"
 
 
 def _incoterm_price_includes_named_place_freight(incoterm: str | None) -> bool:
@@ -2748,20 +2775,9 @@ def _incoterm_price_includes_named_place_insurance(incoterm: str | None) -> bool
 
 
 def _named_place_is_eu(named_place: str | None) -> bool:
-    text = (named_place or "").casefold()
-    return any(
-        token in text
-        for token in (
-            "varna",
-            "burgas",
-            "sofia",
-            "bulgaria",
-            "българия",
-            "rotterdam",
-            "hamburg",
-            "piraeus",
-        )
-    )
+    from customs_assistant.valuation.eu_locations import is_eu_location
+
+    return is_eu_location(named_place or "")
 
 
 def _format_decimal(value: Decimal) -> str:

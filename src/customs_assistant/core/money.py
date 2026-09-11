@@ -563,6 +563,6 @@ def _single_separator_role(value: str, separator: str) -> str | None:
     if len(parts) > 2:
         return None if all(len(part) == 3 for part in parts[1:]) else separator
     fractional_length = len(parts[-1])
-    if fractional_length in {1, 2}:
+    if fractional_length in {1, 2} or fractional_length > 3 or parts[0] == "0":
         return separator
     return None

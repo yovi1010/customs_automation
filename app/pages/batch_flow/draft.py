@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from fasthtml.common import (
     H1,
@@ -17,6 +18,7 @@ from fasthtml.common import (
     Form,
     Input,
     Li,
+    Label,
     P,
     Script,
     Span,
@@ -300,8 +302,11 @@ def _line_measure_meta(item: object, displayed: str) -> str:
 
 def _money(value: object) -> str:
     try:
-        return f"{float(value):,.2f}".replace(",", " ")
-    except (TypeError, ValueError):
+        amount = Decimal(str(value))
+        if not amount.is_finite():
+            return "—"
+        return format(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), ",.2f").replace(",", " ")
+    except (TypeError, ValueError, InvalidOperation):
         return "—"
 
 
@@ -1074,7 +1079,7 @@ def _line_row(
         Td(
             Button(
                 Span(f"{currency} {_money(customs_value)}", cls="flow-chip-code"),
-                Span(t("flow.draft_value_unavailable") if customs_value is None else t("flow.draft_estimate") if view.is_estimate else t("flow.draft_chip_article_70"), cls="flow-chip-meta"),
+                Span(t("flow.draft_value_unavailable") if customs_value is None else t("flow.draft_cost_review_label") if view.cost_review_required else t("flow.draft_estimate") if view.is_estimate else t("flow.draft_chip_article_70"), cls="flow-chip-meta"),
                 type="button",
                 cls="flow-cell-chip",
                 hx_target="#flow-sheet",
@@ -1144,6 +1149,7 @@ def render_flow_draft_body(
     show_atr_note: bool = False,
     job: object | None = None,
     refresh_state: str = "fresh",
+    auto_quote: bool = True,
     origin_explicitly_unknown: bool = False,
 ) -> object:
     """Render the draft body: summary cards, line table, footer.
@@ -1594,7 +1600,7 @@ def render_flow_draft_body(
     )
     from app.pages.batch_flow.source_review import render_draft_source_review
 
-    need_quote = job is not None and bool(job.items) and refresh_state != "refreshing" and any(
+    need_quote = auto_quote and job is not None and bool(job.items) and refresh_state != "refreshing" and any(
         (v := build_draft_valuation(i, getattr(getattr(job, "regulatory_context", None), "effective_date", None))).needs_rate
         and bool(v.invoice_currency) and not v.rate_attempted and v.customs_date is not None and v.invoice_amount is not None
         for i in items
@@ -1746,10 +1752,10 @@ def _sheet_shell(
     )
 
 
-def render_closed_sheet() -> object:
+def render_closed_sheet(*, oob: bool = False) -> object:
     """Render the empty (closed) side sheet placeholder."""
 
-    return Div(id="flow-sheet", cls="flow-sheet")
+    return Div(id="flow-sheet", cls="flow-sheet", **({"hx_swap_oob": "outerHTML"} if oob else {}))
 
 
 def render_taric_sheet(
@@ -1937,15 +1943,17 @@ def render_origin_sheet(
     body.append(
         Form(
             Div(t("flow.sheet_origin_change"), cls="flow-label", style="margin:16px 0 8px"),
-            Input(cls="flow-text", name="value", value=origin if origin != "—" else ""),
+            Input(cls="flow-text", name="value", value=origin if origin != "—" else "", maxlength="2",
+                  aria_label=t("flow.sheet_origin_change")),
             Input(type="hidden", name="kind", value="origin"),
+            Div(id="flow-origin-error", role="alert"),
             id=form_id,
+            hx_disabled_elt=f"button[form='{form_id}']",
             hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
             hx_target="#flow-draft-body",
             hx_swap="outerHTML",
         )
     )
-    origin_label = origin if origin != "—" else ""
     footer = [
         Button(
             t("flow.sheet_dismiss"),
@@ -1956,7 +1964,7 @@ def render_origin_sheet(
             hx_swap="outerHTML",
         ),
         Button(
-            t("flow.sheet_apply_origin_keep").format(country=origin_label or origin),
+            t("flow.sheet_apply_origin_refresh"),
             type="submit",
             form=form_id,
             cls="flow-btn flow-btn-primary",
@@ -2011,36 +2019,89 @@ def render_value_sheet(
     def row(label: str, value: str) -> object:
         return Div(Span(label), Span(value, cls="flow-mono"), cls="flow-ledger-row")
     def cost(name: str, label: str) -> object:
+        amount = getattr(view, f"{name}_eur")
+        display_amount = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        needs_review = name in view.cost_review_required
+        state = getattr(item, "draft_valuation_state", None)
+        confirmation = state.confirmations.get(name) if state else None
         return Div(
             row(label, ""),
-            Input(name=f"{name}_eur", type="number", min="0", step="0.01", value=str(getattr(view, f"{name}_eur")),
-                  cls="flow-text flow-mono", aria_label=label),
-            P(t("flow.draft_cost_default"), cls="flow-muted", style="font-size:12px") if name in view.unconfirmed_costs else None,
+            P(t("flow.draft_cost_treatment_" + view.cost_treatments[name]), cls="flow-muted", style="font-size:12px;margin:4px 0"),
+            Input(name=f"{name}_eur", type="number", min="0", step="0.01", value=format(display_amount, ".2f"),
+                  cls="flow-text flow-mono", aria_label=label, data_cost_input=name),
+            P(t("flow.draft_cost_default"), cls="flow-muted", style="font-size:12px", data_cost_hint="true")
+                if name in view.unconfirmed_costs and view.cost_treatments[name] != "included" else None,
+            Div(
+                Label(Input(type="checkbox", name=f"confirm_{name}", required=needs_review, disabled=not needs_review),
+                      " ", t("flow.draft_cost_confirm_scope"), style="font-size:12px"),
+                Label(t("flow.draft_cost_reason"),
+                      Input(name=f"{name}_reason", value=confirmation.reason if confirmation else "", cls="flow-text",
+                            minlength="3", maxlength="500", required=needs_review, disabled=not needs_review,
+                            aria_label=f"{label} — {t('flow.draft_cost_reason')}"), style="display:block;margin-top:8px;font-size:12px"),
+                hidden=not needs_review, data_cost_confirmation=name, style="margin-top:8px",
+            ),
+            data_cost=name, data_original_amount=str(display_amount), data_computed_amount=str(amount), data_needs_review="1" if needs_review else "0",
         )
     base = view.base_eur
-    preview = "var f=this;var a=Number(f.transport_eur.value||0),b=Number(f.insurance_eur.value||0);var total=Number(f.dataset.base)+a+b;f.querySelector('[data-draft-total]').textContent=Number.isFinite(total)&&a>=0&&b>=0?'EUR '+total.toFixed(2):'EUR —';"
+    preview = r"""var f=this;
+    f.querySelectorAll('[data-cost]').forEach(function(c){
+      var input=c.querySelector('[data-cost-input]'), group=c.querySelector('[data-cost-confirmation]');
+      var changed=Number(input.value)!==Number(c.dataset.originalAmount), required=changed||c.dataset.needsReview==='1';
+      if(event.target===input) group.querySelector('[type=checkbox]').checked=false;
+      group.hidden=!required;
+      group.querySelectorAll('input').forEach(function(i){i.disabled=!required;i.required=required;});
+      var hint=c.querySelector('[data-cost-hint]');if(hint)hint.hidden=Number(input.value||0)!==0;
+    });
+    function cost(n){var c=f.querySelector('[data-cost="'+n+'"]'),v=Number(c.querySelector('[data-cost-input]').value||0);return v===Number(c.dataset.originalAmount)?Number(c.dataset.computedAmount):v;}
+    var a=Number(f.transport_eur.value||0),b=Number(f.insurance_eur.value||0),total=Number(f.dataset.base)+cost('transport')+cost('insurance');
+    var valid=f.dataset.hasBase==='1'&&Number.isFinite(total)&&a>=0&&b>=0;
+    var display=valid?'EUR '+total.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,' '):'EUR —';
+    f.closest('#flow-sheet').querySelectorAll('[data-draft-total]').forEach(function(el){el.textContent=display;});
+    var r=f.querySelector('[data-draft-rounding]'),delta=valid?Number((Number(total.toFixed(2))-Number(f.dataset.displayedBase)-a-b).toFixed(2)):0;
+    r.hidden=delta===0;r.querySelector('span:last-child').textContent=(delta>0?'+':'−')+' EUR '+Math.abs(delta).toFixed(2);"""
+    freight_source = ""
+    if job is not None and getattr(job, "document_bundle", None) is not None:
+        from app.routes.batch_flow_resolution import comparison_matrix_for_job
+
+        ledger = getattr(job, "packet_snapshot_ledger", None)
+        reviewed_values = dict(ledger.current_snapshot.reviewed_values) if ledger is not None and ledger.snapshots else {}
+        freight_source = _display_value(comparison_matrix_for_job(job), reviewed_values, "valuation.freight_amount")
+        facts = getattr(job.document_bundle, "declaration_facts", None)
+        freight_currency = getattr(getattr(getattr(facts, "currencies", None), "freight_currency", None), "value", "")
+        if freight_source and freight_currency:
+            freight_source = _amount_with_currency(str(freight_currency), freight_source)
     form = Form(
         Input(type="hidden", name="kind", value="value_components"),
         Input(type="hidden", name="valuation_basis", value=draft_valuation_basis(item, view.customs_date)),
+        row(t("flow.draft_incoterm_basis"), " · ".join(filter(None, (view.incoterm, view.named_place))) or "—"),
+        P(t("flow.draft_cost_scope_unknown"), cls="flow-banner flow-banner-warn") if "review_required" in view.cost_treatments.values() else None,
+        P(t("flow.draft_cost_reconfirm"), cls="flow-banner flow-banner-warn") if view.cost_review_required else None,
+        P(t("flow.draft_ddp_scope"), cls="flow-banner flow-banner-warn") if view.incoterm == "DDP" else None,
         row(f"{t('flow.sheet_value_invoice')} ({view.invoice_currency})", f"{view.invoice_currency} {_money(view.invoice_amount)}"),
         row(t("flow.draft_rate_date"), str(view.customs_date or "—")),
         row(f"{view.invoice_currency} → EUR @ {_rate_text(view.rate) if view.rate is not None else '—'}", view.rate_source),
         row(t("flow.sheet_value_invoice_eur"), f"EUR {_money(base)}"),
+        Div(row(t("flow.draft_freight_source"), freight_source),
+            P(t("flow.draft_freight_source_note"), cls="flow-muted", style="font-size:12px")) if freight_source else None,
         cost("transport", t("flow.draft_transport_additional")),
         cost("insurance", t("flow.draft_insurance_additional")),
-        row(t("flow.draft_other_adjustments"), f"EUR {_money(view.other_adjustments_eur)}") if view.other_adjustments_eur else None,
+        *[row(t("flow.draft_adjustment_" + entry.key), f"{'+' if entry.amount_eur > 0 else '−'} EUR {_money(abs(entry.amount_eur))}") for entry in view.adjustments],
+        Div(row(t("flow.draft_rounding"), f"{'+' if view.rounding_eur > 0 else '−'} EUR {_money(abs(view.rounding_eur))}"),
+            data_draft_rounding="true", hidden=not view.rounding_eur),
         Div(Span(t("flow.sheet_value_total")), Span(f"EUR {_money(view.total_eur)}", data_draft_total="true", cls="flow-mono"), cls="flow-ledger-row is-total", role="status", aria_live="polite"),
         P(t("flow.draft_cost_note"), cls="flow-muted", style="font-size:12px"),
         P(t("flow.draft_fx_missing"), cls="flow-banner flow-banner-warn") if view.needs_rate else None,
-        Button(t("flow.draft_fx_retry"), type="button", cls="flow-btn flow-btn-secondary", hx_post=f"/batch/flow/{job_id}/draft/exchange-rates", hx_target="#flow-draft-body", hx_swap="outerHTML") if view.needs_rate else None,
+        Button(t("flow.draft_fx_retry"), type="button", cls="flow-btn flow-btn-secondary", hx_post=f"/batch/flow/{job_id}/draft/exchange-rates", hx_vals=json.dumps({"line_number": line_number}), hx_target="#flow-draft-body", hx_swap="outerHTML") if view.needs_rate else None,
         Div(id="flow-value-error", role="alert"),
-        id=form_id, oninput=preview if base is not None else None,
+        id=form_id, oninput=preview, data_has_base="1" if base is not None else "0",
         data_base=str((base or 0) + view.other_adjustments_eur),
+        data_displayed_base=str(sum((part.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) for part in
+                                    [base or Decimal("0"), *(entry.amount_eur for entry in view.adjustments)]), Decimal("0"))),
         hx_post=f"/batch/flow/{job_id}/line/{line_number}/override", hx_target="#flow-draft-body", hx_swap="outerHTML",
     )
     return _sheet_shell(
         badge=t("flow.draft_estimate") if view.is_estimate else t("flow.sheet_value_badge"), title=t("flow.sheet_value_title"),
-        stats=Div(f"EUR {_money(view.total_eur)}", style="font-size:20px;font-weight:700"),
+        stats=Div(f"EUR {_money(view.total_eur)}", data_draft_total="true", style="font-size:20px;font-weight:700"),
         snippet=_short_snippet(t("flow.sheet_value_note_fx")), body=[form], form_id=form_id,
         footer=[Button(t("flow.sheet_dismiss"), type="button", cls="flow-btn flow-btn-secondary", hx_get="/batch/flow/sheet/close", hx_target="#flow-sheet", hx_swap="outerHTML"),
                 Button(t("flow.sheet_apply"), type="submit", form=form_id, cls="flow-btn flow-btn-primary", disabled=base is None)],
