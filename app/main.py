@@ -80,18 +80,21 @@ def _configure_windows_event_loop_policy() -> None:
 _configure_windows_event_loop_policy()
 
 
-def _uvicorn_loop_name() -> str:
-    """Return the supported uvicorn loop setting for this platform.
+def _uvicorn_loop_setup() -> str | Callable[[], asyncio.AbstractEventLoop]:
+    """Return the Uvicorn loop setup for this platform.
+
+    Uvicorn 0.42+ passes a custom loop constructor directly to ``asyncio.run()``,
+    bypassing the global Windows event-loop policy configured above.
 
     Returns:
-        Uvicorn loop setting. On Windows, the selector policy above makes
-        ``asyncio`` create selector-based loops.
+        A selector loop factory on Windows, otherwise Uvicorn's automatic loop
+        selection setting.
 
     Raises:
         None.
     """
 
-    return "asyncio" if sys.platform == "win32" else "auto"
+    return asyncio.SelectorEventLoop if sys.platform == "win32" else "auto"
 
 
 from fasthtml.common import *
@@ -14121,5 +14124,5 @@ if __name__ == "__main__":
 
     port = int(os.environ.get("PORT", 5001))
     print(f"Starting FastHTML server on port {port}...")
-    loop = _uvicorn_loop_name()
+    loop = _uvicorn_loop_setup()
     uvicorn.run(app, host="0.0.0.0", port=port, loop=loop)

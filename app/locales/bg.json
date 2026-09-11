@@ -463,6 +463,8 @@
             "certificate_of_quality": "Сертификат за качество",
             "health_certificate": "Здравен сертификат",
             "customs_declaration": "Митническа декларация",
+            "transit_declaration": "Транзитна декларация",
+            "transit_item_list": "Списък на транзитните позиции",
             "other": "Друг",
             "unknown": "Неопределен",
             "proforma_invoice": "Проформа фактура"

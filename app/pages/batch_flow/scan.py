@@ -80,6 +80,9 @@ FLOW_SCAN_TYPE_VALUES: tuple[str, ...] = (
     "certificate_of_quality",
     "health_certificate",
     "inspection_certificate",
+    "customs_declaration",
+    "transit_declaration",
+    "transit_item_list",
     "other",
     "unknown",
 )
@@ -755,6 +758,14 @@ def aggregate_scan_documents(
         types = [_record_type_value(item) for item in group]
         counts = Counter(types)
         doc_type = counts.most_common(1)[0][0] if counts else "unknown"
+        if counts:
+            top_count = counts[doc_type]
+            tied_types = {value for value, count in counts.items() if count == top_count}
+            if {
+                "transit_declaration",
+                "transit_item_list",
+            }.issubset(tied_types):
+                doc_type = "transit_declaration"
         is_user_primary = bool(primary_key) and filenames_match_upload(
             filename, primary_key
         )
@@ -1793,14 +1804,13 @@ def render_document_preview(
             style=f"background-image:url('{stream}');background-size:contain;background-repeat:no-repeat;background-position:top center;height:100%;",
         )
         if is_image
-        else Div(
-            Iframe(
-                src=f"{stream}#view=FitH",
-                cls="flow-preview-frame",
-                id="flow-preview-frame",
-                data_zoom="1",
-                style="border:0;height:100%;width:100%;",
-            )
+        else Iframe(
+            src=f"{stream}#view=FitH",
+            title=filename or t("flow.scan_preview_title"),
+            cls="flow-preview-frame",
+            id="flow-preview-frame",
+            data_zoom="1",
+            style="border:0;height:100%;width:100%;",
         )
     )
     zoom_script = Script(

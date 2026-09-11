@@ -35,6 +35,7 @@ html:has(#flow-root) body {
   flex-direction: column;
   flex: 1 1 auto;
 }
+#flow-root { min-height: calc(100dvh - 56px); }
 #flow-diffs-body {
   min-height: 12rem;
   overflow: auto;
@@ -46,7 +47,8 @@ html:has(#flow-root) body {
 main:has(#flow-root) {
   max-width: none !important;
   width: 100% !important;
-  min-height: 0 !important;
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
   height: auto !important;
   display: flex !important;
   flex-direction: column !important;
@@ -186,7 +188,8 @@ table.flow-data td.flow-click:hover { background: #EFF6FF; }
 .flow-ledger-row span:last-child { font-family: "JetBrains Mono", "SF Mono", monospace; text-align: right; color: #0F172A; }
 .flow-ledger-row .op { color: #64748B; margin-right: 8px; font-weight: 500; }
 .flow-ledger-row.is-total { border-top: 1px solid #E2E8F0; margin-top: 4px; padding-top: 10px; font-weight: 600; color: #0F172A; }
-.flow-footer-bar { position: sticky; bottom: 0; flex: 0 0 auto; margin-top: auto; align-self: stretch; height: auto; min-height: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 12px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
+.flow-footer-bar { position: sticky; bottom: 0; flex: 0 0 auto; margin-top: auto; align-self: stretch; height: auto; min-height: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 8px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
+.flow-footer-bar .flow-btn { min-height: 40px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; line-height: 1.2; }
 #flow-root > #flow-diffs-footer .flow-footer-bar { position: static; z-index: 1; }
 .flow-btn:disabled,
 .flow-btn[disabled] { pointer-events: none; }

@@ -63,8 +63,8 @@ def test_dev_env_allows_fallback():
         assert "SESSION_SECRET is not set" not in output
 
 
-def test_windows_import_uses_selector_event_loop_policy():
-    """Windows server startup should avoid proactor socket-abort crashes."""
+def test_windows_uvicorn_uses_selector_event_loop():
+    """Windows Uvicorn startup should avoid proactor socket-abort crashes."""
     if sys.platform != "win32":
         return
 
@@ -77,9 +77,13 @@ def test_windows_import_uses_selector_event_loop_policy():
             sys.executable,
             "-c",
             (
-                "import asyncio, app.main; "
+                "import asyncio, app.main, uvicorn; "
                 "print(type(asyncio.get_event_loop_policy()).__name__); "
-                "print(app.main._uvicorn_loop_name())"
+                "config = uvicorn.Config(app.main.app, loop=app.main._uvicorn_loop_setup()); "
+                "factory = config.get_loop_factory(); "
+                "loop = factory(); "
+                "print(type(loop).__name__); "
+                "loop.close()"
             ),
         ],
         capture_output=True,
@@ -90,4 +94,4 @@ def test_windows_import_uses_selector_event_loop_policy():
     )
     assert result.returncode == 0
     assert "WindowsSelectorEventLoopPolicy" in result.stdout
-    assert "asyncio" in result.stdout
+    assert "_WindowsSelectorEventLoop" in result.stdout

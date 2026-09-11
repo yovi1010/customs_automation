@@ -104,6 +104,43 @@ BG_CMR_TEXT = """
 """
 
 
+@pytest.mark.parametrize(
+    ("text", "expected_type"),
+    (
+        (
+            "T.C. GÜMRÜK BEYANNAМESİ\nTESCİL NO 20270100EX000001\nİHRACATÇI",
+            DocumentType.CUSTOMS_DECLARATION,
+        ),
+        (
+            "TRANSİT REFAKAT BELGESİ\nT1 MRN 27TR000001000001",
+            DocumentType.TRANSIT_DECLARATION,
+        ),
+        (
+            "TRANSİT KALEM LİSTESİ\nKalem No 1\nBrüt ağırlık 1000 kg",
+            DocumentType.TRANSIT_ITEM_LIST,
+        ),
+        (
+            "МИТНИЧЕСКА ДЕКЛАРАЦИЯ\nMRN 26BG005807H000001",
+            DocumentType.CUSTOMS_DECLARATION,
+        ),
+    ),
+)
+def test_multilingual_customs_headings_survive_ocr_character_variants(
+    text: str,
+    expected_type: DocumentType,
+) -> None:
+    """Turkish OCR folding must preserve existing Bulgarian classification."""
+
+    decision = DocumentTriageClassifier()._deterministic_decision(
+        text,
+        filename="synthetic.pdf",
+        source_type="application/pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == expected_type
+
+
 ATR_TEXT_WITH_SECOND_OPINION_NOISE = """
 A.TR Movement Certificate
 Dolasim Belgesi

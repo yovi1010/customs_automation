@@ -176,6 +176,8 @@ def test_upload_screen_is_bulgarian_by_default() -> None:
     assert "Анализирай пакета" in html
     assert "disabled" in html
     assert "Documents" not in html
+    assert "min-height: 100dvh !important" in FLOW_CSS
+    assert "#flow-root { min-height: calc(100dvh - 56px); }" in FLOW_CSS
 
 
 def test_upload_screen_enables_analyze_when_primary_is_marked() -> None:
@@ -199,6 +201,10 @@ def test_upload_screen_enables_analyze_when_primary_is_marked() -> None:
     assert 'hx-post="/batch/flow/file/2/delete"' in html
     assert 'hx-target="#flow-root"' in html
     assert 'hx-swap="outerHTML"' in html
+    assert 'data-flow-remove-file="true"' in html
+    assert 'id="flow-file-row-2"' in html
+    assert "htmx:beforeRequest" in html
+    assert "htmx:responseError" in html
     assert "hx-delete=" not in html
 
 
@@ -246,6 +252,8 @@ def test_document_preview_uses_responsive_reading_surface() -> None:
     assert 'class="flow-modal-back flow-preview-back"' in html
     assert "/batch/file/17/stream#view=FitH" in html
     assert "height:100%;width:100%;" in html
+    assert re.search(r'class="flow-viewer-b">\s*<iframe', html)
+    assert 'title="supporting.pdf"' in html
     assert "width: min(1440px, calc(100vw - 32px))" in FLOW_CSS
     assert "height: min(960px, calc(100dvh - 32px))" in FLOW_CSS
     assert "@media (max-width: 640px)" in FLOW_CSS
@@ -529,6 +537,36 @@ def test_scan_collapses_page_segments_to_one_document_row() -> None:
     )
     assert "Bill_of_Landing.pdf#pages=" not in html
     assert html.count("Bill_of_Landing.pdf") >= 1
+
+
+def test_scan_prefers_transit_declaration_over_attached_item_list() -> None:
+    """A T1 packet row uses the declaration, even when page order is reversed."""
+
+    set_lang("en")
+    records = (
+        SimpleNamespace(
+            filename="transit.pdf#pages=2",
+            parent_filename="transit.pdf",
+            source_file_id=20,
+            document_id="transit-items",
+            document_type=SimpleNamespace(value="transit_item_list"),
+            role=SimpleNamespace(value="supporting_transport"),
+        ),
+        SimpleNamespace(
+            filename="transit.pdf#pages=1",
+            parent_filename="transit.pdf",
+            source_file_id=20,
+            document_id="transit-declaration",
+            document_type=SimpleNamespace(value="transit_declaration"),
+            role=SimpleNamespace(value="supporting_transport"),
+        ),
+    )
+
+    row = aggregate_scan_documents(records)[0]
+
+    assert row.type_value == "transit_declaration"
+    assert row.document_id == "transit-declaration"
+    assert row.type_label == "Transit declaration"
 
 
 def test_scan_groups_uploads_by_source_file_id_not_shared_parent() -> None:
@@ -1738,6 +1776,23 @@ def test_scan_dropdown_includes_packet_certificate_types() -> None:
     assert document_type_label("insurance_certificate") == "Insurance certificate"
     set_lang("bg")
     assert document_type_label("health_certificate") == "Здравен сертификат"
+
+
+def test_scan_dropdown_includes_customs_and_transit_types() -> None:
+    """Existing declaration models must be available for reviewer correction."""
+
+    set_lang("en")
+    for value in (
+        "customs_declaration",
+        "transit_declaration",
+        "transit_item_list",
+    ):
+        assert value in FLOW_SCAN_TYPE_VALUES
+        assert FLOW_SCAN_TYPE_VALUES.index(value) < FLOW_SCAN_TYPE_VALUES.index("other")
+    assert document_type_label("transit_declaration") == "Transit declaration"
+    assert document_type_label("transit_item_list") == "Transit item list"
+    set_lang("bg")
+    assert document_type_label("transit_declaration") == "Транзитна декларация"
 
 
 def test_scan_other_type_lets_uncertain_files_continue() -> None:
@@ -3388,6 +3443,9 @@ def test_type_select_uses_one_custom_chevron_and_scan_does_not_stretch() -> None
     assert ".flow-pending { min-height: 0;" in FLOW_CSS
     assert "calc(100vh - 220px)" not in FLOW_CSS
     assert "flex: none !important" not in FLOW_CSS
+    assert "padding: 8px 24px" in FLOW_CSS
+    assert ".flow-footer-bar .flow-btn" in FLOW_CSS
+    assert "min-height: 40px" in FLOW_CSS
 
 
 def test_unknown_certificate_of_origin_filename_is_not_left_undefined() -> None:

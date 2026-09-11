@@ -86,6 +86,45 @@ _SEA_WAYBILL_FILENAME_STEMS = {
     "nonnegotiableseawaybill",
 }
 
+_CUSTOMS_MARKER_TRANSLATION = str.maketrans(
+    {
+        "İ": "I",
+        "ı": "i",
+        "Ü": "U",
+        "ü": "u",
+        "Ö": "O",
+        "ö": "o",
+        "Ş": "S",
+        "ş": "s",
+        "Ğ": "G",
+        "ğ": "g",
+        "Ç": "C",
+        "ç": "c",
+        "А": "A",
+        "а": "a",
+        "В": "B",
+        "в": "b",
+        "Е": "E",
+        "е": "e",
+        "К": "K",
+        "к": "k",
+        "М": "M",
+        "м": "m",
+        "Н": "H",
+        "н": "h",
+        "О": "O",
+        "о": "o",
+        "Р": "P",
+        "р": "p",
+        "С": "C",
+        "с": "c",
+        "Т": "T",
+        "т": "t",
+        "Х": "X",
+        "х": "x",
+    }
+)
+
 _CUSTOMS_DOCUMENT_MARKERS: tuple[
     tuple[DocumentType, DocumentRole, str, tuple[str, ...]],
     ...,
@@ -296,6 +335,7 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "import declaration",
             "export declaration",
             "single administrative document",
+            "gumruk beyannamesi",
             "митническа декларация",
             "декларация за внос",
         ),
@@ -653,7 +693,10 @@ class ReconcilerClassificationMixin:
             )
         ):
             customs_marker = None
+        marker_text = normalized_text.translate(_CUSTOMS_MARKER_TRANSLATION)
         atr_form_match = match_atr_form_identity(normalized_text)
+        if atr_form_match is None:
+            atr_form_match = match_atr_form_identity(marker_text)
         if (
             customs_marker is not None
             and customs_marker[0] == DocumentType.TRANSIT_DECLARATION
@@ -958,7 +1001,10 @@ class ReconcilerClassificationMixin:
             None.
         """
 
+        marker_text = normalized_text.translate(_CUSTOMS_MARKER_TRANSLATION)
         atr_form_match = match_atr_form_identity(normalized_text)
+        if atr_form_match is None:
+            atr_form_match = match_atr_form_identity(marker_text)
         for document_type, role, title, aliases in _CUSTOMS_DOCUMENT_MARKERS:
             if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
                 match = atr_form_match
@@ -966,6 +1012,8 @@ class ReconcilerClassificationMixin:
                 continue
             else:
                 match = match_any_signal(normalized_text, aliases)
+                if match is None:
+                    match = match_any_signal(marker_text, aliases)
             if match is not None:
                 return document_type, role, title, match
         return None

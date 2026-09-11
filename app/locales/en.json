@@ -463,6 +463,8 @@
             "certificate_of_quality": "Certificate of quality",
             "health_certificate": "Health certificate",
             "customs_declaration": "Customs declaration",
+            "transit_declaration": "Transit declaration",
+            "transit_item_list": "Transit item list",
             "other": "Other",
             "unknown": "Undetermined",
             "proforma_invoice": "Proforma invoice"

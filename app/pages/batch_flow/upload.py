@@ -50,6 +50,27 @@ function flowHandleDrop(event, zone) {
     values: fd
   });
 }
+function flowRestoreRemovedFile(event) {
+  var trigger = event.detail && event.detail.elt;
+  var row = trigger && trigger.closest('[data-flow-file-row]');
+  if (!row) return;
+  row.hidden = false;
+  row.removeAttribute('aria-busy');
+}
+if (!window.flowUploadRemovalHandlersBound) {
+  window.flowUploadRemovalHandlersBound = true;
+  document.body.addEventListener('htmx:beforeRequest', function(event) {
+    var trigger = event.detail && event.detail.elt;
+    if (!trigger || !trigger.matches('[data-flow-remove-file]')) return;
+    var row = trigger.closest('[data-flow-file-row]');
+    if (!row) return;
+    row.hidden = true;
+    row.setAttribute('aria-busy', 'true');
+  });
+  document.body.addEventListener('htmx:responseError', flowRestoreRemovedFile);
+  document.body.addEventListener('htmx:sendError', flowRestoreRemovedFile);
+  document.body.addEventListener('htmx:timeout', flowRestoreRemovedFile);
+}
 """
 
 
@@ -123,8 +144,11 @@ def render_flow_file_list(files: list[dict[str, object]]) -> object:
                         hx_target="#flow-root",
                         hx_swap="outerHTML",
                         hx_disabled_elt="this",
+                        data_flow_remove_file="true",
                     ),
                     cls=f"flow-file-row{' is-primary' if is_primary else ''}",
+                    id=f"flow-file-row-{file_id}",
+                    data_flow_file_row="true",
                 )
             )
     count_label = t("flow.upload_file_count").format(count=len(files))
