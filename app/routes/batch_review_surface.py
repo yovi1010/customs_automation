@@ -1524,11 +1524,7 @@ def approve_packet_after_flow_diffs(
         raise ValueError("Reviewed packet snapshot is not available.")
     if ledger.active_approval is not None:
         return False
-    expected_revision = (
-        job.packet_review_command_log.revision
-        if job.packet_review_command_log is not None
-        else 0
-    )
+    expected_revision = job.packet_review_command_log.revision if job.packet_review_command_log is not None else 0
     try:
         return append_packet_review_command(
             job,
@@ -1604,9 +1600,11 @@ def append_packet_review_command(
     previous = ledger.current_snapshot
     if previous.owner_id != job.owner_id or previous.packet_id != job.job_id:
         raise PermissionError("packet snapshot is not accessible")
-    if (command_type in _CANDIDATE_REVIEW_COMMANDS
-            and command_type is not ReviewCommandType.REJECT_CANDIDATE
-            and not get_config().schema_extraction_enabled):
+    if (
+        command_type in _CANDIDATE_REVIEW_COMMANDS
+        and command_type is not ReviewCommandType.REJECT_CANDIDATE
+        and not get_config().schema_extraction_enabled
+    ):
         raise ValueError("extraction candidate review is disabled")
     log = job.packet_review_command_log or PacketReviewCommandLog(
         base_artifact_sha256=next(iter(previous.base_artifact_hashes.values()), previous.content_sha256)
@@ -1634,10 +1632,7 @@ def append_packet_review_command(
             )
         before_value = before_value or "unresolved"
         after_value = after_value or "acknowledged"
-    is_document_inclusion_choice = (
-        command_type is ReviewCommandType.CONFIRM_DOCUMENT
-        and field_key == "document.role"
-    )
+    is_document_inclusion_choice = command_type is ReviewCommandType.CONFIRM_DOCUMENT and field_key == "document.role"
     if is_document_inclusion_choice:
         if after_value not in {"ignore", "support"}:
             raise ValueError("document inclusion choice must be ignore or support")
@@ -1650,18 +1645,12 @@ def append_packet_review_command(
         if len(matches) != 1:
             raise ValueError("unknown packet document or segment")
         current_choice = next(
-            (
-                decision
-                for decision in previous.reviewed_document_inclusions
-                if decision.document_id == target_id
-            ),
+            (decision for decision in previous.reviewed_document_inclusions if decision.document_id == target_id),
             None,
         )
         if current_choice is not None and current_choice.included == (after_value == "support"):
             return False
-        before_value = before_value or (
-            "support" if current_choice is None or current_choice.included else "ignore"
-        )
+        before_value = before_value or ("support" if current_choice is None or current_choice.included else "ignore")
     if (
         command_type is ReviewCommandType.CORRECT_FACT
         and after_value is not None
@@ -1786,9 +1775,7 @@ def append_packet_review_command(
             row = _reviewed_goods_row_from_candidate(candidate)
         else:
             if command_type is ReviewCommandType.EDIT_GOODS_ROW and prior is None:
-                raise ValueError(
-                    "The selected draft row has no reviewed source row. Add a new goods row explicitly."
-                )
+                raise ValueError("The selected draft row has no reviewed source row. Add a new goods row explicitly.")
             row = _updated_reviewed_goods_row(
                 prior or ReviewedGoodsRow(line_id=target_id, description=description or ""),
                 description=description,
@@ -1911,9 +1898,7 @@ def append_packet_review_command(
     reviewed_charge_allocations = previous.reviewed_charge_allocations
     reviewed_conflicts = previous.reviewed_conflicts
     reviewed_conflict_field_keys = previous.reviewed_conflict_field_keys
-    reviewed_document_inclusions = {
-        item.document_id: item for item in previous.reviewed_document_inclusions
-    }
+    reviewed_document_inclusions = {item.document_id: item for item in previous.reviewed_document_inclusions}
     if command_type == ReviewCommandType.APPROVE_ALLOCATION and candidate_allocation is not None:
         reviewed_charge_allocations = tuple(
             approve_candidate_allocation(
@@ -1985,9 +1970,7 @@ def append_packet_review_command(
                     conflict for conflict in reviewed_conflicts if conflict.field_key != "goods.description"
                 )
                 reviewed_conflict_field_keys = tuple(
-                    field_key
-                    for field_key in reviewed_conflict_field_keys
-                    if field_key != "goods.description"
+                    field_key for field_key in reviewed_conflict_field_keys if field_key != "goods.description"
                 )
     elif command_type is ReviewCommandType.LINK_GOODS_ROW_SOURCE:
         prior = rows.get(target_id)
@@ -2246,7 +2229,8 @@ def _rerun_review_validation(
     report = DocumentValidationEngine().validate(
         effective_bundle,
         selected_values=reviewed_fact_selections(
-            job.packet_review_command_log, ledger.current_snapshot if ledger and ledger.snapshots else None,
+            job.packet_review_command_log,
+            ledger.current_snapshot if ledger and ledger.snapshots else None,
         ),
     )
     job.document_validation_report = report

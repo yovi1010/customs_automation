@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from app.routes.batch_review_surface import append_packet_review_command
+from customs_assistant.batch.document_intelligence.fact_resolution import resolve_packet_facts, reviewed_fact_selections
 from customs_assistant.batch.document_intelligence.packet_comparison import (
     _FIELD_SPECS,
     PacketComparisonMatrix,
@@ -23,7 +23,6 @@ from customs_assistant.batch.document_intelligence.packet_comparison import (
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
 )
-from customs_assistant.batch.document_intelligence.fact_resolution import resolve_packet_facts, reviewed_fact_selections
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
 )
@@ -39,6 +38,8 @@ from customs_assistant.batch.document_intelligence.review_state import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from customs_assistant.batch.models import BatchJob
 
 COMPARISON_FIELD_KEYS: frozenset[str] = frozenset(spec.field_key for spec in _FIELD_SPECS)
@@ -49,7 +50,8 @@ _FILE_ID_FROM_DOCUMENT_RE = re.compile(r"^file-(?P<file_id>\d+)(?:-pages-.*)?$")
 def changed_scan_type_overrides(
     bundle: object | None,
     overlays: Mapping[str, str],
-    *, retry_document_ids: tuple[str, ...] = (),
+    *,
+    retry_document_ids: tuple[str, ...] = (),
 ) -> dict[str, str]:
     """Return document_id → type for overlays that differ from stored types.
 
@@ -67,9 +69,7 @@ def changed_scan_type_overrides(
         document_id = str(getattr(record, "document_id", "") or "")
         if not document_id:
             continue
-        stored[document_id] = str(
-            getattr(getattr(record, "document_type", None), "value", "") or ""
-        )
+        stored[document_id] = str(getattr(getattr(record, "document_type", None), "value", "") or "")
     changed: dict[str, str] = {}
     for document_id, overlay in overlays.items():
         next_type = str(overlay or "").strip()
@@ -120,9 +120,7 @@ def replace_packet_review_snapshot_preserving_reclassify(job: BatchJob) -> None:
     log = job.packet_review_command_log
     if log is not None:
         reclassify = [
-            command
-            for command in log.commands
-            if command.command_type is ReviewCommandType.RECLASSIFY_DOCUMENT
+            command for command in log.commands if command.command_type is ReviewCommandType.RECLASSIFY_DOCUMENT
         ]
     ledger, command_log = initialize_packet_review_state(
         packet_id=job.job_id,
@@ -134,10 +132,15 @@ def replace_packet_review_snapshot_preserving_reclassify(job: BatchJob) -> None:
     )
     if job.packet_snapshot_ledger is not None:
         from customs_assistant.batch.models import PacketReviewArchive
-        job.packet_review_history.append(PacketReviewArchive(
-            ledger=job.packet_snapshot_ledger.model_copy(deep=True),
-            command_log=job.packet_review_command_log.model_copy(deep=True) if job.packet_review_command_log else None,
-        ))
+
+        job.packet_review_history.append(
+            PacketReviewArchive(
+                ledger=job.packet_snapshot_ledger.model_copy(deep=True),
+                command_log=job.packet_review_command_log.model_copy(deep=True)
+                if job.packet_review_command_log
+                else None,
+            )
+        )
     job.packet_snapshot_ledger = ledger
     job.packet_review_command_log = command_log
     for command in reclassify:
@@ -153,7 +156,6 @@ def replace_packet_review_snapshot_preserving_reclassify(job: BatchJob) -> None:
             after_value=command.after_value,
             idempotency_key=command.idempotency_key,
         )
-
 
 
 def ensure_job_packet_review_state(job: BatchJob) -> None:
@@ -216,8 +218,10 @@ def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
     ).matrix
     if evidence_bundle is None:
         return matrix
-    original_fields = {field.field_key: field for field in build_packet_comparison_matrix(
-        evidence_bundle, consistency_report=consistency_report).fields}
+    original_fields = {
+        field.field_key: field
+        for field in build_packet_comparison_matrix(evidence_bundle, consistency_report=consistency_report).fields
+    }
     for field in matrix.fields:
         original = original_fields.get(field.field_key)
         if original is not None and original.sources:
@@ -249,11 +253,7 @@ def origin_is_explicitly_unknown(job: BatchJob) -> bool:
     """Return whether the packet-default origin was deliberately left absent."""
 
     ledger = getattr(job, "packet_snapshot_ledger", None)
-    return bool(
-        ledger is not None
-        and ledger.snapshots
-        and ledger.current_snapshot.origin_unknown_decision is not None
-    )
+    return bool(ledger is not None and ledger.snapshots and ledger.current_snapshot.origin_unknown_decision is not None)
 
 
 def apply_explicit_unknown_origin(
@@ -304,8 +304,23 @@ def apply_diff_value_pick(
         ValueError: When the field key is not a supported comparison field.
     """
 
-    row_target = ["goods-line", *field_key.removeprefix("goods-line:").rsplit(":", 1)] if field_key.startswith("goods-line:") else []
-    row_attributes = {"description", "quantity", "unit", "unit_price", "unit_price_unit", "line_value", "currency", "package_count", "net_mass", "gross_mass"}
+    row_target = (
+        ["goods-line", *field_key.removeprefix("goods-line:").rsplit(":", 1)]
+        if field_key.startswith("goods-line:")
+        else []
+    )
+    row_attributes = {
+        "description",
+        "quantity",
+        "unit",
+        "unit_price",
+        "unit_price_unit",
+        "line_value",
+        "currency",
+        "package_count",
+        "net_mass",
+        "gross_mass",
+    }
     if field_key not in COMPARISON_FIELD_KEYS and not (len(row_target) == 3 and row_target[2] in row_attributes):
         raise ValueError(f"Unsupported comparison field key: {field_key}")
     if not value.strip():
@@ -321,17 +336,20 @@ def apply_diff_value_pick(
     snapshot = job.packet_snapshot_ledger.current_snapshot
     if row_target:
         return append_packet_review_command(
-            job, actor_id=actor_id, expected_revision=expected_revision,
-            command_type=ReviewCommandType.EDIT_GOODS_ROW, target_id=row_target[1],
-            field_key=field_key, after_value=value.strip(),
-            reason=reason, idempotency_key=f"diff_pick:{field_key}:{pick_digest}:r{expected_revision}",
+            job,
+            actor_id=actor_id,
+            expected_revision=expected_revision,
+            command_type=ReviewCommandType.EDIT_GOODS_ROW,
+            target_id=row_target[1],
+            field_key=field_key,
+            after_value=value.strip(),
+            reason=reason,
+            idempotency_key=f"diff_pick:{field_key}:{pick_digest}:r{expected_revision}",
             **{row_target[2]: value.strip()},
         )
     if field_key == "goods.description":
         if len(snapshot.reviewed_rows) != 1:
-            raise ValueError(
-                "Goods description picks require a specific source row; use the goods-row editor."
-            )
+            raise ValueError("Goods description picks require a specific source row; use the goods-row editor.")
         row = snapshot.reviewed_rows[0]
         return append_packet_review_command(
             job,
