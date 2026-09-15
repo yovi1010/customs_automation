@@ -10806,41 +10806,12 @@ def _candidate_value_text(candidate: GoodsLineCandidate) -> str:
     return _money_text(amount, _line_item_cell_value(candidate.currency))
 
 
-def _candidate_token_fingerprint(candidate: GoodsLineCandidate) -> set[str]:
-    """Return comparable content tokens for a goods candidate."""
-
-    text = re.sub(r"[|,.;:/\\()\[\]{}_-]+", " ", candidate.description.casefold())
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]{3,}", text)
-        if token not in {"cad", "eur", "usd", "amount", "total", "description"}
-    }
-
-
 def _display_goods_candidates(bundle: DocumentBundle) -> list[GoodsLineCandidate]:
-    """Return goods candidates de-duplicated for human verification."""
+    """Preserve the reconciler's source rows and order for human verification."""
 
-    display_candidates: list[GoodsLineCandidate] = []
-    fingerprints: list[tuple[Decimal | None, str, set[str]]] = []
-    for candidate in bundle.goods_candidates:
-        amount = _decimal_from_text(candidate.value)
-        currency = candidate.currency
-        tokens = _candidate_token_fingerprint(candidate)
-        is_duplicate = False
-        for seen_amount, seen_currency, seen_tokens in fingerprints:
-            if amount != seen_amount or currency != seen_currency:
-                continue
-            if not tokens or not seen_tokens:
-                continue
-            overlap = len(tokens & seen_tokens) / max(len(tokens), len(seen_tokens))
-            if overlap >= 0.5:
-                is_duplicate = True
-                break
-        if is_duplicate:
-            continue
-        display_candidates.append(candidate)
-        fingerprints.append((amount, currency, tokens))
-    return display_candidates
+    # Candidate fusion owns parser-duplicate detection and its audit trail.
+    # Equal amounts or similar descriptions do not establish row identity.
+    return list(bundle.goods_candidates)
 
 
 def _invoice_currency(bundle: DocumentBundle) -> str:
@@ -11001,6 +10972,10 @@ def _schema_field_value(bundle: DocumentBundle, key: str) -> tuple[str, str]:
         None,
     )
     if alternative is not None:
+        if not alternative.material:
+            # Rejected/audit-only evidence must not become an implicit approval
+            # when an unchanged review form is submitted.
+            return "", _fact_excerpt(alternative)
         value = _fact_text(alternative)
         if _review_value_is_prompt_noise(key, value):
             return "", _fact_excerpt(alternative)

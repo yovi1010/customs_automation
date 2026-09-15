@@ -602,7 +602,8 @@ class InvoiceFactExtractorMixin:
         folded = re.split(
             r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|"
             r"teslim|delivery|g\.?\s*t\.?\s*i\.?\s*p|gtip|istisna|"
-            r"[öo]deme|banka|iban|kdv|vat|tax)\b",
+            r"[öo]deme|banka|iban|kdv|vat|tax)\b|"
+            r"\b(?:EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|CNY|JPY)\s*(?=\d)",
             folded,
             maxsplit=1,
             flags=re.IGNORECASE,

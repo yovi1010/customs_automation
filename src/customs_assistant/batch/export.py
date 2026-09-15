@@ -549,7 +549,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
 
 
 _CURRENCY_COLUMNS = {"Invoice Value", "Duty Amount", "Duty Amount Override", "Customs Value"}
-_PERCENT_COLUMNS = {"Duty Rate (%)"}
+_PERCENT_COLUMNS = {"Duty Rate (%)", "Candidate Duty Rate (%)"}
 _DATE_COLUMNS = {
     "Reviewed At",
     "Regulatory Reviewed At",
@@ -561,7 +561,8 @@ _DATE_COLUMNS = {
 _ITEMS_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "TARIC Description",
     "Confidence", "Origin Country", "Preference Eligible", "Agreement",
-    "Invoice Value", "Currency", "Duty Rate (%)", "Duty Amount", "Duty Amount Override", "Customs Value",
+    "Invoice Value", "Currency", "Duty Rate (%)", "Candidate Duty Rate (%)", "Duty Review Reason",
+    "Duty Amount", "Duty Amount Override", "Customs Value",
     "Legal Notes", "Required Documents", "Extraction Confidence", "Source Provenance",
     "Filing Readiness Status", "Filing Readiness Finality", "Filing Declaration Ready",
     "Filing Blockers", "Filing Required Evidence", "Status", "Error Message",

@@ -1942,7 +1942,8 @@ class DocumentObjectExtractionAgent:
             )
         )
         folded = re.split(
-            r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|teslim|delivery)\b",
+            r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|teslim|delivery)\b|"
+            r"\b(?:EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|CNY|JPY)\s*(?=\d)",
             folded,
             maxsplit=1,
             flags=re.IGNORECASE,
@@ -2295,9 +2296,15 @@ class DocumentObjectExtractionAgent:
             with a content-free failure trace.
         """
 
-        document_type = document_type_override or self._bundle_document_type(base_bundle)
-        schema = get_review_schema(document_type)
         target_record = self._target_document_record(base_bundle, filename=filename)
+        document_type = document_type_override or (
+            target_record.document_type if target_record else DocumentType.UNKNOWN
+        )
+        schema = get_review_schema(document_type)
+        # Enrichment must not silently reclassify an identity confirmed in review.
+        document_type_locked = document_type_locked or bool(
+            target_record and target_record.reviewer_confirmed
+        )
         if base_bundle.documents and target_record is None:
             unresolved_bundle = base_bundle.model_copy(deep=True)
             if "schema_extraction_target_unresolved" not in unresolved_bundle.missing_information:
@@ -3016,7 +3023,8 @@ class DocumentObjectExtractionAgent:
         document.document_type = document_type
         document.other_label = other_label.strip() if document_type is DocumentType.OTHER else ""
         schema = get_review_schema(document_type)
-        document.role = schema.role
+        if not document.reviewer_confirmed:
+            document.role = schema.role
         document.title = schema.title
 
     def _apply_editor_updates(
@@ -8367,6 +8375,11 @@ OCR text:
         if spec.key != "invoice.tax_amount":
             return None
         source_excerpt = value.source_excerpt or ""
+        if re.search(r"\b(?:VAT|TAX|KDV|TVA|IVA)\s*(?:(?:ID|number|no\.?|registration)\s*)?[:#]?\s*[A-Z]{2}\s*\d{6,}\b", source_excerpt, re.IGNORECASE):
+            return SchemaValidationIssue(
+                field_key=value.key, message="Tax identifier cannot populate a tax amount.",
+                severity="review_required", source_excerpt=source_excerpt,
+            )
         parsed_amount = self._parse_decimal(str(value.value))
         if (
             parsed_amount is not None

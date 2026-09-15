@@ -157,6 +157,7 @@ def _is_non_retryable_provider_limit(exc: Exception) -> bool:
         marker in error_str
         for marker in (
             "prepayment credits are depleted",
+            "has exceeded its monthly spending cap",
             "billing",
             "insufficient_quota",
             "quota_exceeded",

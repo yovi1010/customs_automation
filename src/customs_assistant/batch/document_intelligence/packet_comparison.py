@@ -818,6 +818,15 @@ def _build_field(
         and spec.normalizer(observation.value)
         and _observation_usable_for_spec(spec, observation)
     ]
+    if primary_documents and spec.field_key in {"invoice.invoice_number", "party.seller", "party.buyer"}:
+        # Separate commercial transactions have their own identifiers and
+        # parties. Keep their evidence in rejected_sources, as the merge policy
+        # does, rather than resurrecting it as a current-invoice conflict.
+        candidates = [observation for observation in candidates if not (
+            observation.source_document_type in {
+                DocumentType.COMMERCIAL_INVOICE, DocumentType.SERVICE_INVOICE, DocumentType.FREIGHT_INVOICE,
+            } and observation.source_document not in primary_documents
+        )]
     related_issue_ids = [
         issue_id
         for issue_id in issue_ids
@@ -860,8 +869,7 @@ def _build_field(
             field_observations = exact_role
     groups = _group_observations(spec, field_observations)
     role_review = spec.field_key == "party.seller" and any(
-        observation.field_key == "party.exporter"
-        and observation.source_document_type == DocumentType.CERTIFICATE_OF_ORIGIN
+        observation.field_key in {"party.exporter", "party.shipper", "party.consignor"}
         for observation in field_observations
     ) and not any(observation.field_key == "party.seller" for observation in field_observations)
     is_mismatch = len(groups) > 1 and (not spec.conservative or bool(related_issue_ids))

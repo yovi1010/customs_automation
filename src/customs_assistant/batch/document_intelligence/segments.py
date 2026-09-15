@@ -163,7 +163,19 @@ def build_document_page_segments(
         _base_groups(filename, normalized_pages, normalized_full_text, triage_result),
         normalized_pages,
     )
-    fields = review_fields or {}
+    fields = dict(review_fields or {})
+    # A file-level confirmation covers one logical document only. Never apply
+    # the upload's type/role to unrelated siblings in a combined PDF.
+    known_types = {dtype.value for dtype in DocumentType if dtype != DocumentType.UNKNOWN}
+    if (
+        len(groups) == 1
+        and str(fields.get("field_document_review_confirmed", "")).casefold() in _TRUTHY_VALUES
+        and str(fields.get("field_document_type", "")) in known_types
+    ):
+        fields.setdefault("field_segment_1_document_type", fields["field_document_type"])
+        if fields.get("field_document_role"):
+            fields.setdefault("field_segment_1_role", fields["field_document_role"])
+        fields.setdefault("field_segment_1_review_confirmed", "true")
     segments: list[DocumentPageSegment] = []
 
     for index, group in enumerate(groups, 1):
@@ -466,13 +478,29 @@ def _split_groups_at_authority_boundaries(
             continue
 
         runs: list[tuple[str, list[int]]] = []
+        prior_certificate_id = ""
         for page_number in pages:
             page_text = page_texts[page_number - 1] if 1 <= page_number <= len(page_texts) else ""
+            certificate_id = ""
+            if group.document_type in {
+                DocumentType.ATR_MOVEMENT_CERTIFICATE, DocumentType.CERTIFICATE_OF_ORIGIN,
+                DocumentType.PROOF_OF_ORIGIN, DocumentType.CERTIFICATE_OF_ANALYSIS,
+                DocumentType.CERTIFICATE_OF_QUALITY, DocumentType.INSPECTION_CERTIFICATE,
+            }:
+                match = re.search(
+                    r"\b(?:A\.?\s*T\.?\s*R\.?|certificate)\s*(?:No\.?|Nr\.?|number|#)\s*[:.-]?\s*([A-Z]{0,3}\s*[-/]?\s*\d[\w/-]*)",
+                    page_text, re.IGNORECASE,
+                )
+                if match:
+                    certificate_id = re.sub(r"\s+", "", match.group(1)).upper()
+            new_certificate = bool(certificate_id and prior_certificate_id and certificate_id != prior_certificate_id)
+            if certificate_id:
+                prior_certificate_id = certificate_id
             reason = segment_hard_negative_reason(
                 page_text,
                 document_type=group.document_type,
             ) or ""
-            if runs and runs[-1][0] == reason:
+            if runs and runs[-1][0] == reason and not new_certificate:
                 runs[-1][1].append(page_number)
             else:
                 runs.append((reason, [page_number]))
@@ -628,7 +656,7 @@ def _segment_filename(filename: str, page_range: Sequence[int]) -> str:
     """Return a provenance-friendly segment filename."""
 
     label = _page_label(page_range) or "all"
-    return f"{filename}#pages={label}"
+    return f"{filename.split('#pages=', 1)[0]}#pages={label}"
 
 
 def _page_label(page_range: Sequence[int]) -> str:

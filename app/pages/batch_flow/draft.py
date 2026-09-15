@@ -34,8 +34,9 @@ from fasthtml.common import (
     Ul,
 )
 
-from app.i18n import t
-from customs_assistant.batch.draft_valuation import build_draft_valuation
+from app.i18n import t, t_strict
+from app.review_issue_localization import localize_review_issue, review_issue_document_label
+from customs_assistant.batch.draft_valuation import build_draft_valuation, draft_invoice_header_total, draft_invoice_basis
 from app.pages.batch_flow.duty_panel import render_duty_estimate
 from app.pages.batch_flow.scan import source_filename
 from app.pages.batch_flow.ui import (
@@ -275,16 +276,24 @@ def _measure_chip(
 def _weight_display(value: str) -> str:
     """Normalize unambiguous mass tokens while retaining source precision."""
     from customs_assistant.core.observations import ExactCustomsNumber
+    from customs_assistant.core.measurement_units import to_kg
 
     token = re.sub(r"\s*kgs?\s*$", "", value, flags=re.I).strip()
+    mass_unit = re.search(r"\s*(mt|tonnes?|tons?|t|g|lbs?)\s*$", token, flags=re.I)
+    unit = mass_unit.group(1) if mass_unit else "kg"
+    if mass_unit:
+        token = token[:mass_unit.start()].strip()
     try:
         number = ExactCustomsNumber.parse(token, locale=None)
         if number.value is not None and number.value.is_finite() and not number.requires_review:
+            kilograms = to_kg(number.value, unit)
+            if kilograms is None:
+                return value
             places = max(2, number.scale or 0)
-            return f"{number.value:,.{places}f}".replace(",", " ").replace(".", ",")
+            return f"{kilograms:,.{places}f}".replace(",", " ").replace(".", ",")
     except ValueError:
         pass
-    return token
+    return value if mass_unit else token
 
 
 def _line_measure_chip(
@@ -1024,6 +1033,7 @@ def _duty_cell(job_id: str, item: object, *, job: object | None = None) -> objec
         cls="flow-stack",
     )
     estimate_panel = _duty_estimate_panel(item, job)
+    rate_available = bool(percent)
     headline = f"{percent}%" if percent else t("flow.duty_rate_unavailable")
     if manual is not None:
         headline += " · " + t("flow.manual_duty_label")
@@ -1031,12 +1041,14 @@ def _duty_cell(job_id: str, item: object, *, job: object | None = None) -> objec
         estimate = build_duty_estimate(snapshot, customs_value=None, currency="EUR")
         if estimate.standard_rate is not None:
             headline = f"{estimate.standard_rate:g}% · {t('flow.duty_estimate_standard')}"
+            rate_available = True
     return Div(
-        Div(headline, cls="flow-mono", style="font-weight:600"),
-        Div(str(meta or t("flow.draft_duty_not_checked")), cls="flow-muted") if not percent or review_reason else None,
-        Details(Summary(t("flow.duty_estimate_details")), estimate_panel, meta_row, cls="mt-2 small"),
+        Div(headline, cls="flow-mono" if rate_available else "flow-duty-status", style="font-weight:600"),
+        Div(str(meta or t("flow.draft_duty_not_checked")), cls="flow-muted") if rate_available and (not percent or review_reason) else None,
+        Details(Summary(t("flow.duty_estimate_details")), estimate_panel, meta_row, cls="mt-2 small") if rate_available else None,
         Details(Summary(t("flow.manual_duty_enter")), editor, cls="mt-2 small"),
-        cls="flow-cell-chip", style="white-space:normal;align-items:stretch",
+        cls="flow-cell-chip" + (" flow-duty-unavailable" if not rate_available else ""),
+        style="white-space:normal;align-items:stretch",
     )
 
 
@@ -1254,12 +1266,64 @@ def render_flow_draft_body(
         banners.append(flow_banner(t("flow.draft_refresh_stale"), "warn"))
     if origin_explicitly_unknown:
         banners.append(flow_banner(t("flow.draft_origin_unknown"), "warn"))
+    seen_failures: set[tuple[str, str, str | None, int | None]] = set()
+    for failure in getattr(job, "domain_failures", ()) or ():
+        if str(failure.domain) == "taric_enrichment":
+            continue  # Unavailable duty is presented in its line's field.
+        provider = getattr(failure, "provider", None)
+        identity = (str(failure.domain), failure.code, provider, getattr(failure, "http_status", None))
+        if identity in seen_failures:
+            continue
+        seen_failures.add(identity)
+        if provider:
+            message_key = "flow.provider_spending_cap" if failure.code.endswith(".spending_cap_exceeded") else "flow.provider_failure"
+            domain_key = {
+                "classification": "flow.provider_domain_classification",
+                "origin": "flow.provider_domain_origin",
+                "valuation": "flow.provider_domain_valuation",
+            }.get(str(failure.domain), "flow.provider_domain_calculation")
+            banners.append(flow_banner(Div(
+                P(t_strict(message_key)),
+                Span(f"{t_strict(domain_key)} · {provider} · HTTP {failure.http_status}", cls="flow-hint"),
+            ), "warn"))
+        else:
+            message_key = {
+                "taric_enrichment": "flow.taric_lookup_failed",
+                "classification": "flow.classification_check_failed",
+                "origin": "flow.origin_check_failed",
+                "valuation": "flow.valuation_check_failed",
+            }.get(str(failure.domain), "flow.domain_failure")
+            banners.append(flow_banner(t_strict(message_key), "warn"))
+    packet_summary = getattr(job, "packet_review_summary", None)
+    for issue in getattr(packet_summary, "issues", ()) or ():
+        if str(issue.severity) == "blocking":
+            guidance = localize_review_issue(issue.issue_id)
+            # Selection reasons are audit tags (including positive signals), not source quotations.
+            evidence = [] if guidance.issue_code == "invalid_primary_selection" else issue.evidence_snippets
+            banners.append(flow_banner(Div(
+                P(guidance.consequence),
+                Span(review_issue_document_label(source_filename(issue.document)), cls="flow-hint"),
+                Span(f" · {t_strict('batch.review_issue_pages_label')}: {', '.join(map(str, issue.page_range))}", cls="flow-hint") if issue.page_range else None,
+                *(P(snippet, cls="flow-hint") for snippet in evidence),
+                P(guidance.action),
+                data_issue_id=issue.issue_id,
+            ), "warn"))
 
     shipment = getattr(worksheet, "shipment", None)
     freight = getattr(shipment, "freight_to_eu_border", None) if shipment else None
     insurance = getattr(shipment, "insurance_cost", None) if shipment else None
     invoice_total = _display_value(matrix, values, "invoice.total_amount")
     currency = _display_value(matrix, values, "currency.transaction_currency") or "EUR"
+    if any(getattr(getattr(item, "draft_valuation_state", None), "invoice_currency", None) for item in items):
+        from customs_assistant.core.observations import ExactCustomsNumber
+        try:
+            source_total = ExactCustomsNumber.parse(invoice_total.upper().replace(currency.upper(), "").strip(), locale=None).value
+        except ValueError:
+            source_total = None
+        manual_total = draft_invoice_header_total(items, getattr(getattr(job, "regulatory_context", None), "effective_date", None), source_total)
+        if manual_total is not None:
+            invoice_total = format(manual_total, ".2f")
+            currency = str(items[0].currency or currency)
     freight_text = _display_value(matrix, values, "valuation.freight_amount")
     if not freight_text and freight is not None:
         freight_text = f"{currency} {_money(freight)}"
@@ -1486,7 +1550,10 @@ def render_flow_draft_body(
                             invoice_total,
                             extra_cls="flow-mono",
                             input_id="flow-f-amount",
+                            hx_trigger="change",
+                            hx_vals=json.dumps({"field_key": "invoice.total_amount", "valuation_basis": draft_invoice_basis(items, getattr(getattr(job, "regulatory_context", None), "effective_date", None))}),
                         ),
+                        hint=t("flow.draft_invoice_allocation") if len(items) > 1 else "",
                     ),
                     cls="flow-sheet-pair",
                 ),
@@ -2164,6 +2231,15 @@ def render_value_sheet(
         )
     base = view.base_eur
     preview = r"""var f=this;
+    var source=f.elements.invoice_amount, eur=f.elements.invoice_eur, rate=Number(f.dataset.rate);
+    if(event.target===source){
+      f.elements.amount_basis.value='invoice';
+      eur.value=source.value!==''&&rate>0?(Number(source.value)*rate).toFixed(2):'';
+    }
+    if(event.target===eur){
+      f.elements.amount_basis.value='eur';
+      if(eur.value!==''&&rate>0)source.value=(Number(eur.value)/rate).toFixed(2);
+    }
     f.querySelectorAll('[data-cost]').forEach(function(c){
       var input=c.querySelector('[data-cost-input]'), group=c.querySelector('[data-cost-confirmation]');
       var changed=Number(input.value)!==Number(c.dataset.originalAmount), required=changed||c.dataset.needsReview==='1';
@@ -2173,11 +2249,13 @@ def render_value_sheet(
       var hint=c.querySelector('[data-cost-hint]');if(hint)hint.hidden=Number(input.value||0)!==0;
     });
     function cost(n){var c=f.querySelector('[data-cost="'+n+'"]'),v=Number(c.querySelector('[data-cost-input]').value||0);return v===Number(c.dataset.originalAmount)?Number(c.dataset.computedAmount):v;}
-    var a=Number(f.transport_eur.value||0),b=Number(f.insurance_eur.value||0),total=Number(f.dataset.base)+cost('transport')+cost('insurance');
-    var valid=f.dataset.hasBase==='1'&&Number.isFinite(total)&&a>=0&&b>=0;
+    var edited=!!f.elements.amount_basis.value;
+    var invoiceBase=edited?(eur.value!==''?Number(eur.value):NaN):Number(f.dataset.base);
+    var a=Number(f.transport_eur.value||0),b=Number(f.insurance_eur.value||0),total=invoiceBase+Number(f.dataset.other)+cost('transport')+cost('insurance');
+    var valid=(edited?eur.value!=='':f.dataset.hasBase==='1')&&Number.isFinite(total)&&a>=0&&b>=0;
     var display=valid?'EUR '+total.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,' '):'EUR —';
     f.closest('#flow-sheet').querySelectorAll('[data-draft-total]').forEach(function(el){el.textContent=display;});
-    var r=f.querySelector('[data-draft-rounding]'),delta=valid?Number((Number(total.toFixed(2))-Number(f.dataset.displayedBase)-a-b).toFixed(2)):0;
+    var r=f.querySelector('[data-draft-rounding]'),delta=valid&&!edited?Number((Number(total.toFixed(2))-Number(f.dataset.displayedBase)-a-b).toFixed(2)):0;
     r.hidden=delta===0;r.querySelector('span:last-child').textContent=(delta>0?'+':'−')+' EUR '+Math.abs(delta).toFixed(2);"""
     freight_source = ""
     if job is not None and getattr(job, "document_bundle", None) is not None:
@@ -2193,14 +2271,23 @@ def render_value_sheet(
     form = Form(
         Input(type="hidden", name="kind", value="value_components"),
         Input(type="hidden", name="valuation_basis", value=draft_valuation_basis(item, view.customs_date)),
+        Input(type="hidden", name="amount_basis", value=""),
         row(t("flow.draft_incoterm_basis"), " · ".join(filter(None, (view.incoterm, view.named_place))) or "—"),
         P(t("flow.draft_cost_scope_unknown"), cls="flow-banner flow-banner-warn") if "review_required" in view.cost_treatments.values() else None,
         P(t("flow.draft_cost_reconfirm"), cls="flow-banner flow-banner-warn") if view.cost_review_required else None,
         P(t("flow.draft_ddp_scope"), cls="flow-banner flow-banner-warn") if view.incoterm == "DDP" else None,
-        row(f"{t('flow.sheet_value_invoice')} ({view.invoice_currency})", f"{view.invoice_currency} {_money(view.invoice_amount)}"),
+        Label(f"{t('flow.sheet_value_invoice')} ({view.invoice_currency})",
+              Input(name="invoice_amount", type="number", min="0", step="0.01",
+                    value=format(view.invoice_amount, ".2f") if view.invoice_amount is not None else "",
+                    cls="flow-text flow-mono", aria_label=f"{t('flow.sheet_value_invoice')} ({view.invoice_currency})"),
+              style="display:block"),
         row(t("flow.draft_rate_date"), str(view.customs_date or "—")),
         row(f"{view.invoice_currency} → EUR @ {_rate_text(view.rate) if view.rate is not None else '—'}", view.rate_source),
-        row(t("flow.sheet_value_invoice_eur"), f"EUR {_money(base)}"),
+        Label(t("flow.sheet_value_invoice_eur"),
+              Input(name="invoice_eur", type="number", min="0", step="0.01",
+                    value=format(base, ".2f") if base is not None else "",
+                    cls="flow-text flow-mono", aria_label=t("flow.sheet_value_invoice_eur")), style="display:block"),
+        P(t("flow.draft_invoice_manual_hint"), cls="flow-muted", style="font-size:12px"),
         Div(row(t("flow.draft_freight_source"), freight_source),
             P(t("flow.draft_freight_source_note"), cls="flow-muted", style="font-size:12px")) if freight_source else None,
         cost("transport", t("flow.draft_transport_additional")),
@@ -2210,11 +2297,11 @@ def render_value_sheet(
             data_draft_rounding="true", hidden=not view.rounding_eur),
         Div(Span(t("flow.sheet_value_total")), Span(f"EUR {_money(view.total_eur)}", data_draft_total="true", cls="flow-mono"), cls="flow-ledger-row is-total", role="status", aria_live="polite"),
         P(t("flow.draft_cost_note"), cls="flow-muted", style="font-size:12px"),
-        P(t("flow.draft_fx_missing"), cls="flow-banner flow-banner-warn") if view.needs_rate else None,
+        P(t("flow.draft_fx_manual_hint"), cls="flow-muted", style="font-size:12px") if view.needs_rate else None,
         Button(t("flow.draft_fx_retry"), type="button", cls="flow-btn flow-btn-secondary", hx_post=f"/batch/flow/{job_id}/draft/exchange-rates", hx_vals=json.dumps({"line_number": line_number}), hx_target=target, hx_swap="outerHTML") if view.needs_rate else None,
         Div(id="flow-value-error", role="alert"),
         id=form_id, oninput=preview, data_has_base="1" if base is not None else "0",
-        data_base=str((base or 0) + view.other_adjustments_eur),
+        data_base=str(base or 0), data_rate=str(view.rate or ""), data_other=str(view.other_adjustments_eur),
         data_displayed_base=str(sum((part.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) for part in
                                     [base or Decimal("0"), *(entry.amount_eur for entry in view.adjustments)]), Decimal("0"))),
         hx_post=f"/batch/flow/{job_id}/line/{line_number}/override", hx_target=target, hx_swap="outerHTML",
@@ -2224,5 +2311,5 @@ def render_value_sheet(
         stats=Div(f"EUR {_money(view.total_eur)}", data_draft_total="true", style="font-size:20px;font-weight:700"),
         snippet=_short_snippet(t("flow.sheet_value_note_fx")), body=[form], form_id=form_id,
         footer=[Button(t("flow.sheet_dismiss"), type="button", cls="flow-btn flow-btn-secondary", hx_get="/batch/flow/sheet/close", hx_target="#flow-sheet", hx_swap="outerHTML"),
-                Button(t("flow.sheet_apply"), type="submit", form=form_id, cls="flow-btn flow-btn-primary", disabled=base is None)],
+                Button(t("flow.sheet_apply"), type="submit", form=form_id, cls="flow-btn flow-btn-primary")],
     )

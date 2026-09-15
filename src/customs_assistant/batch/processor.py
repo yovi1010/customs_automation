@@ -2119,6 +2119,16 @@ class BatchProcessor:
             job.error = None
             outcome = "complete"
             blocker_reason = None
+        if result.normalized_lines:
+            if job.packet_finalization.status is PacketFinalizationStatus.FAILED:
+                job.packet_finalization_history.append(job.packet_finalization.model_copy(deep=True))
+            now = datetime.now()
+            job.packet_finalization.stage = PacketFinalizationStage.COMPLETE
+            job.packet_finalization.status = PacketFinalizationStatus.COMPLETE
+            job.packet_finalization.percent = 100
+            job.packet_finalization.safe_message = "Packet finalization completed after review."
+            job.packet_finalization.updated_at = now
+            job.packet_finalization.completed_at = now
         job.packet_decision_trace = build_packet_decision_trace(
             job_id=job.job_id,
             status=job.status.value,
@@ -2220,6 +2230,30 @@ class BatchProcessor:
                 self.jobs[job.job_id] = job
             from customs_assistant.batch.declaration_classification import synchronize_manual_classification
             synchronize_manual_classification(self.jobs[job.job_id], item_index=item_index)
+            return True
+
+    def save_authorized_draft_values(self, job: BatchJob, *, expected_job: BatchJob) -> bool:
+        """Save a header amount allocation atomically after scoped authorization."""
+        with self._lock:
+            if self.job_repository is not None:
+                return self.job_repository.save_draft_values(job, expected_job=expected_job)
+            persisted = self.jobs.get(job.job_id)
+            if (persisted is None or persisted.items != expected_job.items
+                    or persisted.regulatory_context != expected_job.regulatory_context
+                    or persisted.regulatory_effective_date != expected_job.regulatory_effective_date
+                    or persisted.packet_snapshot_ledger != expected_job.packet_snapshot_ledger):
+                return False
+            if len(persisted.items) != len(job.items) or any(
+                (before.source_line_id, before.line_id, before.line_number) != (after.source_line_id, after.line_id, after.line_number)
+                for before, after in zip(persisted.items, job.items)
+            ):
+                raise ValueError("batch item identity changed")
+            for before, after in zip(persisted.items, job.items):
+                before.draft_valuation_state = after.draft_valuation_state.model_copy(deep=True) if after.draft_valuation_state else None
+                before.draft_valuation_override_records = list(after.draft_valuation_override_records)
+                before.customs_value = after.customs_value
+                before.duty_amount = after.duty_amount
+                before.user_edited = after.user_edited
             return True
 
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:

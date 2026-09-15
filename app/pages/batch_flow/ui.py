@@ -688,12 +688,15 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 #flow-draft-body button.flow-strip-col.is-open.is-dirty {
   box-shadow: inset 3px 0 0 #CA8A04, inset 0 0 0 1px #2563EB;
 }
-#flow-draft-body button.flow-strip-col.is-missing {
+#flow-draft-body button.flow-strip-col.is-missing,
+#flow-draft-body .flow-cell-chip.flow-duty-unavailable {
   background: #FFFBEB;
   box-shadow: inset 3px 0 0 #D97706;
 }
-#flow-draft-body button.flow-strip-col.is-missing .flow-strip-line { color: #92400E; }
-#flow-draft-body button.flow-strip-col.is-missing:hover { background: #FEF3C7; }
+#flow-draft-body button.flow-strip-col.is-missing .flow-strip-line,
+#flow-draft-body .flow-cell-chip.flow-duty-unavailable .flow-duty-status { color: #92400E; }
+#flow-draft-body button.flow-strip-col.is-missing:hover,
+#flow-draft-body .flow-cell-chip.flow-duty-unavailable:hover { background: #FEF3C7; }
 #flow-draft-body button.flow-strip-col.is-missing.is-open {
   background: #FEF3C7;
   box-shadow: inset 3px 0 0 #D97706, inset 0 0 0 1px #D97706;

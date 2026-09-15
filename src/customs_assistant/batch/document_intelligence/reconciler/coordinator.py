@@ -483,15 +483,15 @@ class DocumentReconciler(
         re.IGNORECASE,
     )
     _CONTAINER_RE = re.compile(
-        r"\b(?:container|cont\.?)\b\s*(?:n|no\.?|number|#)?\s*[:#-]?\s*"
+        r"\b(?:container|cont\.?)\b\s*(?:number|no\.?|id|n|#)?\s*[:#-]?\s*"
         r"(?P<value>[A-Z]{4}\d{7}|[A-Z0-9][A-Z0-9/-]{3,})\b",
         re.IGNORECASE,
     )
     _PACKAGE_RE = re.compile(
-        r"(?<![\w/.,])(?P<count>\d+(?:[.,]\d+)?)\s*"
+        r"(?<![\w.,])(?P<count>\d+(?:[.,]\d+)?)\s*"
         r"(?P<type>cartons?|cases?|packages?|boxes?|pallets?|drums?|barrels?|"
         r"crates?|bundles?|rolls?|tins?|cans?|big\s*bags?|bigbags?|bags?|"
-        r"pcs|pieces|colli|kolli)\b",
+        r"ibcs?|pcs|pieces|colli|kolli)\b",
         re.IGNORECASE,
     )
     _WEIGHT_RE = re.compile(

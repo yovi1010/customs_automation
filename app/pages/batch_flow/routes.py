@@ -29,6 +29,8 @@ from app.components.runtime_readiness import RuntimeReadinessBanner
 from customs_assistant.batch.draft_valuation import (
     DraftCostConfirmation, DraftValuationState, build_draft_valuation,
     draft_cost_confirmation_required, draft_cost_context, draft_valuation_basis,
+    apply_draft_invoice_amount, allocate_draft_invoice_total,
+    draft_invoice_total, draft_invoice_header_total, draft_invoice_basis,
 )
 from customs_assistant.valuation.currency_service import CurrencyService, CustomsExchangeRateQuote
 from app.i18n import get_lang, t
@@ -49,6 +51,7 @@ from app.pages.batch_flow.diffs import (
     render_flow_diffs_pick_html,
 )
 from app.pages.batch_flow.draft import (
+    _display_value,
     packet_has_atr_evidence_from_job,
     render_closed_sheet,
     render_draft_save_status,
@@ -2817,7 +2820,19 @@ def register_batch_flow_routes(rt) -> None:
             view = build_draft_valuation(item, current_date)
             if str(form.get("valuation_basis") or "") != draft_valuation_basis(item, view.customs_date):
                 return value_error(t("flow.draft_value_stale"))
-            if view.base_eur is None:
+            amount_basis = str(form.get("amount_basis") or "")
+            baseline_item = item.model_copy(deep=True)
+            job = job.model_copy(deep=True)
+            item_index = next(i for i, row in enumerate(job.items) if row.line_number == line_number)
+            item = job.items[item_index]
+            if amount_basis in {"invoice", "eur"}:
+                try:
+                    amount = Decimal(str(form.get("invoice_eur" if amount_basis == "eur" else "invoice_amount") or ""))
+                    apply_draft_invoice_amount(item, amount, amount_basis, current_date, reviewer=_session_id(session) or "reviewer")
+                    view = build_draft_valuation(item, current_date)
+                except (ValueError, InvalidOperation):
+                    return value_error(t("flow.error_invalid_value"))
+            if view.base_eur is None and amount_basis != "invoice":
                 return value_error(t("flow.draft_fx_missing"))
             try:
                 changes = {name: Decimal(str(form.get(name) or "0")) for name in ("transport_eur", "insurance_eur")}
@@ -2836,10 +2851,7 @@ def register_batch_flow_routes(rt) -> None:
                     amount_eur=amount, context_sha256=draft_cost_context(item), reason=reason,
                 )
                 reviewed_costs.add(cost)
-            expected = item.model_copy(deep=True)
-            job = job.model_copy(deep=True)
-            item_index = next(i for i, row in enumerate(job.items) if row.line_number == line_number)
-            item = job.items[item_index]
+            expected = baseline_item
             for name, amount in changes.items():
                 old = getattr(item.draft_valuation_state, name, None)
                 if old is None and amount == getattr(view, name).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
@@ -2981,6 +2993,34 @@ def register_batch_flow_routes(rt) -> None:
         form = await request.form()
         field_key = str(form.get("field_key") or "").strip()
         value = str(form.get("value") or "").strip()
+        if field_key == "invoice.total_amount" and job.items:
+            original = job.model_copy(deep=True)
+            edited = job.model_copy(deep=True)
+            if str(form.get("valuation_basis") or "") != draft_invoice_basis(job.items, job.regulatory_context.effective_date):
+                return _error_fragment(t("flow.draft_value_stale"))
+            try:
+                amount = ExactCustomsNumber.parse(value, locale="bg" if get_lang() == "bg" else "en").value
+                if amount is None:
+                    raise ValueError("missing amount")
+                source_text = _display_value(comparison_matrix_for_job(job), _reviewed_values_for_job(job), "invoice.total_amount")
+                source_text = source_text.upper().replace(str(job.items[0].currency or "").upper(), "").strip()
+                source_total = ExactCustomsNumber.parse(source_text, locale=None).value if source_text else None
+                line_total = draft_invoice_total(edited.items, edited.regulatory_context.effective_date)
+                header_total = draft_invoice_header_total(edited.items, edited.regulatory_context.effective_date, source_total)
+                if line_total is None or header_total is None:
+                    raise ValueError("line amounts unavailable")
+                amount = line_total + amount - header_total
+                amounts = allocate_draft_invoice_total(edited.items, amount, edited.regulatory_context.effective_date)
+                for row, allocated in zip(edited.items, amounts):
+                    apply_draft_invoice_amount(row, allocated, "invoice", edited.regulatory_context.effective_date,
+                                               reviewer=_session_id(session) or "reviewer")
+            except (ValueError, InvalidOperation):
+                return _error_fragment(t("flow.error_invalid_value"))
+            if not appmain.batch_processor.save_authorized_draft_values(edited, expected_job=original):
+                return _error_fragment(t("flow.draft_value_stale"))
+            body = _draft_body(session, _flow_job(session, job_id) or edited)
+            return Response(to_xml(body), media_type="text/html",
+                            headers={"HX-Retarget": "#flow-draft-body", "HX-Reswap": "outerHTML"})
         if field_key == "lodging_office":
             if not _persist_declaration_field(session, job, _LODGING_XML_PATH, value):
                 return _error_fragment(t("flow.error_field_not_editable"))

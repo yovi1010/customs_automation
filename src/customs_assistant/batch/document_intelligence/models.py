@@ -1356,6 +1356,7 @@ def supporting_evidence_bucket_for_field(
             DocumentType.NOTICE_OF_ARRIVAL,
             DocumentType.DISPATCH_INSTRUCTION,
             DocumentType.BILL_OF_LADING,
+            DocumentType.SEA_WAYBILL,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
             DocumentType.FREIGHT_INVOICE,
@@ -5611,6 +5612,10 @@ class PackageDeclarationFacts(BaseModel):
     net_weight: DeclarationFact | None = None
     weight_unit: DeclarationFact | None = None
     rows: list[PackageContainerRow] = Field(default_factory=list)
+    review_only_rows: list[PackageContainerRow] = Field(
+        default_factory=list,
+        description="Unlinked source rows retained for discrepancy review; excluded from declaration totals.",
+    )
 
     def facts(self) -> list[DeclarationFact]:
         """Return populated package facts.

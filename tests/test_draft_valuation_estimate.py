@@ -103,7 +103,7 @@ def test_completed_valuation_preserves_other_adjustments_and_replaces_allocated_
     assert build_draft_valuation(row, date(2026, 9, 11)).total_eur == Decimal("18070")
 
 
-def test_missing_fx_sheet_disables_apply_and_never_displays_zero():
+def test_missing_fx_sheet_allows_manual_amounts_and_never_displays_zero():
     from bs4 import BeautifulSoup
     from fasthtml.core import to_xml
 
@@ -116,7 +116,9 @@ def test_missing_fx_sheet_disables_apply_and_never_displays_zero():
         line_number=1, description="Synthetic", invoice_value=19800, currency="USD", customs_value=0
     )
     doc = BeautifulSoup(to_xml(render_value_sheet("test", row)), "html.parser")
-    assert doc.select_one('button[type="submit"][disabled]')
+    assert not doc.select_one('button[type="submit"][disabled]')
+    assert doc.select_one('input[name="invoice_amount"]')['value'] == "19800.00"
+    assert doc.select_one('input[name="invoice_eur"]')['value'] == ""
     assert "EUR —" in doc.text and "USD 0.00" not in doc.text
     assert "Retry exchange rate" in doc.text
 
@@ -157,6 +159,45 @@ def test_requires_input_result_does_not_project_zero_as_a_customs_value():
     assert "freight_to_eu_border" in row.missing_information
 
 
+def test_valuation_preserves_goods_amount_separate_from_credit_adjusted_base():
+    from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+    from customs_assistant.batch.document_intelligence import DocumentBundle
+    from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+    from customs_assistant.core.models import ValuationCascadeReview, ValuationInput, ValuationResult
+    from customs_assistant.valuation.declaration_worksheet import (
+        DeclarationValuationCurrencyConversion,
+        DeclarationValuationLineWorksheet,
+    )
+
+    row = ProcessedLineItem(line_number=1, description="Synthetic", invoice_value=20000, currency="USD")
+    worksheet = DeclarationValuationLineWorksheet(
+        line_id="synthetic-1",
+        description="Synthetic",
+        valuation_input=ValuationInput(base_price=19800, currency="USD", invoice_date=date(2026, 9, 11)),
+        valuation_result=ValuationResult(
+            transaction_value=19800,
+            currency="USD",
+            customs_value=0,
+            valuation_method="Requires More Information",
+            finality="requires_input",
+            missing_information=["freight_to_eu_border"],
+        ),
+        cascade_review=ValuationCascadeReview(),
+        currency_conversion=DeclarationValuationCurrencyConversion(
+            source_currency="USD", invoice_date=date(2026, 9, 11)
+        ),
+    )
+    job = BatchJob(job_id="incomplete-estimate", items=[row])
+    BatchDecisionPipeline()._apply_declaration_valuation_to_item(
+        row, worksheet, job=job, bundle=DocumentBundle(), language="en"
+    )
+    assert row.invoice_value == 20000
+    assert row.currency == "USD"
+    assert row.declaration_valuation_worksheet.valuation_input.base_price == 19800
+    assert row.customs_value is None
+    assert "freight_to_eu_border" in row.missing_information
+
+
 def test_refresh_preserves_draft_cost_only_for_matching_source_identity():
     from customs_assistant.batch.models import BatchReviewerOverrideRecord, ProcessedLineItem
     from customs_assistant.batch.orchestration import _preserve_manual_draft_overrides
@@ -184,7 +225,7 @@ def test_refresh_preserves_draft_cost_only_for_matching_source_identity():
     assert _preserve_manual_draft_overrides([prior], [other])[0].draft_valuation_state is None
 
 
-def test_failed_taric_snapshot_names_the_failure_and_offers_retry():
+def test_failed_taric_snapshot_uses_missing_box_and_manual_entry():
     from fasthtml.core import to_xml
 
     from app.i18n import set_lang
@@ -202,7 +243,8 @@ def test_failed_taric_snapshot_names_the_failure_and_offers_retry():
         ),
     )
     html = to_xml(_duty_cell("test", row))
-    assert "Duty lookup failed" in html
+    assert "flow-duty-unavailable" in html
+    assert "Duty lookup failed" not in html
     assert 'hx-post="/batch/flow/test/line/1/override"' in html
 
 

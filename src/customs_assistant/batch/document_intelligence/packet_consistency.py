@@ -208,6 +208,7 @@ class PacketConsistencyReviewer:
         issues.extend(self._amount_scope_issues(bundle))
         issues.extend(self._value_issues(bundle))
         issues.extend(self._package_row_issues(bundle))
+        issues.extend(self._package_composition_issues(bundle))
         issues.extend(
             self._weight_issues(
                 observations,
@@ -300,6 +301,56 @@ class PacketConsistencyReviewer:
                 )
             )
         return issues
+
+    def _package_composition_issues(self, bundle: DocumentBundle) -> list[PacketConsistencyIssue]:
+        """Compare source package breakdowns even when their grand totals agree."""
+        by_document: dict[str, dict[str, Decimal]] = {}
+        source_observations: dict[str, list[_FactObservation]] = {}
+        containers: dict[str, set[str]] = {}
+        seen: set[tuple[str, str]] = set()
+        for row in [*bundle.declaration_facts.packages.rows, *bundle.declaration_facts.packages.review_only_rows]:
+            if row.package_count is None or row.package_type is None or row.semantic_level.value == "packet_total":
+                continue
+            if row.semantic_level.value == "document_total" and row.container_number is None:
+                continue
+            kind = str(row.package_type.value).strip().casefold().rstrip("s")
+            if kind in {"package", "pack", "piece", "unit", "mixed", ""}:
+                continue
+            count = _package_numeric_value(row.package_count, "package_count")
+            if count is None:
+                continue
+            observations = _observations_from_declaration_fact(row.package_count, line_id=row.row_id)
+            for document in {o.source_document for o in observations if o.source_document}:
+                if (document, row.row_id) in seen:
+                    continue
+                seen.add((document, row.row_id))
+                composition = by_document.setdefault(document, {})
+                composition[kind] = composition.get(kind, Decimal("0")) + count
+                source_observations.setdefault(document, []).extend(observations)
+                if row.container_number is not None:
+                    containers.setdefault(document, set()).add(str(row.container_number.value).upper())
+        documents = sorted(by_document)
+        affected: set[str] = set()
+        for index, first in enumerate(documents):
+            for second in documents[index + 1:]:
+                if containers.get(first) and containers.get(second) and containers[first] != containers[second]:
+                    continue
+                if (sum(by_document[first].values()) == sum(by_document[second].values())
+                        and by_document[first] != by_document[second]):
+                    affected.update((first, second))
+        if not affected:
+            return []
+        return [_build_issue(
+            issue_id="package_composition_mismatch",
+            severity=PacketConsistencySeverity.BLOCKING,
+            issue_type=PacketConsistencyIssueType.PACKAGE_TOTAL_MISMATCH,
+            field_keys=["package.package_count", "package.package_type"],
+            observations=[o for document in sorted(affected) for o in source_observations[document]],
+            explanation="Documents have equal package totals but disagree on the count by package type.",
+            suggested_action="Confirm the shipment links and reconcile the package breakdown against the packing list and transport document.",
+            evidence_snippets=[f"{document}: " + ", ".join(f"{count} {kind}" for kind, count in sorted(by_document[document].items()))
+                               for document in sorted(affected)],
+        )]
 
     def _package_row_issues(
         self,

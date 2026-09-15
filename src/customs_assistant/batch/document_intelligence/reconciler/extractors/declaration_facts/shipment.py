@@ -308,6 +308,7 @@ class ShipmentFactExtractorMixin:
         )
         if document_record.document_type == DocumentType.PACKING_LIST:
             self._attach_structured_package_rows(bundle, goods_candidates)
+            self._retain_container_weight_total(bundle, normalized_text, filename=filename, source_type=source_type)
         self._resolve_package_totals(bundle)
 
         self._extract_invoice_header_table_facts(
@@ -1285,8 +1286,15 @@ class ShipmentFactExtractorMixin:
                     row_excerpt = " | ".join([line, *continuation_lines])
 
             container_match = self._CONTAINER_RE.search(row_excerpt)
+            if container_match is None and document_type in {
+                DocumentType.BILL_OF_LADING, DocumentType.SEA_WAYBILL,
+                DocumentType.PACKING_LIST, DocumentType.TRANSPORT_DOCUMENT,
+            }:
+                # Transport tables often print ISO container IDs without a label.
+                container_match = re.search(r"^\s*(?P<value>[A-Z]{3}[UJZ]\d{7})\b", row_excerpt, re.IGNORECASE)
             package_match = next((match for match in self._PACKAGE_RE.finditer(row_excerpt)
-                                  if not count_follows_product_ratio(row_excerpt, match.start())), None)
+                                  if not count_follows_product_ratio(row_excerpt, match.start())
+                                  or (container_match and re.search(r"\s/\s*$", row_excerpt[:match.start()]))), None)
             net_match = self._package_row_weight_match(row_excerpt, gross=False)
             gross_match = self._package_row_weight_match(row_excerpt, gross=True)
             marks_match = re.search(
@@ -1319,6 +1327,7 @@ class ShipmentFactExtractorMixin:
                 and document_type
                 in {
                     DocumentType.BILL_OF_LADING,
+                    DocumentType.SEA_WAYBILL,
                     DocumentType.CMR,
                     DocumentType.AIR_WAYBILL,
                     DocumentType.TRANSPORT_DOCUMENT,
@@ -1541,11 +1550,20 @@ class ShipmentFactExtractorMixin:
                 continue
             header_unit = self._header_declared_weight_unit(header)
             net_first = self._header_net_column_first(header)
+            weight_columns = [match.group(0).lower() for match in re.finditer(
+                r"\b(?:net|gross|tare)\b", header, re.IGNORECASE
+            )]
             search_window = lines[index + 1 : index + 30]
             best: tuple[int, int, str, str, str, str, str, int] | None = None
             for data_index, data_line in enumerate(search_window, start=index + 2):
                 candidates = self._weight_amount_unit_pairs(data_line, default_unit=header_unit)
-                if len(candidates) < 2:
+                if "tare" in weight_columns:
+                    if len(candidates) < len(weight_columns) or not {"net", "gross"}.issubset(weight_columns):
+                        continue
+                    mass_cells = candidates[-len(weight_columns):]
+                    first_amount, first_unit = mass_cells[weight_columns.index("net" if net_first else "gross")]
+                    second_amount, second_unit = mass_cells[weight_columns.index("gross" if net_first else "net")]
+                elif len(candidates) < 2:
                     match = pair_re.search(data_line)
                     if match is None:
                         continue
@@ -1998,6 +2016,35 @@ class ShipmentFactExtractorMixin:
             return True
         return bool(re.search(r"\b(?:gross|brutto|bruto|brüt|бруто|g\.?\s*w\.?)\b", lowered))
 
+    def _retain_container_weight_total(
+        self, bundle: DeclarationFactBundle, text: str, *, filename: str, source_type: str,
+    ) -> None:
+        """Keep a printed single-container mass total scoped to its container."""
+        if any(row.net_weight is not None or row.gross_weight is not None for row in bundle.packages.rows):
+            return
+        net, gross = bundle.packages.net_weight, bundle.packages.gross_weight
+        if net is None or gross is None:
+            return
+        total_label = re.compile(r"^\s*(?:grand\s+)?(?:totals?|totales|toplam|gesamt|общо)\b", re.IGNORECASE)
+        if not all(any(total_label.search(anchor.excerpt) for anchor in fact.anchors) for fact in (net, gross)):
+            return
+        containers = {match.group("value").upper(): match.group(0) for match in self._CONTAINER_RE.finditer(text)}
+        if len(containers) != 1:
+            return
+        identity, excerpt = next(iter(containers.items()))
+        container_fact = self._make_declaration_fact(
+            key="transport.container_number", category=DeclarationFactCategory.TRANSPORT,
+            value=identity, label="Container number", filename=filename, source_type=source_type,
+            line=excerpt, line_number=next((index for index, line in enumerate(text.splitlines(), 1) if identity in line.upper()), 1),
+            confidence=reconciler_confidence("shipment_container"), material=True, requires_confirmation=True,
+        )
+        digest = hashlib.sha256(f"{filename}|{identity}|weight-total".encode()).hexdigest()[:16]
+        bundle.packages.rows.append(PackageContainerRow(
+            row_id=f"package-row-{digest}", semantic_level=DeclarationAmountSemanticLevel.DOCUMENT_TOTAL,
+            container_number=container_fact, net_weight=net.model_copy(deep=True), gross_weight=gross.model_copy(deep=True),
+            complete=True, notes="Printed container mass total; package count and type are not inferred from weights.",
+        ))
+
     def _resolve_package_totals(self, bundle: DeclarationFactBundle) -> None:
         """Populate shipment scalars only from reconciled package-row totals."""
 
@@ -2158,6 +2205,13 @@ class ShipmentFactExtractorMixin:
                 total_facts[0],
                 field_name=field_name,
             )
+        if len(detail_facts) == 1 and all(
+            row.semantic_level == DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+            for group in detail_groups for row in group
+        ):
+            # A container document can show its own printed total. Retain the
+            # container row so packet merging still sums distinct containers.
+            return self._package_scalar_fact(detail_facts[0], field_name=field_name)
         if len(detail_facts) < 2 or detail_sum is None:
             return None
         return self._derived_package_scalar_fact(
@@ -2514,6 +2568,11 @@ class ShipmentFactExtractorMixin:
                     requires_confirmation=True,
                 )
         mode = self._TRANSPORT_MODE_RE.search(line)
+        if mode and not (
+            self._TRANSPORT_MODE_RE.fullmatch(line.strip(" |:.-"))
+            or re.search(r"\b(?:transport|mode|shipment|shipped|shipping|carriage|freight|by|via|vessel|voyage|waybill)\b", line, re.IGNORECASE)
+        ):
+            mode = None
         if mode and bundle.transport.mode is None:
             bundle.transport.mode = self._make_declaration_fact(
                 key="transport.mode",

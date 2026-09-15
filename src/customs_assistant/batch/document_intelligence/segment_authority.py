@@ -31,13 +31,13 @@ _BILL_OF_LADING_TERMS_RE = re.compile(
     re.IGNORECASE,
 )
 _BILL_OF_LADING_TITLE_RE = re.compile(
-    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+la[dn]ding\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
+    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+la(?:d|nd)ing\b|\b(?:non[-\s]?negotiable\s+(?:sea\s+)?|sea\s+)waybill\b",
     re.IGNORECASE,
 )
 _BILL_OF_LADING_STRUCTURE_RE = re.compile(
-    r"\b(?:vessel|voyage|port\s+of\s+loading|port\s+of\s+discharge|place\s+of\s+receipt|"
-    r"place\s+of\s+delivery|shipper|consignee|container\s+no)\b",
-    re.IGNORECASE,
+    r"(?:^|[|>])\s*(?:vessel|voyage|port\s+of\s+loading|port\s+of\s+discharge|place\s+of\s+receipt|"
+    r"place\s+of\s+delivery|shipper|consignee|container\s+no)\s*(?=[:|<]|$)",
+    re.IGNORECASE | re.MULTILINE,
 )
 _MSDS_RE = re.compile(
     r"\b(?:material\s+safety\s+data\s+sheet|safety\s+data\s+sheet|MSDS|SDS)\b",
@@ -66,7 +66,15 @@ def has_positive_air_waybill_structure(text: str) -> bool:
 def has_positive_bill_of_lading_structure(text: str) -> bool:
     """Return whether text has a B/L title and multiple shipment anchors."""
 
-    if _BILL_OF_LADING_TITLE_RE.search("\n".join(text.splitlines()[:10])) is None:
+    lines = text.splitlines()
+    heading_match = _BILL_OF_LADING_TITLE_RE.search("\n".join(lines[:10]))
+    # PDF reading order may place the title after the address columns. Accept
+    # a standalone title/number label, not a reference buried in contract prose.
+    numbered_title = any(re.fullmatch(
+        r"\s*#*\s*(?:BILL OF LADING|SEA WAYBILL|NON[- ]NEGOTIABLE WAYBILL)\s+(?:No\.?|Number)\s*:?.*",
+        line, re.IGNORECASE,
+    ) for line in lines[:60])
+    if heading_match is None and not numbered_title:
         return False
     anchors = {match.group(0).casefold() for match in _BILL_OF_LADING_STRUCTURE_RE.finditer(text)}
     return len(anchors) >= 2

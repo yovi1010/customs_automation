@@ -1931,6 +1931,21 @@ class DocumentTriageClassifier:
         ):
             return decision
         context_excerpt = self._first_matching_line(page_text, _SUPPORTING_INVOICE_CONTEXT_RE)
+        if (
+            previous_type in {DocumentType.SERVICE_INVOICE, DocumentType.FREIGHT_INVOICE}
+            and not self.reconciler._has_goods_table_text_signal(page_text)
+            and re.search(r"\b(?:bank\s+charges|remarks|terms|conditions|remitted|deductions)\b", page_text, re.IGNORECASE)
+        ):
+            adjusted = decision.model_copy(update={
+                "document_type": DocumentType.INSTRUCTION_PAGE,
+                "role": DocumentRole.IGNORE,
+                "recommended_extraction_profile": ExtractionProfile.IGNORE,
+                "usable_for": self._triage_uses_for_document(DocumentType.INSTRUCTION_PAGE, DocumentRole.IGNORE),
+                "legal_function": self._legal_function_for_document_type(DocumentType.INSTRUCTION_PAGE),
+                "rationale": "Payment terms continuing a service invoice; no goods table is present.",
+                "source": self._append_source(decision.source, "page_context"),
+            })
+            return self._with_refreshed_audit_final(adjusted, final_decision_reason="page_context_invoice_terms")
         follows_inspection_certificate = previous_type == DocumentType.INSPECTION_CERTIFICATE
         if not context_excerpt and not follows_inspection_certificate:
             return decision

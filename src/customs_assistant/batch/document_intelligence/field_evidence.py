@@ -10,6 +10,11 @@ _PARTY_INSTRUCTIONS = re.compile(
     r"this\s+carriage\s+is\s+subject\b|signature\s+and\s+stamp\b|"
     r"instructions?\s+(?:to|for)\b|in\s+case\s+of\b|"
     r"to\s+be\s+(?:completed|filled)\b|"
+    r"(?:the\s+)?exporter\s+of\s+(?:the\s+)?products\b|"
+    r"(?:governmental\s+)?authori[sz]ation\s+(?:no\b|number\b).*?declares?\b|"
+    r"['’]?s\s+ref(?:erence)?\b|"
+    r"scac\s+code\s*:|(?:to\s+)?whom\s+it\s+may\s+concern\b|"
+    r"(?:port|sea|land)\s+section\s+of\s+carriage\s+as\s+provided\b|"
     r"[aà]\s+remplir\b|за\s+попълване\b|"
     r"(?:оградени|очертани|ожертания)\s+графи\b|"
     r"name\s*[,/]?\s*address\b)",

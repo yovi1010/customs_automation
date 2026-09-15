@@ -400,7 +400,9 @@ def test_spanish_coa_origin_statement_is_review_only() -> None:
     )
 
     origin = bundle.origin_evidence
-    assert origin.claimed_origin is None
+    assert origin.claimed_origin is not None
+    assert origin.claimed_origin.requires_confirmation
+    assert str(origin.claimed_origin.value) == "MX"
     assert origin.proof_type is None
     assert origin.origin_needs_review or origin.proofs
     combined = " ".join(

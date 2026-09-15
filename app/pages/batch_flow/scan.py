@@ -641,14 +641,14 @@ def _filled_fact_count(facts: tuple[ScanFact, ...]) -> int:
 
 
 def _uses_wait_layout(view: ScanView) -> bool:
-    if view.reextracting:
-        return False
     return view.phase in _WAIT_LAYOUT_PHASES
 
 
 def _wait_current_chip(view: ScanView) -> int:
     """Return the pulsing stage index (0–3), or 4 when every chip is done."""
 
+    if view.reextracting:
+        return 1
     if view.phase in {"ready_diffs", "ready_draft"}:
         return 4
     stage = view.finalization_stage
@@ -662,6 +662,8 @@ def _wait_current_chip(view: ScanView) -> int:
 
 
 def _wait_bar_percent(view: ScanView) -> int:
+    if view.reextracting:
+        return 25  # Types are confirmed; the previous completed run is being refreshed.
     percent = max(0, min(100, int(view.finalization_percent or 0)))
     if view.phase in {"ready_diffs", "ready_draft"}:
         return 100
@@ -1370,7 +1372,7 @@ def _scan_extracted_panel(view: ScanView) -> object:
 
 
 def _scan_wait_documents_card(view: ScanView) -> object:
-    waiting = view.phase in {"finalizing", "deciding"}
+    waiting = view.reextracting or view.phase in {"finalizing", "deciding"}
     lock_note = (
         Div(t("flow.scan_types_locked"), cls="lock-note") if waiting else None
     )
@@ -1420,6 +1422,8 @@ def _scan_wait_stages(view: ScanView) -> object:
 
 
 def _scan_wait_status_line(view: ScanView) -> str:
+    if view.reextracting:
+        return t("flow.scan_reextracting")
     if view.phase == "deciding":
         return t("flow.scan_deciding")
     if view.phase == "finalizing":
@@ -1430,9 +1434,9 @@ def _scan_wait_status_line(view: ScanView) -> str:
 def _scan_wait_status_card(view: ScanView) -> object:
     """One live region for wait progress. Spinner lives here only."""
 
-    waiting = view.phase in {"finalizing", "deciding"}
+    waiting = view.reextracting or view.phase in {"finalizing", "deciding"}
     strong = _scan_wait_status_line(view)
-    micro = view.finalization_message or strong
+    micro = "" if view.reextracting else view.finalization_message or strong
     filled = _filled_fact_count(view.facts)
     percent = _wait_bar_percent(view)
     if waiting:
@@ -1440,7 +1444,7 @@ def _scan_wait_status_card(view: ScanView) -> object:
             Span(cls="flow-spinner", aria_hidden="true"),
             Div(
                 Strong(strong),
-                Span(micro, cls="flow-micro"),
+                Span(micro, cls="flow-micro") if micro else None,
             ),
             cls="flow-wait-now",
         )

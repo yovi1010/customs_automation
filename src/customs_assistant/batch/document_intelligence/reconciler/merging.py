@@ -1177,7 +1177,17 @@ class ReconcilerMergingMixin:
                     value=proof.value,
                     role=source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
                 )
-                if DocumentEvidenceUse.ORIGIN not in uses:
+                embedded_declaration = (
+                    source_document_type in {
+                        DocumentType.PACKING_LIST, DocumentType.CERTIFICATE_OF_ANALYSIS,
+                        DocumentType.CERTIFICATE_OF_QUALITY, DocumentType.INSPECTION_CERTIFICATE,
+                    }
+                    and source_roles_by_document.get(source_key) != DocumentRole.IGNORE
+                    and proof.evidence_type in {"statement_on_origin", "origin_declaration", "exporter_authorization", "rex"}
+                    and any(candidate.evidence_type in {"statement_on_origin", "origin_declaration"}
+                            for candidate in origin.proofs)
+                )
+                if DocumentEvidenceUse.ORIGIN not in uses and not embedded_declaration:
                     continue
                 key = (
                     proof.evidence_type,
@@ -1186,7 +1196,10 @@ class ReconcilerMergingMixin:
                 )
                 if key in proof_keys:
                     continue
-                evidence.proofs.append(proof.model_copy(deep=True))
+                retained = proof.model_copy(deep=True)
+                if embedded_declaration:
+                    retained.status = "needs_review"
+                evidence.proofs.append(retained)
                 proof_keys.add(key)
             if (
                 evidence.claimed_origin is None
@@ -1247,7 +1260,7 @@ class ReconcilerMergingMixin:
 
         if not document_reference:
             return ""
-        return document_reference.split(" field=", 1)[0].split("#pages=", 1)[0].strip()
+        return document_reference.split(" field=", 1)[0].strip()
 
     def _merge_transport_evidence(
         self,
@@ -1479,6 +1492,7 @@ class ReconcilerMergingMixin:
             DocumentType.PACKING_LIST,
             DocumentType.TRANSPORT_DOCUMENT,
             DocumentType.BILL_OF_LADING,
+            DocumentType.SEA_WAYBILL,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
         }
@@ -4108,6 +4122,10 @@ class ReconcilerMergingMixin:
                     field_name,
                     authorized,
                 )
+        for row in declaration_facts.packages.rows:
+            if not self._package_row_from_authorized_source(row, authorized):
+                if not any(existing.row_id == row.row_id for existing in declaration_facts.packages.review_only_rows):
+                    declaration_facts.packages.review_only_rows.append(row.model_copy(deep=True))
         declaration_facts.packages.rows = [
             row
             for row in declaration_facts.packages.rows

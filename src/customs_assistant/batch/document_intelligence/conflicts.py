@@ -12,6 +12,7 @@ from customs_assistant.batch.trade_dates import (
     TradeDocumentDateStatus,
     parse_trade_document_date,
 )
+from customs_assistant.core.countries import normalize_country_code as canonical_country_code
 
 if TYPE_CHECKING:
     from customs_assistant.core.models import CustomsMetadataValue
@@ -508,7 +509,7 @@ def normalize_country_code(value: str) -> str | None:
     """
 
     normalized = re.sub(r"[\s._/-]+", " ", value).strip(" ,.;:()").casefold()
-    return _COUNTRY_ALIASES.get(normalized)
+    return canonical_country_code(value) or _COUNTRY_ALIASES.get(normalized)
 
 
 def normalize_currency_code(value: str) -> str | None:
@@ -909,7 +910,7 @@ def _is_date_field(field_key: str) -> bool:
 def _is_country_field(field_key: str) -> bool:
     """Return whether a field should use country-code normalization."""
 
-    return "country" in field_key
+    return "country" in field_key or field_key == "origin.claimed_origin"
 
 
 def _is_currency_field(field_key: str) -> bool:

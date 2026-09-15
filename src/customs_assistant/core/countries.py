@@ -98,7 +98,7 @@ _COUNTRIES: Final[tuple[CountryReference, ...]] = (
     CountryReference(code="MD", name="Moldova", aliases=("Молдова",)),
     CountryReference(code="ME", name="Montenegro", aliases=("Черна гора",)),  # noqa: RUF001
     CountryReference(code="MK", name="North Macedonia", aliases=("Северна Македония",)),
-    CountryReference(code="MX", name="Mexico", aliases=("Мексико",)),
+    CountryReference(code="MX", name="Mexico", aliases=("Mexican", "Мексико",)),
     CountryReference(code="MY", name="Malaysia", aliases=("Малайзия",)),
     CountryReference(code="NL", name="Netherlands", aliases=("The Netherlands", "Holland", "Нидерландия", "Холандия")),
     CountryReference(code="NO", name="Norway", aliases=("Norwegian", "Норвегия")),
@@ -183,6 +183,11 @@ def resolve_country_reference(value: str | None) -> CountryReference | None:
     raw_value = (value or "").strip()
     if not raw_value:
         return None
+
+    eu_member = re.fullmatch(r"(?:EU|European Union)\s*\(([^()]+)\)", raw_value, re.IGNORECASE)
+    if eu_member:
+        member = resolve_country_reference(eu_member.group(1))
+        return member if member and member.code in EU_MEMBER_COUNTRY_CODES else None
 
     upper_value = raw_value.upper()
     if upper_value in _COUNTRY_BY_CODE and (

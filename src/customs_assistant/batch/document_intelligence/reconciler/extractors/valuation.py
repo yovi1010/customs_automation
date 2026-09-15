@@ -378,6 +378,8 @@ class ValuationExtractorMixin:
         freight_aliases = group_aliases(applied_language_codes, "freight_signals")
         total_aliases = group_aliases(applied_language_codes, "total_labels")
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
+            if re.search(r"\b(?:cancell?ation|cancelled|canceled|penalt(?:y|ies)|if\s+cancel)\b", line, re.IGNORECASE):
+                continue
             is_freight_line = self._line_has_any_label(line, freight_aliases)
             is_freight_total_line = (
                 document_type == DocumentType.FREIGHT_INVOICE

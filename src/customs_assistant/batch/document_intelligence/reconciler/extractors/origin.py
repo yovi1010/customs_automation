@@ -326,6 +326,19 @@ class OriginExtractorMixin:
                     )
 
         collapsed = re.sub(r"\s+", " ", normalized_text)
+        # Product-origin sentences place the country before "origin", or after
+        # "produced in". Do not infer origin from an issuer or supplier address.
+        for pattern in (
+            r"\b(?:products|goods)\b[^.;]{0,180}?\b(?:are|is)\s+of\s+([\w'’\s()-]{2,65}?)\s+(?:preferential\s+)?origin\b",
+            r"\b(?:products|goods)\b[^.;]{0,100}?\b(?:produced|manufactured|made)\s+in\s+([\w'’\s()-]{2,65}?)(?=\s+and\s+(?:that|they|the)\b|[.;]|$)",
+        ):
+            for match in re.finditer(pattern, normalized_text, re.IGNORECASE):
+                country = normalize_country_code(" ".join(match.group(1).split()))
+                if country:
+                    self._record_claimed_origin_candidate(
+                        evidence, country, filename=filename, source_type=source_type,
+                        line=match.group(0), line_number=normalized_text.count("\n", 0, match.start()) + 1,
+                    )
         self._append_typed_origin_proofs(
             evidence,
             collapsed,
@@ -475,6 +488,18 @@ class OriginExtractorMixin:
                 fact.key,
                 value=fact.value,
             )
+            # An origin declaration may be printed on a packing list or a
+            # technical certificate. Its host document is not itself proof.
+            if (
+                attr_name == "claimed_origin"
+                and any(proof.evidence_type in {"statement_on_origin", "origin_declaration"}
+                        for proof in evidence.proofs)
+                and document_type in {
+                    DocumentType.PACKING_LIST, DocumentType.CERTIFICATE_OF_ANALYSIS,
+                    DocumentType.CERTIFICATE_OF_QUALITY, DocumentType.INSPECTION_CERTIFICATE,
+                }
+            ):
+                continue
             if DocumentEvidenceUse.ORIGIN in uses:
                 continue
             if (

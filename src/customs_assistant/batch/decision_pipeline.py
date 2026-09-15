@@ -255,7 +255,9 @@ class BatchDecisionPipelineResult(BaseModel):
 def _is_expected_domain_failure(error: Exception) -> bool:
     """Return whether a domain exception is safe to convert into review work."""
 
-    return isinstance(error, _EXPECTED_DOMAIN_FAILURE_TYPES)
+    from customs_assistant.core.provider_failures import provider_failure_metadata
+
+    return isinstance(error, _EXPECTED_DOMAIN_FAILURE_TYPES) or provider_failure_metadata(error) is not None
 
 
 def _domain_failure_from_exception(
@@ -268,7 +270,12 @@ def _domain_failure_from_exception(
 ) -> DomainFailureOutcome:
     """Build a safe failure record without retaining provider text or payloads."""
 
-    if isinstance(error, (TimeoutError, TimeoutException)):
+    from customs_assistant.core.provider_failures import provider_failure_metadata
+
+    provider_failure = provider_failure_metadata(error)
+    if provider_failure is not None:
+        suffix, retryable = provider_failure.category, provider_failure.retryable
+    elif isinstance(error, (TimeoutError, TimeoutException)):
         suffix, retryable = "timeout", True
     elif isinstance(error, (ConnectionError, NetworkError)):
         suffix, retryable = "provider_unavailable", True
@@ -282,7 +289,18 @@ def _domain_failure_from_exception(
         domain=domain,
         code=f"{domain.value}.{suffix}",
         retryable=retryable,
-        safe_message=_DOMAIN_FAILURE_MESSAGES[domain],
+        safe_message=(
+            f"{domain.value.title()} could not complete because the provider reports a monthly spending cap exceeded "
+            f"({provider_failure.provider}, HTTP {provider_failure.http_status}). "
+            "Review the provider project's spending cap and billing before retrying."
+            if provider_failure and provider_failure.category == "spending_cap_exceeded" else
+            f"{domain.value.title()} could not complete because of provider availability "
+            f"({provider_failure.provider}, HTTP {provider_failure.http_status}). "
+            "Resolve provider access or capacity before retrying."
+            if provider_failure else _DOMAIN_FAILURE_MESSAGES[domain]
+        ),
+        provider=provider_failure.provider if provider_failure else None,
+        http_status=provider_failure.http_status if provider_failure else None,
         stage=f"decision_pipeline.{domain.value}",
         source_snapshot_id=getattr(snapshot, "snapshot_id", None),
         source_snapshot_sha256=getattr(snapshot, "content_sha256", None),
@@ -1447,8 +1465,8 @@ class BatchDecisionPipeline:
         item.valuation_correlation_id = result.correlation_id
         item.valuation_cascade_review = valuation_line.cascade_review
         apply_pending_freight_review_to_item(item, job)
-        item.invoice_value = float(valuation_line.valuation_input.base_price)
-        item.currency = valuation_line.valuation_input.currency
+        # The worksheet owns the adjusted valuation base. Preserve the reviewed
+        # goods amount and currency, including when a credit changes the payable.
         item.valuation_review_required_assumptions = list(valuation_line.valuation_input.review_required_assumptions)
         if self.regulatory_context_extractor is not None:
             item.regulatory_warnings, item.regulatory_citations = self.regulatory_context_extractor(

@@ -1,5 +1,17 @@
 {
     "flow": {
+        "scan_reextracting": "Updating facts after document type confirmation…",
+        "taric_lookup_failed": "The TARIC measures and duty-rate lookup failed. The duty rate remains unknown; existing classification candidates are preserved. Retry the TARIC lookup when the service is available.",
+        "classification_check_failed": "TARIC classification did not complete. Open the classification details to review the missing information or failed step before retrying.",
+        "origin_check_failed": "The origin assessment did not complete. Open the origin details to review the evidence and the failed step.",
+        "valuation_check_failed": "Customs valuation did not complete. Open the valuation details to review the missing inputs or failed step.",
+        "provider_failure": "The AI service could not complete this check. Review provider access, billing and request limits before retrying. Your document data is saved.",
+        "provider_spending_cap": "The AI provider reports that the monthly spending cap has been exceeded. Review the project spending cap and billing before retrying. Your document data is saved.",
+        "domain_failure": "A required check could not complete. Review the source data and retry the check.",
+        "provider_domain_classification": "TARIC classification",
+        "provider_domain_origin": "Origin assessment",
+        "provider_domain_valuation": "Valuation",
+        "provider_domain_calculation": "Declaration check",
         "taric_confidence_reasoning": "Confidence and uncertainty",
         "taric_bti_references": "BTI references",
         "taric_ecj_references": "Court decisions",
@@ -640,7 +652,10 @@
         "scan_evidence_not_checked": "Evidence extraction has not been verified for this type.",
         "scan_evidence_empty": "No relevant facts extracted — review the document or retry extraction.",
         "scan_evidence_failed": "Extraction failed — review the document or retry.",
-        "scan_evidence_extracted": "Facts extracted; evidence eligibility and product linkage are reviewed separately."
+        "scan_evidence_extracted": "Facts extracted; evidence eligibility and product linkage are reviewed separately.",
+        "draft_invoice_allocation": "A changed invoice total is distributed proportionally across the goods lines. You can also edit each line separately.",
+        "draft_invoice_manual_hint": "Edit either amount and save. Your manual correction takes precedence over the extracted amount.",
+        "draft_fx_manual_hint": "The exchange rate is unavailable. You can save either amount manually; linking the currencies requires a rate."
     },
     "nav": {
         "home": "Home",
@@ -1169,6 +1184,8 @@
         "no_data": "No duty calculation data available."
     },
     "batch": {
+        "review_issue_primary_selection_consequence": "The selected primary invoice still needs its document type and eligibility confirmed.",
+        "review_issue_primary_selection_action": "Return to Documents, review the indicated invoice pages, confirm the document type, and select the primary goods invoice.",
         "packet_approval_blockers": "Approval blockers",
         "packet_approval_gate": "Packet approval gate",
         "packet_approval_not_checked": "Material checks have not run for this revision. Approval remains blocked.",

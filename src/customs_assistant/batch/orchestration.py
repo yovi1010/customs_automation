@@ -817,6 +817,40 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
 
         return True
 
+    def save_draft_values(self, job: BatchJob, *, expected_job: BatchJob) -> bool:
+        """Atomically replace reviewed draft values across all invoice lines."""
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job.job_id, job.owner_id, job.tenant_id),
+            ).fetchone()
+            if row is None:
+                raise PermissionError("batch job is not accessible")
+            persisted = BatchJob.model_validate_json(row["payload"])
+            if (persisted.items != expected_job.items
+                    or persisted.regulatory_context != expected_job.regulatory_context
+                    or persisted.regulatory_effective_date != expected_job.regulatory_effective_date
+                    or persisted.packet_snapshot_ledger != expected_job.packet_snapshot_ledger):
+                return False
+            if len(persisted.items) != len(job.items) or any(
+                not _same_processed_source(before, after)
+                or (before.source_line_id, before.line_id, before.line_number) != (after.source_line_id, after.line_id, after.line_number)
+                for before, after in zip(persisted.items, job.items)
+            ):
+                raise ValueError("batch item identity changed")
+            for before, after in zip(persisted.items, job.items):
+                before.draft_valuation_state = after.draft_valuation_state
+                before.draft_valuation_override_records = after.draft_valuation_override_records
+                before.customs_value = after.customs_value
+                before.duty_amount = after.duty_amount
+                before.user_edited = after.user_edited
+            c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (persisted.model_dump_json(exclude_none=False), _iso(_now()), job.job_id, job.owner_id, job.tenant_id),
+            )
+        return True
+
     def clear_unprotected(self) -> int:
         removed = 0
         for job_id in list(self):
@@ -1317,6 +1351,14 @@ def _apply_manual_draft_override_values(
     }
     if draft_records:
         updates["draft_valuation_state"] = prior.draft_valuation_state
+    if field_paths & {
+        "draft_valuation_state.invoice_amount", "draft_valuation_state.invoice_eur",
+    }:
+        # A worker can still carry values calculated before the invoice edit.
+        # Preserve the persisted invalidation, or a later explicit filing edit.
+        updates["customs_value"] = prior.customs_value
+        updates["duty_amount"] = prior.duty_amount
+        updates["duty_amount_override"] = prior.duty_amount_override
     if "origin_country" in field_paths:
         updates["origin_country"] = prior.origin_country
     if "taric_code" in field_paths:

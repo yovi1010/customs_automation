@@ -186,6 +186,7 @@ from app.state import assistant, batch_processor
 from app.uploads import UploadValidationError, ValidatedUpload, validate_upload
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
+    DocumentRecord,
     DocumentInput,
     DocumentObjectExtractionAgent,
     DocumentPageSegment,  # noqa: F401 - compatibility export for tests/adapters
@@ -3785,12 +3786,16 @@ def _segment_review_fields_for_file(
     fields: dict[str, object] = {
         key: value
         for key, value in review_state.get(file_id, {}).items()
-        if key.startswith("field_segment_")
+        if key.startswith("field_segment_") or key in {
+            "field_document_type", "field_document_role", "field_document_review_confirmed",
+        }
     }
     active_file_id = _active_document_id_from_form(form)
     if active_file_id == file_id:
         for key in form.keys():
-            if str(key).startswith("field_segment_"):
+            if str(key).startswith("field_segment_") or key in {
+                "field_document_type", "field_document_role", "field_document_review_confirmed",
+            }:
                 fields[str(key)] = form[key]
     if _review_confirmation_truthy(
         review_state.get(file_id, {}).get("field_document_review_confirmed")
@@ -3848,12 +3853,25 @@ def _active_text_overrides_page_cache(
     if file_id != active_file_id or not normalized_text:
         return False
     cached_text = _cached_page_text_for_compare(page_texts, page_results)
-    return bool(cached_text and cached_text != normalized_text)
+    return bool(cached_text and not _review_text_equivalent(cached_text, normalized_text))
+
+
+def _review_text_equivalent(previous: str, submitted: str) -> bool:
+    """Compare review text without treating blank page separators as edits."""
+    def lines(text: str) -> list[str]:
+        return [line.strip() for line in normalize_ocr_review_text(text).splitlines() if line.strip()]
+
+    return lines(previous) == lines(submitted)
 
 
 def _persist_review_override_page_cache(file_id: int, text: str) -> None:
     """Persist reviewer-corrected OCR into the page-result cache."""
 
+    cached = _cached_page_text_for_compare(
+        _ocr_page_text_cache.get(file_id, []), _ocr_page_result_cache.get(file_id, [])
+    )
+    if cached and _review_text_equivalent(cached, text):
+        return
     _ocr_page_text_cache.pop(file_id, None)
     _ocr_page_result_cache[file_id] = [_review_override_page_result(text)]
     prior = _ocr_layout_artifact_cache.get(file_id)
@@ -3982,11 +4000,21 @@ def _segment_inputs_from_verified_context(
                 _inputs_with_reviewed_goods(segment_inputs, file_review_fields)
             )
             continue
+        confirmed_type = _document_type_from_review_value(str(file_review_fields.get("field_document_type") or ""))
+        confirmed_role = _document_role_from_review_value(str(file_review_fields.get("field_document_role") or ""))
+        reviewer_confirmed = (
+            _review_confirmation_truthy(file_review_fields.get("field_document_review_confirmed"))
+            and confirmed_type not in {None, DocumentType.UNKNOWN}
+        )
         document_input = DocumentInput(
             filename=str(file_record["filename"]),
             text=text,
             file_id=file_id,
-            is_primary=False,
+            is_primary=(reviewer_confirmed and confirmed_type == DocumentType.COMMERCIAL_INVOICE
+                        and confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE),
+            confirmed_document_type=confirmed_type if reviewer_confirmed else None,
+            confirmed_role=confirmed_role if reviewer_confirmed else None,
+            reviewer_confirmed=reviewer_confirmed,
             tentative_primary=bool(file_record.get("is_primary")),
             primary_selection_intent=bool(file_record.get("is_primary")),
             source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
@@ -7083,13 +7111,47 @@ def _flow_file_type_override(
     return None
 
 
+def _logical_extraction_targets(
+    bundle: DocumentBundle, *, file_id: int | None, filename: str, text: str,
+) -> list[tuple[DocumentRecord | None, str]]:
+    """Scope extraction to retained source pages, never to neighboring documents."""
+    named_records = [record for record in bundle.documents
+                     if record.filename == filename or record.parent_filename == filename]
+    records = [record for record in bundle.documents
+               if file_id is not None and record.source_file_id == file_id]
+    if not records:
+        # Names are only a legacy fallback. Distinct uploads can have the same
+        # basename, and another upload's page cache must never supply evidence.
+        identified = {record.source_file_id for record in named_records
+                      if record.source_file_id is not None}
+        if identified and (file_id is not None or len(identified) > 1):
+            return []
+        records = named_records
+    if not records:
+        return [(None, text)]
+    pages = _ocr_page_text_cache.get(file_id, []) if file_id is not None else []
+    targets = []
+    for record in records:
+        if record.page_range and pages:
+            scoped_text = "\n\n".join(pages[number - 1] for number in record.page_range
+                                        if 0 < number <= len(pages))
+            if any(number < 1 or number > len(pages) for number in record.page_range):
+                scoped_text = ""
+        elif len(records) == 1:
+            scoped_text = text
+        else:
+            scoped_text = ""  # Missing page evidence must remain unchecked.
+        targets.append((record, scoped_text))
+    return targets
+
+
 async def _enrich_finalized_shipment_bundle(
     request: _ConfirmedBatchFinalizationRequest,
     *,
     active_file_id: int | None,
     shipment_bundle: DocumentBundle,
 ) -> DocumentBundle:
-    """Run schema extraction against every uploaded file in the packet."""
+    """Run schema extraction against each logical document in the packet."""
 
     files = list(request.files)
     agent = DocumentObjectExtractionAgent()
@@ -7128,8 +7190,6 @@ async def _enrich_finalized_shipment_bundle(
                 ):
                     continue
                 enriched.schema_extraction_results.append(result)
-        if agent.has_completed_extraction_run(enriched, filename=filename):
-            continue
         file_dict = {
             "id": file_id if file_id is not None else 0,
             "filename": filename,
@@ -7156,18 +7216,30 @@ async def _enrich_finalized_shipment_bundle(
         layout_artifact = (
             _ocr_layout_artifact_cache.get(file_id) if file_id is not None else None
         )
-        enriched = await agent.enrich_bundle(
-            ocr_text=ocr_text,
-            base_bundle=enriched,
-            filename=filename,
-            source_type="authoritative_llm_schema_extraction",
-            document_type_override=document_type_override,
-            document_type_locked=document_type_locked,
-            language=get_lang(),
-            layout_artifact=layout_artifact,
-            user_primary_filename=user_primary_filename,
-        )
-        _publish_scan_fact_preview(request.job_id, enriched)
+        for record, scoped_text in _logical_extraction_targets(
+            enriched, file_id=file_id, filename=filename, text=ocr_text,
+        ):
+            target_filename = record.filename if record else filename
+            if not scoped_text.strip() or agent.has_completed_extraction_run(enriched, filename=target_filename):
+                continue
+            scoped_layout = layout_artifact
+            if record and record.page_range and layout_artifact is not None:
+                scoped_pages = [page for page in layout_artifact.pages if page.page_number in record.page_range]
+                scoped_layout = layout_artifact.model_copy(deep=True, update={
+                    "pages": scoped_pages, "normalized_text": scoped_text, "raw_provider_payload": {},
+                }) if scoped_pages else None
+            enriched = await agent.enrich_bundle(
+                ocr_text=scoped_text,
+                base_bundle=enriched,
+                filename=target_filename,
+                source_type="authoritative_llm_schema_extraction",
+                document_type_override=record.document_type if record else document_type_override,
+                document_type_locked=(record.reviewer_confirmed if record else document_type_locked),
+                language=get_lang(),
+                layout_artifact=scoped_layout,
+                user_primary_filename=user_primary_filename,
+            )
+            _publish_scan_fact_preview(request.job_id, enriched)
     # Repair only the extraction draft, before it is published for approval.
     for file_record in files:
         file_id = _batch_row_id(file_record)
@@ -7180,7 +7252,14 @@ async def _enrich_finalized_shipment_bundle(
             {"id": file_id if file_id is not None else 0, "filename": filename},
             active_file_id=active_file_id, active_ocr_text=request.ocr_text, ocr_cache=_ocr_cache,
         )
-        enriched = await agent.recover_technical_facts(bundle=enriched, filename=filename, cached_text=text, language=get_lang())
+        for record, scoped_text in _logical_extraction_targets(
+            enriched, file_id=file_id, filename=filename, text=text,
+        ):
+            if scoped_text.strip():
+                enriched = await agent.recover_technical_facts(
+                    bundle=enriched, filename=record.filename if record else filename,
+                    cached_text=scoped_text, language=get_lang(),
+                )
         if cached is not None:
             cached.technical_recovery_attempts = list(enriched.technical_recovery_attempts)
     return agent.record_unchecked_documents(enriched)
@@ -7763,11 +7842,28 @@ def _load_persisted_ocr_artifact(row: object) -> OcrLayoutArtifact | None:
                 and artifact.schema_version == reference.schema_version
                 and artifact.provider_config_version == _ocr_provider_config_version()
             ):
-                return artifact
-    return _ocr_layout_artifact_store.find_by_source_sha256(
+                return artifact if _ocr_artifact_covers_pdf(row, artifact) else None
+    artifact = _ocr_layout_artifact_store.find_by_source_sha256(
         source_hash,
         provider_config_version=_ocr_provider_config_version(),
     )
+    return artifact if artifact is not None and _ocr_artifact_covers_pdf(row, artifact) else None
+
+
+def _ocr_artifact_covers_pdf(row: object, artifact: OcrLayoutArtifact) -> bool:
+    """Reject legacy cache entries that demonstrably omit PDF source pages."""
+    from io import BytesIO
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
+    content = _batch_file_content(row)
+    if not content.startswith(b"%PDF-"):
+        return True
+    try:
+        count = len(PdfReader(BytesIO(content)).pages)
+    except (PdfReadError, ValueError, OSError):
+        return True  # Parsing/invalid-file handling remains with the OCR router.
+    return {page.page_number for page in artifact.pages} == set(range(1, count + 1))
 
 
 def _persist_ocr_artifact_reference(
@@ -7806,10 +7902,32 @@ def _rehydrate_ocr_preview_cache(
     """Populate file-ID caches from an immutable content-addressed OCR entry."""
 
     _ocr_cache[file_id] = entry.text
-    _ocr_page_text_cache[file_id] = list(entry.page_texts)
-    _ocr_page_result_cache[file_id] = [
-        page.model_copy(deep=True) for page in entry.page_results
-    ]
+    page_texts = list(entry.page_texts)
+    page_results = [page.model_copy(deep=True) for page in entry.page_results]
+    if not page_texts and entry.layout_artifact is not None:
+        artifact = entry.layout_artifact
+        separated_text = artifact.normalized_text.split("\f")
+        layouts = sorted(artifact.pages, key=lambda page: page.page_number)
+        for page in layouts:
+            if len(separated_text) == len(layouts):
+                text = separated_text[page.page_number - 1]
+            else:
+                by_id = {block.block_id: block for block in page.blocks}
+                ordered = [by_id[key] for key in page.reading_order if key in by_id]
+                ordered.extend(block for block in page.blocks if block.block_id not in page.reading_order)
+                text = "\n".join(block.text for block in ordered if block.text)
+            while len(page_texts) < page.page_number:
+                page_texts.append("")
+            page_texts[page.page_number - 1] = text
+            if not entry.page_results:
+                page_results.append(OcrPageResult(
+                    page_number=page.page_number, text=text,
+                    source=artifact.source or page.source_provider,
+                    quality_score=page.confidence,
+                    debug_metadata={"restored_from_layout_artifact": True},
+                ))
+    _ocr_page_text_cache[file_id] = page_texts
+    _ocr_page_result_cache[file_id] = page_results
     if entry.layout_artifact is not None:
         _ocr_layout_artifact_cache[file_id] = entry.layout_artifact.model_copy(
             deep=True
@@ -7927,7 +8045,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         await _triage_ocr_text_for_file(
             row,
             cached_preview.text,
-            list(cached_preview.page_texts) or None,
+            _ocr_page_text_cache.get(file_id) or None,
             session_id,
         )
         _raise_if_ocr_file_cancelled(file_id)
@@ -8699,7 +8817,7 @@ async def post(request, session):
     if active_file_id is not None:
         previous_text = _ocr_cache.get(active_file_id)
         _ocr_cache[active_file_id] = ocr_text
-        if previous_text is not None and previous_text != ocr_text:
+        if previous_text is not None and not _review_text_equivalent(previous_text, ocr_text):
             _persist_review_override_page_cache(active_file_id, ocr_text)
         _document_bundle_cache.pop(active_file_id, None)
         _document_enrichment_complete_ids.discard(active_file_id)

@@ -98,7 +98,7 @@ class PartyFactExtractorMixin:
                 suffix = re.sub(r"^\s*\([^)]*\)", "", line[match.end():]).strip(" :|")
                 values: list[str] = [suffix] if suffix and not party_evidence_rejection(suffix) else []
                 for following in lines[index + 1:index + 7]:
-                    if re.match(r"^\d{1,2}[.):]?\s+(?:place|consignee?s?|receiver|sender|documents?|carrier|method|number|absender|empf[aä]nger|g[öo]nderen|al[ıi]c[ıi]|teslim|ort|lieu)\b", following, re.I):
+                    if re.match(r"^\d{1,2}[.):]?\s+(?:place|consignee?s?|receiver|sender|documents?|carrier|method|number|absender|empf[aä]nger|g[öo]nderen|alacak|al[ıi]c[ıi]|teslim|ort|lieu)\b", following, re.I):
                         break
                     if not following or "(Name" in following or "(İsim" in following:
                         continue

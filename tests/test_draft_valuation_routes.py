@@ -189,7 +189,7 @@ def test_fx_retry_updates_open_value_sheet(draft_client):
     doc = BeautifulSoup(response.text, "html.parser")
     sheet = doc.select_one('#flow-sheet[hx-swap-oob="outerHTML"]')
     assert sheet is not None
-    assert "EUR 17 820.00" in sheet.text
+    assert sheet.select_one('input[name="invoice_eur"]')['value'] == "17820.00"
     assert not sheet.select_one('button[type="submit"][disabled]')
 
 

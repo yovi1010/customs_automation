@@ -3417,6 +3417,9 @@ class GoodsExtractorMixin:
         lowered = header.casefold()
         aliases = {"unit price", "stueckpreis", "stückpreis", "einzelpreis", "цена"}
         aliases.update(alias.casefold() for alias in line_item_aliases(language_codes, "unit_price"))
+        specific_counts = [lowered.count(alias) for alias in aliases if alias not in {"price", "цена"} and alias in lowered]
+        if specific_counts:
+            return max(specific_counts)
         counts = [lowered.count(alias) for alias in aliases if alias]
         return max(counts, default=0)
 
@@ -4570,6 +4573,8 @@ class GoodsExtractorMixin:
         if looks_like_money_only_text(description):
             return True
         if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
+            return True
+        if re.match(r"^net[\s-]+price(?:\s*[:\-]?\s*(?:\d|[A-Z]{3}\b)|\s*$)", gate_description, re.IGNORECASE):
             return True
         if re.match(r"^only\s+.+\b(?:eur|euro|usd|gbp|cad|try)\b", lowered):
             return True

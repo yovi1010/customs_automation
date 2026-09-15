@@ -1257,6 +1257,7 @@ class BatchJob(BaseModel):
     processed_items: int = 0
     items: list[ProcessedLineItem] = Field(default_factory=list)
     error: str | None = None
+    packet_finalization_history: list[PacketFinalizationProgress] = Field(default_factory=list)
     packet_finalization: PacketFinalizationProgress = Field(
         default_factory=PacketFinalizationProgress
     )

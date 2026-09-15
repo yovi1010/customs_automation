@@ -587,7 +587,7 @@ def test_pin_user_primary_keeps_one_primary_file() -> None:
     assert pinned is records[0]
     assert records[0].role is DocumentRole.PRIMARY_GOODS_INVOICE
     assert records[1].role is DocumentRole.SUPPORTING_VALUATION
-    assert records[1].document_type is DocumentType.SERVICE_INVOICE
+    assert records[1].document_type is DocumentType.COMMERCIAL_INVOICE
     assert records[2].role is DocumentRole.SUPPORTING_TRANSPORT
 
 

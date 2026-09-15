@@ -280,7 +280,5 @@ def _set_role(record: DocumentRecord, role: DocumentRole) -> None:
 
 
 def _demote_extra_primary_invoice(record: DocumentRecord) -> None:
-    if record.document_type is DocumentType.COMMERCIAL_INVOICE:
-        record.document_type = DocumentType.SERVICE_INVOICE
     record.role = supporting_role_for_document_type(record.document_type)
     record.usable_for = document_evidence_uses(record.document_type, record.role)
