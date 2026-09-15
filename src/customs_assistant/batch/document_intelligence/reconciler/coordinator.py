@@ -2128,6 +2128,7 @@ class DocumentReconciler(
             extraction_run_traces=[
                 trace for child_bundle in child_bundles for trace in child_bundle.extraction_run_traces
             ],
+            technical_recovery_attempts=list({a.identity: a for child in child_bundles for a in child.technical_recovery_attempts}.values()),
             schema_extraction_results=self._merge_schema_extraction_results(
                 child_bundles,
             ),

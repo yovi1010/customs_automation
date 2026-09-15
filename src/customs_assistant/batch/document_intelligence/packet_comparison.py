@@ -757,6 +757,7 @@ def _goods_line_comparisons(
         ("description", "Description", "Описание"),
         ("quantity", "Quantity", "Количество"),
         ("unit", "Unit", "Мерна единица"),
+        ("unit_price_unit", "Unit price basis", "Мерна единица на цената"),
         ("unit_price", "Unit price", "Единична цена"),
         ("line_value", "Line value", "Стойност на реда"),
         ("currency", "Currency", "Валута"),
@@ -774,7 +775,7 @@ def _goods_line_comparisons(
                 for fact in line.facts()
                 if aliases.get(fact.key.rsplit(".", 1)[-1], fact.key.rsplit(".", 1)[-1]) == attribute
                 for o in _observations_from_declaration_fact(fact, line_id=line.line_id)]
-            if not observations:
+            if not observations and not (attribute == "unit_price_unit" and any(f.key == "goods.unit_price" for f in line.supporting_facts)):
                 continue
             numeric = attribute in {"quantity", "unit_price", "line_value", "package_count"}
             weight = attribute in {"net_mass", "gross_mass"}

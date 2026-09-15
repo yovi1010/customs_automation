@@ -49,8 +49,12 @@ _FILE_ID_FROM_DOCUMENT_RE = re.compile(r"^file-(?P<file_id>\d+)(?:-pages-.*)?$")
 def changed_scan_type_overrides(
     bundle: object | None,
     overlays: Mapping[str, str],
+    *, retry_document_ids: tuple[str, ...] = (),
 ) -> dict[str, str]:
     """Return document_id → type for overlays that differ from stored types.
+
+    Explicit retries may include unchanged, recognized types; they never run
+    implicitly during polling.
 
     Overlays left as ``unknown`` are skipped so unresolved files stay
     review-only until the reviewer picks a type.
@@ -76,6 +80,10 @@ def changed_scan_type_overrides(
         if document_id not in stored:
             continue
         changed[document_id] = next_type
+    for document_id in retry_document_ids:
+        next_type = overlays.get(document_id) or stored.get(document_id)
+        if document_id in stored and next_type not in {None, "", "unknown", "other"}:
+            changed[document_id] = next_type
     return changed
 
 
@@ -100,7 +108,8 @@ def source_file_id_for_document(bundle: object | None, document_id: str) -> int 
 def replace_packet_review_snapshot_preserving_reclassify(job: BatchJob) -> None:
     """Rebuild revision-zero snapshot after a Scan type re-extract.
 
-    Keeps ``RECLASSIFY_DOCUMENT`` overlays for audit. Drops stale Diffs value
+    Archives the old ledger and command log before rebuilding.
+    Keeps ``RECLASSIFY_DOCUMENT`` overlays active. Drops stale Diffs value
     picks because field options may have changed with the new bundle.
     """
 
@@ -123,6 +132,12 @@ def replace_packet_review_snapshot_preserving_reclassify(job: BatchJob) -> None:
         reviewed_ocr_draft=job.reviewed_ocr_draft,
         reviewed_ocr_rows=job.reviewed_ocr_rows,
     )
+    if job.packet_snapshot_ledger is not None:
+        from customs_assistant.batch.models import PacketReviewArchive
+        job.packet_review_history.append(PacketReviewArchive(
+            ledger=job.packet_snapshot_ledger.model_copy(deep=True),
+            command_log=job.packet_review_command_log.model_copy(deep=True) if job.packet_review_command_log else None,
+        ))
     job.packet_snapshot_ledger = ledger
     job.packet_review_command_log = command_log
     for command in reclassify:
@@ -290,7 +305,7 @@ def apply_diff_value_pick(
     """
 
     row_target = ["goods-line", *field_key.removeprefix("goods-line:").rsplit(":", 1)] if field_key.startswith("goods-line:") else []
-    row_attributes = {"description", "quantity", "unit", "unit_price", "line_value", "currency", "package_count", "net_mass", "gross_mass"}
+    row_attributes = {"description", "quantity", "unit", "unit_price", "unit_price_unit", "line_value", "currency", "package_count", "net_mass", "gross_mass"}
     if field_key not in COMPARISON_FIELD_KEYS and not (len(row_target) == 3 and row_target[2] in row_attributes):
         raise ValueError(f"Unsupported comparison field key: {field_key}")
     if not value.strip():

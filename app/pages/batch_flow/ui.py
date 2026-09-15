@@ -1,13 +1,13 @@
 """Shared UI primitives for the agentic 4-screen batch flow.
 
 Mirrors the ``docs/prototypes/batch-80-20.html`` prototype using DESIGN.md
-tokens: stepper, badges, banners, source cards, and the sticky footer bar.
+tokens: stepper, badges, banners, source cards, and the action footer.
 All user-facing text comes through the ``flow.*`` locale namespace.
 """
 
 from __future__ import annotations
 
-from fasthtml.common import Div, Span, Style
+from fasthtml.common import Div, Script, Span, Style
 
 from app.i18n import t
 
@@ -46,13 +46,15 @@ html:has(#flow-root) body {
   overflow: visible;
 }
 #flow-root > #flow-diffs-footer {
-  position: sticky;
-  bottom: 0;
-  z-index: 50;
-  background: #FFFFFF;
-  box-shadow: 0 -4px 6px -1px rgba(0,0,0,.04);
+  position: static;
+  z-index: 1;
+  background: transparent;
   flex: 0 0 auto;
   width: 100%;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 0 24px 24px;
+  box-sizing: border-box;
 }
 main:has(#flow-root) {
   max-width: none !important;
@@ -146,9 +148,9 @@ main:has(#flow-root) > #main-content {
 .flow-banner-warn .flow-banner-icon { color: #854D0E; }
 .flow-banner-err .flow-banner-icon { color: #991B1B; }
 .flow-banner-info .flow-banner-icon { color: #1E40AF; }
-.flow-drop { text-align: center; padding: 48px 24px; border: 1px dashed #CBD5E1; border-radius: 8px; background: #FFFFFF; cursor: pointer; }
+.flow-drop { position: relative; text-align: center; padding: 48px 24px; border: 1px dashed #CBD5E1; border-radius: 8px; background: #FFFFFF; cursor: pointer; }
 .flow-drop.is-dragover { border-color: #2563EB; background: #EFF6FF; }
-.flow-drop input[type=file] { display: none; }
+.flow-drop input[type=file] { display: block; position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; z-index: 2; cursor: pointer; }
 .flow-drop.is-compact { display: flex; align-items: center; justify-content: space-between; gap: 16px; text-align: left; padding: 12px 16px; }
 .flow-drop.is-compact h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .flow-drop.is-compact .flow-btn { margin-top: 0; }
@@ -254,7 +256,14 @@ table.flow-data td.flow-click:hover { background: #EFF6FF; }
 .flow-ledger-row.is-total { border-top: 1px solid #E2E8F0; margin-top: 4px; padding-top: 10px; font-weight: 600; color: #0F172A; }
 .flow-footer-bar { position: sticky; bottom: 0; flex: 0 0 auto; margin-top: auto; align-self: stretch; height: auto; min-height: 0; background: #FFFFFF; border-top: 1px solid #E2E8F0; padding: 8px 24px; display: flex; align-items: center; gap: 12px; z-index: 10; }
 .flow-footer-bar .flow-btn { height: 40px; min-height: 40px; margin: 0 !important; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; line-height: 1.2; white-space: nowrap; }
-#flow-root > #flow-diffs-footer .flow-footer-bar { position: static; z-index: 1; }
+#flow-root > #flow-diffs-footer .flow-footer-bar {
+  position: static;
+  z-index: 1;
+  justify-content: flex-end;
+  border: 1px solid #E2E8F0;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px 0 rgba(0,0,0,.05);
+}
 .flow-btn:disabled,
 .flow-btn[disabled] { pointer-events: none; }
 .flow-hint { font-size: 12px; color: #64748B; }
@@ -367,6 +376,7 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 .htmx-indicator { display: none; }
 .htmx-request.htmx-indicator, .htmx-request .htmx-indicator { display: flex; }
 .flow-busy { position: fixed; inset: 0; z-index: 1040; background: rgba(248,250,252,.78); align-items: center; justify-content: center; pointer-events: all; }
+#flow-draft-body[aria-busy=true]::before,
 .flow-busy::before,
 .flow-busy[aria-busy]::before,
 .flow-busy[aria-busy=true]::before,
@@ -624,6 +634,33 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
   font-size: 14px;
   line-height: 1.5;
   flex-shrink: 0;
+}
+#flow-draft-body .flow-processing-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border: 1px solid #BFDBFE;
+  border-radius: 8px;
+  background: #EFF6FF;
+  text-align: left;
+}
+#flow-draft-body .flow-processing-banner .flow-banner-icon { color: #2563EB; margin-top: 2px; }
+#flow-draft-body .flow-processing-title { color: #1E3A8A; font-size: 14px; font-weight: 600; line-height: 1.35; }
+#flow-draft-body .flow-processing-subtitle { margin-top: 2px; color: #475569; font-size: 12px; line-height: 1.5; }
+#flow-draft-body .flow-skeleton-cell {
+  display: inline-block;
+  height: 18px;
+  width: 80%;
+  border-radius: 4px;
+  background: #E2E8F0;
+  animation: flow-skeleton-pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes flow-skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) {
+  #flow-draft-body .flow-skeleton-cell,
+  #flow-draft-body .flow-spinner { animation: none; }
 }
 #flow-draft-body .flow-strip {
   display: grid;
@@ -1012,7 +1049,21 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 def flow_styles() -> object:
     """Return the scoped style block for flow pages."""
 
-    return Style(FLOW_CSS)
+    return (Style(FLOW_CSS), Script("""
+    (() => {
+      if (window.flowEscapeBound) return;
+      window.flowEscapeBound = true;
+      document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        const modal = document.querySelector('#flow-modal .flow-modal-back');
+        if (modal) { modal.remove(); event.preventDefault(); return; }
+        const close = document.querySelector('#flow-sheet.is-open [hx-get="/batch/flow/sheet/close"]');
+        if (close) { close.click(); event.preventDefault(); return; }
+        const header = document.querySelector('.flow-header-sheet.is-open .flow-header-close');
+        if (header) { header.click(); event.preventDefault(); }
+      });
+    })();
+    """))
 
 
 def flow_badge(label: str, tone: str = "muted") -> object:
@@ -1040,6 +1091,22 @@ def flow_banner(text: object, tone: str = "info") -> object:
         Span(text, cls="flow-banner-text"),
         cls=f"flow-banner flow-banner-{tone}",
         role="status",
+    )
+
+
+def flow_processing_banner(title: str, subtitle: str) -> object:
+    """Render the calm active state used while a draft is recalculated."""
+
+    return Div(
+        Span(cls="flow-banner-icon flow-spinner", aria_hidden="true"),
+        Div(
+            Div(title, cls="flow-processing-title"),
+            Div(subtitle, cls="flow-processing-subtitle"),
+            cls="flow-banner-text",
+        ),
+        cls="flow-processing-banner",
+        role="status",
+        aria_live="polite",
     )
 
 

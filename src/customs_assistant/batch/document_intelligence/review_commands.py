@@ -62,6 +62,7 @@ class ReviewedGoodsRow(_ReviewModel):
     quantity: ExactCustomsNumber | None = None
     unit: str | None = None
     unit_price: ExactCustomsNumber | None = None
+    unit_price_unit: str | None = None
     line_value: ExactCustomsNumber | None = None
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     origin_country: str | None = None

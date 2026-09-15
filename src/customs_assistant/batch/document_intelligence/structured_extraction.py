@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from customs_assistant.core.quantity_basis import priced_quantity, printed_price_unit
+
 import hashlib
 import json
 import logging
@@ -27,6 +29,7 @@ from customs_assistant.batch.document_intelligence.extraction_candidate_fusion i
 )
 from customs_assistant.batch.document_intelligence.extraction_candidates import (
     CANDIDATE_EXTRACTOR_PROFILE,
+    CANDIDATE_EXTRACTOR_PROFILES,
     CANDIDATE_RESPONSE_VERSION,
     CandidateChunkResponse,
     CandidateFieldValue,
@@ -1207,6 +1210,10 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             source_type=applied_source_type,
         )
+        price_basis = printed_price_unit("\n".join(self._layout_text_lines(artifact)))
+        for row in line_items:
+            if not row.unit_price_unit and price_basis:
+                row.unit_price_unit = price_basis
         fields, totals = self._layout_header_fields(
             artifact,
             filename=filename,
@@ -2104,6 +2111,62 @@ class DocumentObjectExtractionAgent:
 
         parts = [description, quantity_text, unit, unit_price_text, line_value_text]
         return " | ".join(part.strip() for part in parts if part.strip())
+
+    async def recover_technical_facts(
+        self,
+        *,
+        bundle: DocumentBundle,
+        filename: str,
+        cached_text: str,
+        language: str | None = None,
+        approved: bool = False,
+    ) -> DocumentBundle:
+        """Retry a linked technical schema once before packet approval.
+
+        Approved inputs are deliberately left untouched; callers must first use
+        the existing review revision/invalidation workflow to create a new draft.
+        """
+        from .technical_recovery import recovery_disposition
+        from .models import TechnicalRecoveryAttempt
+
+        if approved or not self.enabled:
+            return bundle
+        document = self._target_document_record(bundle, filename=filename)
+        if document is None or recovery_disposition(bundle, document, cached_text) != "extraction_failure":
+            return bundle
+        schema = get_review_schema(document.document_type)
+        attempt_id = hashlib.sha256(
+            (cached_text + schema.model_dump_json() + str(self.deployment_profile)).encode()
+        ).hexdigest()
+        if any(attempt.identity == attempt_id for attempt in bundle.technical_recovery_attempts):
+            return bundle
+        recovered = bundle.model_copy(deep=True)
+        attempt = TechnicalRecoveryAttempt(identity=attempt_id, source_document=filename)
+        recovered.technical_recovery_attempts.append(attempt)
+        try:
+            extraction = await self.extract(
+                ocr_text=cached_text, filename=filename, schema=schema, base_bundle=recovered, language=language
+            )
+            if extraction is None:
+                attempt.status = "failed"
+                return recovered
+            recovered, _ = self._apply_extraction_with_metrics(
+                base_bundle=recovered,
+                extraction=extraction,
+                filename=filename,
+                source_type="technical_schema_recovery",
+                schema=schema,
+                ocr_text=cached_text,
+            )
+            self._append_schema_extraction_result(recovered, extraction)
+            recovered.technical_recovery_attempts[-1].absent_fields = list(extraction.not_found_keys)
+            updated_document = self._target_document_record(recovered, filename=filename)
+            recovered.technical_recovery_attempts[-1].status = (
+                "recovered" if updated_document is not None and recovery_disposition(recovered, updated_document, cached_text) == "included" else "no_facts"
+            )
+        except Exception:
+            recovered.technical_recovery_attempts[-1].status = "failed"
+        return recovered
 
     async def enrich_bundle(
         self,
@@ -3175,7 +3238,7 @@ class DocumentObjectExtractionAgent:
             or layout_artifact is None
             or schema.document_type is not DocumentType.COMMERCIAL_INVOICE
             or schema_extraction.extractor_profile_version
-            != CANDIDATE_EXTRACTOR_PROFILE
+            not in CANDIDATE_EXTRACTOR_PROFILES
             or baseline.repair_attempts
         ):
             return bundle
@@ -3803,6 +3866,10 @@ class DocumentObjectExtractionAgent:
     ) -> SchemaExtractionResult:
         """Return a current value-plus-coverage result authored by the system."""
 
+        price_basis = printed_price_unit(ocr_text)
+        for row in extraction.line_items:
+            if not row.unit_price_unit and price_basis:
+                row.unit_price_unit = price_basis
         prior_coverage_for_replay = extraction.coverage.model_copy(deep=True)
         applied_document_id = document_id or (
             trace_builder.document_id
@@ -4088,6 +4155,7 @@ class DocumentObjectExtractionAgent:
                     unit=item.unit,
                     unit_price=item.unit_price,
                     exact_unit_price=item.exact_unit_price,
+                    unit_price_unit=item.unit_price_unit,
                     origin_country=item.origin_country,
                     source_document_type=schema.document_type,
                     confidence=item.confidence,
@@ -4247,15 +4315,15 @@ class DocumentObjectExtractionAgent:
                 return exact.value
             return Decimal(str(legacy))
 
-        return all(
-            abs(
-                exact_or_legacy(item.exact_quantity, item.quantity)
-                * exact_or_legacy(item.exact_unit_price, item.unit_price)
-                - exact_or_legacy(item.exact_line_value, item.line_value)
-            )
-            <= Decimal("0.01")
-            for item in applicable
-        )
+        checks: list[bool] = []
+        for item in applicable:
+            quantity = priced_quantity(exact_or_legacy(item.exact_quantity, item.quantity), item.unit, item.unit_price_unit)
+            if quantity is None:
+                return None
+            checks.append(abs(quantity * exact_or_legacy(item.exact_unit_price, item.unit_price)
+                              - exact_or_legacy(item.exact_line_value, item.line_value)) <= Decimal("0.01"))
+        return all(checks)
+
 
     @staticmethod
     def _schema_line_total_check(
@@ -4528,6 +4596,7 @@ class DocumentObjectExtractionAgent:
             unit=candidate.unit,
             unit_price=candidate.unit_price,
             exact_unit_price=candidate.exact_unit_price,
+            unit_price_unit=candidate.unit_price_unit,
             line_value=candidate.value,
             exact_line_value=candidate.exact_value,
             currency=candidate.currency,
@@ -5306,7 +5375,7 @@ class DocumentObjectExtractionAgent:
             if isinstance(extraction, StructuredDocumentExtraction)
             else extraction
         )
-        if schema_extraction.extractor_profile_version == CANDIDATE_EXTRACTOR_PROFILE:
+        if schema_extraction.extractor_profile_version in CANDIDATE_EXTRACTOR_PROFILES:
             bundle = base_bundle.model_copy(deep=True)
             self._append_schema_extraction_result(bundle, schema_extraction)
             self._apply_document_record(
@@ -6859,6 +6928,25 @@ Language instruction: {language_instruction}
             confidence=float(candidate.confidence),
             observation_ids=[observation_id],
         )
+        price_headers = [
+            header for header in evidence_pack.regions
+            if region.table_id and header.table_id == region.table_id
+            and header.page_number == region.page_number
+            and header.kind == EvidenceRegionKind.TABLE_HEADER
+            and printed_price_unit(header.text)
+        ]
+        header_basis = printed_price_unit("\n".join(header.text for header in price_headers))
+        price_basis = candidate.unit_price_unit or header_basis
+        basis_provenance = [
+            provenance.model_copy(update={
+                "field_path": "line_items.unit_price_unit",
+                "excerpt": header.text[:500],
+                "source_region": header.region_id,
+                "observation_ids": list(header.observation_ids),
+                "row_number": None,
+                "cell_ids": [],
+            }) for header in price_headers
+        ] if header_basis and (not candidate.unit_price_unit or candidate.unit_price_unit.casefold() == header_basis) else []
         return SchemaLineItem(
             candidate_id=build_extraction_candidate_id(
                 identity,
@@ -6870,6 +6958,7 @@ Language instruction: {language_instruction}
             quantity=self._candidate_decimal(candidate.quantity),
             unit=candidate.unit,
             unit_price=self._candidate_decimal(candidate.unit_price),
+            unit_price_unit=price_basis,
             line_value=self._candidate_decimal(candidate.line_value),
             currency=(candidate.currency or "").upper() or None,
             origin_country=candidate.origin_country,
@@ -6886,7 +6975,7 @@ Language instruction: {language_instruction}
             primary_form_indicators=list(candidate.primary_form_indicators),
             source_excerpt=candidate.source_excerpt or region.text,
             confidence=float(candidate.confidence),
-            source_provenance=[provenance],
+            source_provenance=[provenance, *basis_provenance],
             verification_status=FieldVerificationVerdict.NOT_CHECKED,
             requires_confirmation=True,
         )
@@ -7677,6 +7766,7 @@ OCR text:
                     unit=item.unit,
                     unit_price=item.unit_price,
                     exact_unit_price=getattr(item, "exact_unit_price", None),
+                    unit_price_unit=getattr(item, "unit_price_unit", None),
                     line_value=item.line_value,
                     exact_line_value=getattr(item, "exact_line_value", None),
                     currency=item.currency,
@@ -7730,6 +7820,10 @@ OCR text:
         """Validate field types, source excerpts, and invoice arithmetic."""
 
         valid = extraction.model_copy(deep=True)
+        price_basis = printed_price_unit(ocr_text)
+        for row in valid.line_items:
+            if not row.unit_price_unit and price_basis:
+                row.unit_price_unit = price_basis
         allowed_fields = {field.key: field for field in schema.fields}
         issues: list[SchemaValidationIssue] = []
         source_matcher = SourceAnchorMatcher(ocr_text)
@@ -9037,6 +9131,8 @@ OCR text:
 
         for item in line_items:
             unit = (item.unit or "").strip().casefold()
+            if item.unit_price_unit and item.unit_price_unit.casefold() != unit:
+                continue
             if unit not in {"mt", "t", "ton", "tons", "tonne", "tonnes"}:
                 continue
             quantity = self._exact_schema_number(item.exact_quantity, item.quantity)
@@ -9076,7 +9172,11 @@ OCR text:
             line_value = self._exact_schema_number(item.exact_line_value, item.line_value)
             if quantity is None or unit_price is None or line_value is None:
                 continue
-            expected = quantity * unit_price
+            converted = priced_quantity(quantity, item.unit, item.unit_price_unit)
+            if converted is None:
+                issues.append(SchemaValidationIssue(field_key="goods.unit_price_unit", message="Confirm compatible quantity and unit-price units.", severity="review_required", line_index=index, rule_id="invoice_arithmetic:price_basis_unknown"))
+                continue
+            expected = converted * unit_price
             if expected != line_value:
                 issues.append(
                     SchemaValidationIssue(
@@ -9855,6 +9955,7 @@ OCR text:
             unit=item.unit,
             unit_price=item.unit_price,
             exact_unit_price=item.exact_unit_price,
+            unit_price_unit=item.unit_price_unit,
             origin_country=item.origin_country,
             source_document_type=document_type,
             confidence=calibrated_confidence,
@@ -9888,6 +9989,7 @@ OCR text:
         field_specs: tuple[tuple[str, str, DeclarationFactCategory], ...] = (
             ("description", "goods.description", DeclarationFactCategory.GOODS),
             ("unit_price", "goods.unit_price", DeclarationFactCategory.GOODS),
+            ("unit_price_unit", "goods.unit_price_unit", DeclarationFactCategory.GOODS),
             ("origin_country", "goods.origin_country", DeclarationFactCategory.GOODS),
             ("document_hs_code", "goods.document_hs_code", DeclarationFactCategory.GOODS),
             ("trade_name", "goods.trade_name", DeclarationFactCategory.GOODS),

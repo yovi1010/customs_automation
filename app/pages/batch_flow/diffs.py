@@ -174,7 +174,13 @@ def _choice_row(
     )
 
 
-def _manual_value_form(job_id: str, field_item: object, *, compact: bool = False) -> object:
+def _manual_value_form(
+    job_id: str,
+    field_item: object,
+    *,
+    compact: bool = False,
+    expanded: bool = False,
+) -> object:
     """Submit an explicit correction through the existing audited pick route."""
     return Div(Details(
         Summary(t("flow.diffs_edit_value") if compact else t("flow.diffs_manual_action")),
@@ -189,6 +195,7 @@ def _manual_value_form(job_id: str, field_item: object, *, compact: bool = False
         ),
         P(t("flow.diffs_unresolved_note"), cls="flow-muted"),
         cls="flow-manual-value",
+        open=expanded,
     ), _decision_status(field_item))
 
 
@@ -230,7 +237,9 @@ def _conflict_card(job_id: str, field_item: object) -> object:
     return Div(
         Div(
             Strong(
-                _fill_flow_template("flow.diffs_confirm_title", field=label)
+                label
+                if reason == "invoice_arithmetic"
+                else _fill_flow_template("flow.diffs_confirm_title", field=label)
                 if singleton or role_review or source_review
                 else label,
                 cls="flow-conflict-title",
@@ -259,7 +268,11 @@ def _conflict_card(job_id: str, field_item: object) -> object:
             cls="flow-diff-option",
         ) for option in options),
         Div(*(_source_card(source) for source in sources if not options or not getattr(source, "option_id", "")), cls="flow-compare"),
-        _manual_value_form(job_id, field_item),
+        _manual_value_form(
+            job_id,
+            field_item,
+            expanded=reason == "invoice_arithmetic",
+        ),
         cls="flow-card",
         data_field_key=getattr(field_item, "field_key", ""),
         style="overflow:hidden",
@@ -335,7 +348,8 @@ def _amount_review_message(matrix: object) -> str:
 
 def _amount_notice(field: object, message: str, *, oob: bool = False) -> object:
     key = str(getattr(field, "field_key", ""))
-    affected = key == "invoice.total_amount" or (key.startswith("goods-line:") and key.endswith(":line_value"))
+    affected = (getattr(field, "review_reason", "") == "invoice_arithmetic"
+                and getattr(field, "requires_question", False))
     return Div(message if affected else "", id="flow-amount-notice-" + hashlib.sha256(key.encode()).hexdigest()[:16],
                cls="flow-amount-warning", role="status", **({"hx_swap_oob": "outerHTML"} if oob else {}))
 
@@ -674,7 +688,7 @@ def _diffs_footer_bar(
     total: int = 0,
     review_message: str = "",
 ) -> object:
-    """Sticky diffs footer with the To-draft control."""
+    """Compact Diffs action footer with the To-draft control."""
 
     button_attrs: dict[str, object] = {
         "type": "button",
@@ -704,11 +718,10 @@ def _diffs_footer_bar(
             )
             if total
             else t("flow.diffs_footer_hint"),
-            cls="flow-hint flow-footer-progress",
+            cls="visually-hidden",
+            role="status",
         ),
-        Span(review_message or (_fill_flow_template("flow.diffs_remaining_specific", count=len(unresolved), fields=", ".join(_field_label(f) for f in unresolved)) if unresolved else ""), cls="flow-hint", role="status"),
         Div(cls="flow-spacer"),
-        A(t("flow.diffs_resolve_mismatch") if review_message else t("flow.diffs_review_remaining"), href="#flow-diffs-questions", cls="flow-inline-action", onclick="var q=document.querySelector('#flow-diffs-questions');if(q){q.scrollIntoView({block:'center'});var e=q.querySelector('input,summary,button');if(e){e.focus({preventScroll:true})}}") if unresolved else None,
         A(
             t("flow.diffs_back"),
             href="/batch/flow/scan",
@@ -906,6 +919,7 @@ def render_flow_diffs_body(
                 Summary(t("flow.diffs_unchecked_title")),
                 P(t("flow.diffs_unchecked_note")),
                 _single_source_table(job_id, unchecked, _amount_review_message(matrix)),
+                id="flow-amount-fields",
                 cls="flow-card flow-pad",
             ) if unchecked else None,
             cls="flow-stack",

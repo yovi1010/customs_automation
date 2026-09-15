@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, Self, TypeAlias
 
 from pydantic import BaseModel, Field, computed_field, model_validator
 
+from customs_assistant.core.classification_evidence import EvidenceComparison, ProductProfile
 from customs_assistant.core.localization import localized_message
 
 if TYPE_CHECKING:
@@ -1332,10 +1333,13 @@ class LLMProvider(StrEnum):
 # ============================================================================
 
 
+
+
 class Item(BaseModel):
     """Product to be classified."""
 
     description: str
+    product_profile: ProductProfile = Field(default_factory=ProductProfile)
     material: str | None = None
     intended_use: str | None = None
     country_of_origin: str | None = None
@@ -1366,6 +1370,7 @@ class Alternative(BaseModel):
 class ClassificationResult(BaseModel):
     """Result of TARIC classification."""
 
+    evidence_comparison: EvidenceComparison | None = None
     taric_code: str = Field(..., description="10-digit TARIC code")
     taric_code_formatted: str = Field(..., description="Formatted: XXXX.XX.XX.XX")
     description: str = Field(..., description="Official code description")

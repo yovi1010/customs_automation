@@ -3,9 +3,7 @@
 from datetime import UTC, datetime
 
 import pytest
-from fasthtml.core import to_xml
 
-from app.components.batch_review_surface import render_packet_review_surface
 from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
@@ -237,33 +235,14 @@ def test_corrected_queue_conflict_does_not_block_decision_resume() -> None:
     assert "bundle_conflict:1" not in {item.issue_id for item in gate.blockers}
 
 
-def test_approval_control_names_canonical_decision_count_and_first_source_focus() -> None:
-    """The disabled control should expose actionable grouped blocker evidence."""
-
-    surface = build_packet_review_surface(_zero_row_set8_job())
-    html = to_xml(render_packet_review_surface(surface))
-
-    assert surface.can_approve is False
-    assert surface.approval_blockers
-    assert surface.decisions
-    assert f'data-approval-blocker-count="{len(surface.decisions)}"' in html
-    assert 'data-approval-blocker="' not in html
-    assert f'data-packet-decision="{surface.decisions[0].decision_id}"' in html
-    assert f'href="{surface.decisions[0].focus_href}"' in html
-    assert 'aria-disabled="true"' in html
-
-
 def test_missing_bundle_renders_not_checked_instead_of_ready() -> None:
     """No canonical material check may render as ready or issue-free."""
 
     job = _zero_row_set8_job().model_copy(update={"document_bundle": None})
     surface = build_packet_review_surface(job)
-    html = to_xml(render_packet_review_surface(surface))
 
     assert surface.readiness == "not_checked"
     assert surface.can_approve is False
-    assert "packet_material_validation_not_checked" in html
-    assert "Material approval checks passed" not in html
 
 
 @pytest.mark.parametrize(

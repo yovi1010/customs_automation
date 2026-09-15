@@ -1982,6 +1982,7 @@ class GoodsLineCandidate(BaseModel):
     unit: str | None = None
     unit_price: float | None = None
     exact_unit_price: ExactCustomsNumber | None = None
+    unit_price_unit: str | None = Field(default=None, description="Explicit price denominator, e.g. tonne for USD/tonne; separate from quantity unit.")
     origin_country: str | None = None
     source_document_type: DocumentType = DocumentType.UNKNOWN
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
@@ -2328,6 +2329,7 @@ class SchemaLineItem(BaseModel):
     unit: str | None = None
     unit_price: float | None = None
     exact_unit_price: ExactCustomsNumber | None = None
+    unit_price_unit: str | None = Field(default=None, description="Explicit price denominator, e.g. tonne for USD/tonne; separate from quantity unit.")
     line_value: float | None = None
     exact_line_value: ExactCustomsNumber | None = None
     currency: str | None = None
@@ -4286,6 +4288,7 @@ ExtractionRepairFieldKey = Literal[
     "quantity",
     "unit",
     "unit_price",
+    "unit_price_unit",
     "line_value",
     "currency",
     "origin_country",
@@ -4301,6 +4304,7 @@ class ExtractionRepairCandidatePayload(BaseModel):
     quantity: str | None = Field(default=None, max_length=500)
     unit: str | None = Field(default=None, max_length=500)
     unit_price: str | None = Field(default=None, max_length=500)
+    unit_price_unit: str | None = Field(default=None, max_length=500)
     line_value: str | None = Field(default=None, max_length=500)
     currency: str | None = Field(default=None, max_length=500)
     origin_country: str | None = Field(default=None, max_length=500)
@@ -4312,6 +4316,7 @@ class ExtractionRepairCandidatePayload(BaseModel):
         "quantity",
         "unit",
         "unit_price",
+        "unit_price_unit",
         "line_value",
         "currency",
         "origin_country",
@@ -6222,6 +6227,14 @@ class PrimaryInvoiceScope(BaseModel):
     included_segments: list[PrimaryInvoiceScopeSegment] = Field(default_factory=list)
 
 
+class TechnicalRecoveryAttempt(BaseModel):
+    """One bounded recovery attempt per content and extractor identity."""
+    identity: str
+    source_document: str
+    status: Literal["attempted", "recovered", "no_facts", "failed"] = "attempted"
+    absent_fields: list[str] = Field(default_factory=list)
+
+
 class DocumentBundle(BaseModel):
     """Reconciled document intelligence bundle used before customs processing.
 
@@ -6252,6 +6265,7 @@ class DocumentBundle(BaseModel):
         schema_extraction_results: Versioned value-plus-coverage artifacts.
     """
 
+    technical_recovery_attempts: list[TechnicalRecoveryAttempt] = Field(default_factory=list)
     bundle_id: str = ""
     documents: list[DocumentRecord] = Field(default_factory=list)
     document_links: list[DocumentLink] = Field(default_factory=list)

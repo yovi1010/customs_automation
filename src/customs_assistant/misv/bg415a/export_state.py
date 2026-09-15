@@ -215,6 +215,7 @@ class Bg415AExportJobState(Bg415AExportStateBaseModel):
     transport_reference: str | None = None
     acknowledgement_recorded: bool = False
     field_sources: dict[str, Bg415AFieldSourceRecord] = Field(default_factory=dict)
+    declaration_field_overrides: dict[str, str] = Field(default_factory=dict)
     setup_audit_commands: tuple[Bg415ASetupAuditCommand, ...] = ()
     source_references: tuple[str, ...] = Field(default_factory=tuple)
 

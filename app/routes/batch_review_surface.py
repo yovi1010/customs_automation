@@ -1,4 +1,4 @@
-"""Projection and command adapter for the packet-review work surface."""
+"""Shared evidence projection and audited command adapter for packet review."""
 
 from __future__ import annotations
 
@@ -971,7 +971,7 @@ def build_packet_review_surface(
     *,
     artifact_loader: Callable[[str], OcrLayoutArtifact] | None = None,
 ) -> PacketReviewSurface:
-    """Build a bounded UI projection without changing authoritative packet state."""
+    """Build a read-only evidence projection without changing packet state."""
 
     ledger = job.packet_snapshot_ledger
     if ledger is None or not ledger.snapshots:
@@ -1578,6 +1578,7 @@ def append_packet_review_command(
     quantity: str | None = None,
     unit: str | None = None,
     unit_price: str | None = None,
+    unit_price_unit: str | None = None,
     line_value: str | None = None,
     currency: str | None = None,
     origin_country: str | None = None,
@@ -1738,6 +1739,7 @@ def append_packet_review_command(
                         quantity=quantity,
                         unit=unit,
                         unit_price=unit_price,
+                        unit_price_unit=unit_price_unit,
                         line_value=line_value,
                         currency=currency,
                         origin_country=origin_country,
@@ -1793,6 +1795,7 @@ def append_packet_review_command(
                 quantity=quantity,
                 unit=unit,
                 unit_price=unit_price,
+                unit_price_unit=unit_price_unit,
                 line_value=line_value,
                 currency=currency,
                 origin_country=origin_country,
@@ -2185,6 +2188,7 @@ def _reviewed_goods_row_from_candidate(candidate: GoodsLineCandidate) -> Reviewe
         quantity=candidate.exact_quantity,
         unit=candidate.unit,
         unit_price=candidate.exact_unit_price,
+        unit_price_unit=candidate.unit_price_unit,
         line_value=candidate.exact_value,
         currency=candidate.currency or None,
         origin_country=candidate.origin_country,
@@ -2438,6 +2442,7 @@ def _updated_reviewed_goods_row(
     net_mass: str | None,
     gross_mass: str | None,
     clear_fields: tuple[str, ...] = (),
+    unit_price_unit: str | None = None,
 ) -> ReviewedGoodsRow:
     """Apply all editable grid fields to one immutable reviewed row."""
 
@@ -2465,6 +2470,7 @@ def _updated_reviewed_goods_row(
         "description": description.strip() if description is not None else row.description,
         "quantity": (_optional_reviewed_exact_number(quantity) if quantity is not None else row.quantity),
         "unit": (unit.strip() or None) if unit is not None else row.unit,
+        "unit_price_unit": unit_price_unit.strip() if unit_price_unit is not None else row.unit_price_unit,
         "unit_price": (
             _optional_reviewed_exact_number(unit_price, currency=normalized_currency)
             if unit_price is not None

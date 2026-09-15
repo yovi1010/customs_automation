@@ -2198,6 +2198,8 @@ class BatchProcessor:
         """Persist an item, optionally checking the lookup's original input state."""
 
         with self._lock:
+            from customs_assistant.batch.declaration_classification import synchronize_manual_classification
+            synchronize_manual_classification(job, item_index=item_index)
             if self.job_repository is not None:
                 return self.job_repository.save_item(
                     job, item_index=item_index, expected_item=expected_item,
@@ -2216,6 +2218,8 @@ class BatchProcessor:
                 persisted.items[item_index] = job.items[item_index].model_copy(deep=True)
             else:
                 self.jobs[job.job_id] = job
+            from customs_assistant.batch.declaration_classification import synchronize_manual_classification
+            synchronize_manual_classification(self.jobs[job.job_id], item_index=item_index)
             return True
 
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:

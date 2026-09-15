@@ -123,6 +123,8 @@ def build_work_in_progress_bg415a_xml(
                 if len(holder):
                     index = next((i for i, child in enumerate(shipment) if child.tag in before), len(shipment))
                     shipment.insert(index, holder[0])
+    from customs_assistant.misv.bg415a.declaration_edits import apply_declaration_edits
+    apply_declaration_edits(root, bg415a_export_state_for_job(job).declaration_field_overrides)
     xml_bytes = serialize_bg415a_root(root)
     return WorkInProgressBg415AXml(
         xml_bytes=xml_bytes,

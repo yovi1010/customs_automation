@@ -931,6 +931,7 @@ class ProcessedLineItem(BaseModel):
     candidate_duty_rate: float | None = None
     duty_taric_snapshot: DeclarationTaricEnrichment | None = None
     duty_lookup_failed: bool = False
+    duty_lookup_error_code: str | None = Field(default=None, description="Redacted TARIC transport or SOAP failure category.")
     duty_review_reason: str | None = None
     status: ItemStatus = ItemStatus.PENDING
     error_message: str | None = None
@@ -1083,6 +1084,15 @@ class ProcessedLineItem(BaseModel):
             True when no regulatory fields are required or all required fields are present.
         """
         return not self.missing_regulatory_review_fields()
+
+class PacketReviewArchive(BaseModel):
+    """Review decisions and approvals retained before explicit re-extraction."""
+
+    archived_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    reason: str = "document_reextraction"
+    ledger: PacketSnapshotLedger
+    command_log: PacketReviewCommandLog | None = None
+
 
 class DecisionOutputArchive(BaseModel):
     """Previous decision outputs retained only as revision-bound audit history."""
@@ -1291,6 +1301,7 @@ class BatchJob(BaseModel):
     packet_decision_trace: PacketDecisionTrace | None = None
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
+    packet_review_history: list[PacketReviewArchive] = Field(default_factory=list)
     packet_snapshot_ledger: PacketSnapshotLedger | None = None
     reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None
     reviewed_ocr_rows: tuple[ReviewedGoodsRow, ...] | None = None

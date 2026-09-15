@@ -499,18 +499,20 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
         ),
     )
 
-    # Every authoritative review action below goes through the same public
-    # command route used by the human review surface.
+    # Seed the audited review prerequisite through the shared command adapter.
+    # XML routes have no dependency on the retired extraction screen.
+    from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+
     for domain in ("classification", "origin", "valuation", "duty", "packet"):
         current = batch_processor.get_job(job.job_id, owner_id=job.owner_id, tenant_id=job.tenant_id)
         assert current is not None and current.packet_review_command_log is not None
-        response = client.post(
-            f"/batch/packet-review/{job.job_id}/commands",
-            data={"expected_revision": current.packet_review_command_log.revision,
-                  "command_type": "approve_domain", "target_id": domain,
-                  "reason": f"Reviewed {domain} evidence"},
+        revision = current.packet_review_command_log.revision
+        review_route.append_packet_review_command(
+            current, actor_id=job.owner_id, expected_revision=revision,
+            command_type=ReviewCommandType.APPROVE_DOMAIN, target_id=domain,
+            reason=f"Reviewed {domain} evidence",
         )
-        assert response.status_code == 200, response.text
+        batch_processor.save_reviewed_job(current, expected_revision=revision)
 
     setup_page = client.get(f"/batch/export/{job.job_id}/xml/setup")
     assert setup_page.status_code == 200

@@ -211,7 +211,7 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
         try:
             return BatchJob.model_validate_json(payload)
         except ValidationError as exc:
-            logger.warning("Persisted batch job is unreadable; skipping job_id=%s", job_id)
+            logger.debug("Persisted batch job is unreadable; skipping job_id=%s", job_id)
             raise UnreadableBatchJobError(job_id) from exc
 
     def __setitem__(self, key: str, value: BatchJob) -> None:
@@ -801,6 +801,8 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             items = [item.model_copy(deep=True) for item in persisted.items]
             items[item_index] = incoming_item.model_copy(deep=True)
             persisted.items = items
+            from customs_assistant.batch.declaration_classification import synchronize_manual_classification
+            synchronize_manual_classification(persisted, item_index=item_index)
             c.execute(
                 "UPDATE batch_jobs SET payload=?,updated_at=? "
                 "WHERE job_id=? AND owner_id=? AND tenant_id=?",

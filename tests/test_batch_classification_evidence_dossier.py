@@ -261,10 +261,9 @@ def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_no
     assert "CIF" not in context
     assert "A.TR" not in context
     assert "insurance" not in context.casefold()
-    # Supplier identity is classification-relevant (manufacturer specialisation);
-    # values, incoterms and origin documents stay out of the classification dossier.
+    # Supplier identity remains in the audit dossier but is omitted from product narrative.
     assert facts_by_type["supplier"].value == "ASLANKAYA KIMYA example address"
-    assert "Supplier/seller: ASLANKAYA KIMYA example address" in context
+    assert "Supplier/seller: ASLANKAYA KIMYA example address" not in context
     assert "Quantity: 22000 KG" in context
 
 
@@ -328,8 +327,9 @@ async def test_review_only_code_is_visible_but_does_not_auto_promote_selection()
         comparison.source_codes_considered
     )
     assert any("3401201000" in alternative for alternative in comparison.alternatives_considered)
-    assert any("3401201000" in rejected for rejected in comparison.rejected_facts)
-    assert any("3401209000" in fact for fact in comparison.accepted_facts)
+    assert not comparison.rejected_facts
+    assert comparison.selected_reasoning
+    assert not any(fact.startswith("3401209000:") for fact in comparison.accepted_facts)
     assert not any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
     approved = approve_declaration_classification(
         workbench,
@@ -453,7 +453,7 @@ def test_item_from_line_populates_material_use_sku_and_candidate_codes() -> None
     # Review-only document codes are not offered as CN-note candidates.
     assert item.candidate_codes == ["34012090"]
     assert "SKU / article number: SN-8020" in (item.additional_context or "")
-    assert "Supplier/seller: ASLANKAYA KIMYA example address" in (item.additional_context or "")
+    assert "Supplier/seller: ASLANKAYA KIMYA example address" not in (item.additional_context or "")
 
 
 def test_item_from_line_material_falls_back_to_family_and_polymer_type() -> None:
@@ -481,7 +481,7 @@ def test_item_from_line_material_falls_back_to_family_and_polymer_type() -> None
 
     assert item.material == "polyethylene (HDPE)"
     assert item.intended_use == "blow moulding"
-    assert "Other supporting documents (reviewer-routed): Datasheet.pdf: HDPE grade for blow moulding" in (
+    assert "Other supporting documents (reviewer-routed): Datasheet.pdf: HDPE grade for blow moulding" not in (
         item.additional_context or ""
     )
 

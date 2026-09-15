@@ -925,6 +925,7 @@ def _reviewed_row(
         description=_fact_value(line.description),
         quantity=_exact_number(line.quantity),
         unit=_fact_value(line.unit) or None,
+        unit_price_unit=_line_supporting_fact_value(line, "goods.unit_price_unit"),
         unit_price=_exact_number(
             next(
                 (fact for fact in line.supporting_facts if fact.key == "goods.unit_price"),
@@ -1038,6 +1039,7 @@ def _project_reviewed_line(
     supporting = [
         fact
         for fact in (original.supporting_facts if original is not None else ())
+        if not (fact.key == "goods.unit_price_unit" and row.unit_price_unit is not None)
         if fact.key
         not in {
             "goods.unit_price",
@@ -1056,6 +1058,9 @@ def _project_reviewed_line(
                 label="Unit price",
             )
         )
+    if row.unit_price_unit is not None:
+        supporting.append(_reviewed_fact(key="goods.unit_price_unit", value=row.unit_price_unit,
+                                        original=None, label="Unit price basis"))
     for row_field, fact_key, label, original_keys in (
         ("net_mass", "goods.net_mass", "Net mass", ("goods.net_mass", "package.net_weight")),
         ("gross_mass", "goods.gross_mass", "Gross mass", ("goods.gross_mass", "package.gross_weight")),

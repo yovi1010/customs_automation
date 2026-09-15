@@ -17,6 +17,7 @@ from urllib.parse import urljoin, urlparse
 
 import defusedxml.ElementTree as ET
 import httpx
+from defusedxml.common import DefusedXmlException
 
 from customs_assistant.core.config import get_config
 from customs_assistant.core.content.repository import (
@@ -136,6 +137,9 @@ class TaricFallbackReason(StrEnum):
     HTTP_5XX = "http_5xx"
     HTTP_ERROR = "http_error"
     REQUEST_ERROR = "request_error"
+    ACCESS_DENIED = "taric_access_denied"
+    SOAP_CLIENT_FAULT = "taric_soap_client_fault"
+    SOAP_SERVER_FAULT = "taric_soap_server_fault"
 
 
 class TaricDutyLookupOutcome(StrEnum):
@@ -363,12 +367,39 @@ def _is_taric_soap_xml_body(text: str) -> bool:
     )
 
 
+def _taric_response_fault(response: object) -> TaricFallbackReason | None:
+    """Classify gateway/SOAP failures without retaining sensitive response details."""
+    text = getattr(response, "text", "") or ""
+    if "<html" in text[:1200].casefold() and "access denied" in text.casefold():
+        return TaricFallbackReason.ACCESS_DENIED
+    try:
+        root = ET.fromstring(text)
+    except (ET.ParseError, ValueError, DefusedXmlException):
+        return None
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] != "Fault":
+            continue
+        codes = [
+            (child.text or "").strip().rsplit(":", 1)[-1].casefold()
+            for child in element.iter()
+            if child.tag.rsplit("}", 1)[-1] in {"faultcode", "Value"}
+        ]
+        if any(code in {"client", "sender"} for code in codes):
+            return TaricFallbackReason.SOAP_CLIENT_FAULT
+        return TaricFallbackReason.SOAP_SERVER_FAULT
+    return None
+
+
+def _taric_fault_retryable(fault: TaricFallbackReason | None) -> bool:
+    return fault not in {TaricFallbackReason.ACCESS_DENIED, TaricFallbackReason.SOAP_CLIENT_FAULT}
+
+
 def _is_successful_taric_soap_response(response: object) -> bool:
     """Return whether a TARIC HTTP response is 200 SOAP XML, not HTML."""
 
     status = getattr(response, "status_code", None)
     text = getattr(response, "text", "") or ""
-    return status == 200 and _is_taric_soap_xml_body(text)
+    return status == 200 and _is_taric_soap_xml_body(text) and _taric_response_fault(response) is None
 
 
 def _is_allowed_taric_redirect(url: str) -> bool:
@@ -639,8 +670,10 @@ class TaricDutyService:
                     )
 
                     if not _is_successful_taric_soap_response(response):
+                        fault = _taric_response_fault(response)
                         if (
-                            response.status_code != 200
+                            _taric_fault_retryable(fault)
+                            and response.status_code != 200
                             and _is_retryable_taric_status(response.status_code)
                             and attempt < max_retries - 1
                         ):
@@ -654,13 +687,17 @@ class TaricDutyService:
                             continue
                         logger.error(
                             "TARIC duty measure lookup failed after %s attempts: HTTP %s",
-                            max_retries,
+                            attempt + 1,
                             response.status_code,
                         )
                         return _failed_duty_measure_evaluation(
                             TaricDutyLookupOutcome.UPSTREAM_FAILURE,
-                            error_code="duty_measure_retry_exhausted",
+                            error_code=fault.value if fault else "duty_measure_retry_exhausted",
                             reviewer_question=(
+                                "The TARIC gateway denied access; the duty rate is unknown. Check service access before retrying."
+                                if fault == TaricFallbackReason.ACCESS_DENIED else
+                                "TARIC rejected the SOAP request; check the service contract before retrying."
+                                if fault == TaricFallbackReason.SOAP_CLIENT_FAULT else
                                 "Retry the official TARIC duty measure lookup before relying on duty status."
                             ),
                         )
@@ -828,6 +865,18 @@ class TaricDutyService:
                     )
                 )
 
+        lookup_error_code = measure_evaluation.lookup_error_code if measure_evaluation is not None else None
+        if not lookup_error_code and fallbacks:
+            fault_reasons = {
+                TaricFallbackReason.ACCESS_DENIED,
+                TaricFallbackReason.SOAP_CLIENT_FAULT,
+                TaricFallbackReason.SOAP_SERVER_FAULT,
+            }
+            lookup_error_code = (
+                fallbacks[0].reason.value
+                if fallbacks[0].reason in fault_reasons else "supplemental_lookup_failed"
+            )
+
         return DutyResult(
             rate=rate,
             warnings=warnings,
@@ -864,15 +913,7 @@ class TaricDutyService:
                     )
                 )
             ),
-            lookup_error_code=(
-                "supplemental_lookup_failed"
-                if fallbacks
-                else (
-                    measure_evaluation.lookup_error_code
-                    if measure_evaluation is not None
-                    else None
-                )
-            ),
+            lookup_error_code=lookup_error_code,
             fallbacks=fallbacks,
             source="eu_taric_soap",
             source_version=get_config().taric_version,
@@ -1243,7 +1284,8 @@ class TaricDutyService:
                 if _is_successful_taric_soap_response(response):
                     return response, None
 
-                if _is_retryable_taric_status(response.status_code) and attempt < max_attempts:
+                fault = _taric_response_fault(response)
+                if _taric_fault_retryable(fault) and _is_retryable_taric_status(response.status_code) and attempt < max_attempts:
                     logger.warning(
                         "TARIC SOAP %s returned HTTP %s (attempt %s/%s); retrying fallback-safe lookup",
                         lookup.value,
@@ -1254,7 +1296,7 @@ class TaricDutyService:
                     await asyncio.sleep(backoff_seconds * attempt)
                     continue
 
-                reason = (
+                reason = fault or (
                     TaricFallbackReason.HTTP_5XX
                     if response.status_code >= 500
                     else TaricFallbackReason.HTTP_ERROR
@@ -1270,7 +1312,7 @@ class TaricDutyService:
                     reason=reason,
                     attempts=attempt,
                     status_code=response.status_code,
-                    message=f"HTTP {response.status_code}",
+                    message=fault.value if fault else f"HTTP {response.status_code}",
                 )
 
         return None, TaricLookupFallback(
@@ -1496,10 +1538,11 @@ class TaricDutyService:
                 if _is_successful_taric_soap_response(response):
                     break
 
-                snippet = _safe_taric_response_snippet(response.text)
-                error = f"HTTP {response.status_code}"
+                fault = _taric_response_fault(response)
+                snippet = fault.value if fault else _safe_taric_response_snippet(response.text)
+                error = fault.value if fault else f"HTTP {response.status_code}"
                 warning = "TARIC declarability check is temporarily unavailable."
-                if _is_retryable_taric_status(response.status_code) and attempt < max_attempts:
+                if _taric_fault_retryable(fault) and _is_retryable_taric_status(response.status_code) and attempt < max_attempts:
                     logger.warning(
                         "TARIC declarability returned HTTP %s "
                         "(attempt %s/%s); retrying",

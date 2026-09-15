@@ -9,6 +9,9 @@ _PARTY_INSTRUCTIONS = re.compile(
     r"(?:special\s+)?(?:transportation|transport|carriage)\s+conditions\b|"
     r"this\s+carriage\s+is\s+subject\b|signature\s+and\s+stamp\b|"
     r"instructions?\s+(?:to|for)\b|in\s+case\s+of\b|"
+    r"to\s+be\s+(?:completed|filled)\b|"
+    r"[aà]\s+remplir\b|за\s+попълване\b|"
+    r"(?:оградени|очертани|ожертания)\s+графи\b|"
     r"name\s*[,/]?\s*address\b)",
     re.IGNORECASE,
 )
@@ -21,6 +24,10 @@ def party_evidence_rejection(value: str) -> str | None:
         return "party_identity_missing"
     if _PARTY_INSTRUCTIONS.search(text):
         return "document_instructions_not_party"
+    # Require a pair of registration-shaped tokens: a name containing digits
+    # alone is not sufficient evidence to reject an unfamiliar business.
+    if re.fullmatch(r"[A-ZА-Я]{1,3}\s*\d{3,6}\s*[A-ZА-Я]{1,3}\s*/\s*[A-ZА-Я]{1,3}\s*\d{3,6}\s*[A-ZА-Я]{1,3}", text, re.I):
+        return "vehicle_identifiers_not_party"
     return None
 
 

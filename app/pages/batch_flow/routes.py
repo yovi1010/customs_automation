@@ -560,7 +560,7 @@ def _seed_scan_file_types(
             changed = changed or seeded.get(file_id) != reviewed
             seeded[file_id] = reviewed
             continue
-        if file_id in seeded:
+        if file_id in seeded and seeded[file_id] != "unknown":
             continue
         triaged = str(triage.get(file_id) or "").strip()
         if triaged in FLOW_SCAN_TYPE_VALUES and triaged != "unknown":
@@ -933,6 +933,7 @@ def _run_scan_type_reextract(
     session_id: str,
     next_step: str,
     overlays: dict[str, str],
+    retry_document_ids: tuple[str, ...] = (),
 ) -> None:
     """Apply Scan type overlays in a worker, then mark poll state done."""
 
@@ -945,6 +946,7 @@ def _run_scan_type_reextract(
                 session_id=session_id,
                 next_step=next_step,
                 overlays=overlays,
+                **({"retry_document_ids": retry_document_ids} if retry_document_ids else {}),
             )
         )
         with _scan_reextract_lock:
@@ -967,6 +969,7 @@ async def _apply_scan_type_reextract(
     session_id: str,
     next_step: str,
     overlays: dict[str, str],
+    retry_document_ids: tuple[str, ...] = (),
 ) -> None:
     job = appmain.batch_processor.jobs.get(job_id)
     if job is None:
@@ -977,6 +980,7 @@ async def _apply_scan_type_reextract(
         files=files,
         session_id=session_id,
         overlays=overlays,
+        **({"retry_document_ids": retry_document_ids} if retry_document_ids else {}),
     )
     _prepare_flow_draft(appmain, job)
 
@@ -1606,7 +1610,9 @@ def _declaration_context(job: BatchJob) -> tuple[object, dict[str, str], dict[st
     )
     xml_values: dict[str, str] = {}
     if job_has_draft_lines(job):
-        xml_values = xml_path_values(build_work_in_progress_bg415a_xml(job).xml_bytes)
+        xml_values = xml_path_values(build_work_in_progress_bg415a_xml(job).xml_bytes, individual_fields=True)
+    if job.bg415a_export_state is not None:
+        xml_values.update(job.bg415a_export_state.declaration_field_overrides)
     return readiness_check, xml_values, build_bg415a_field_source_records(job)
 
 
@@ -1615,7 +1621,7 @@ def _reviewer_edited_paths(job: BatchJob) -> frozenset[str]:
     if state is None:
         return frozenset()
     edited_keys = {command.field_key for command in state.setup_audit_commands}
-    return frozenset(
+    return frozenset(state.declaration_field_overrides) | frozenset(
         xml_path
         for xml_path, form_key in EDITABLE_XML_PATHS.items()
         if form_key in edited_keys
@@ -1646,12 +1652,110 @@ def _declaration_body(job: BatchJob) -> object:
     )
 
 
+def _taric_review_data(job: BatchJob, item: object) -> tuple[object, object, bool]:
+    """Use the master workbench projection; keep archived analysis read-only."""
+    from types import SimpleNamespace
+    from app.pages.batch.fasthtml_routes import _classification_workbench_data
+
+    workbenches = list(job.declaration_classification_workbenches or job.classification_workbenches)
+    historical = False
+    if job.decision_outputs_stale and not getattr(item, "classification_reasoning", None):
+        for archive in reversed(job.decision_output_history):
+            matches = [
+                candidate
+                for candidate in archive.items
+                if (getattr(item, "line_id", None) and candidate.line_id == item.line_id)
+                or (getattr(item, "source_line_id", None) and candidate.source_line_id == item.source_line_id)
+            ]
+            if not getattr(item, "line_id", None) and not getattr(item, "source_line_id", None):
+                matches = [candidate for candidate in archive.items if candidate.line_number == item.line_number]
+            if len(matches) == 1 and matches[0].classification_reasoning:
+                item = matches[0].model_copy(update={"line_number": item.line_number}, deep=True)
+                workbenches = list(archive.classifications)
+                historical = True
+                break
+    if not getattr(item, "taric_code", None):
+        candidates = [
+            candidate for candidate in job.provisional_draft_items() if candidate.line_number == item.line_number
+        ]
+        if len(candidates) == 1:
+            item = candidates[0]
+    matches = [
+        w
+        for w in workbenches
+        if (
+            getattr(item, "line_id", None)
+            and (w.line_id == item.line_id or item.line_id in w.classification_group_member_line_ids)
+        )
+        or (getattr(item, "source_line_id", None) and w.source_line_id == item.source_line_id)
+    ]
+    if not matches:
+        matches = [
+            w for w in workbenches if any(c.taric_code == getattr(item, "taric_code", None) for c in w.candidates)
+        ]
+    data = item.model_dump()
+    if len(matches) == 1:
+        data["classification_workbench"] = matches[0].model_dump()
+    projected = _classification_workbench_data(data)
+    projected["candidates"] = [SimpleNamespace(**candidate) for candidate in projected.get("candidates", [])]
+    return item, SimpleNamespace(**projected), historical
+
+
+def _taric_sheet_definitions(item: object, workbench: object | None) -> dict[str, str]:
+    """Reuse master's hierarchy and CN/TARIC nomenclature display sources."""
+    from app.pages.batch.fasthtml_routes import _classification_nomenclature_description, _classification_workbench_data
+    from app.pages.chat.fasthtml_routes import _get_hierarchy_descriptions
+
+    data = item.model_dump()
+    projected = _classification_workbench_data(data)
+    codes = {str(getattr(item, "taric_code", "") or "")}
+    codes.update(str(getattr(c, "taric_code", "")) for c in getattr(workbench, "candidates", ()))
+    result: dict[str, str] = {}
+    for raw in sorted(codes):
+        code = "".join(c for c in raw if c.isdigit())
+        if len(code) < 2:
+            continue
+        hierarchy = _get_hierarchy_descriptions(code)
+        for size, key in ((2, "chapter"), (4, "heading"), (6, "subheading")):
+            if len(code) >= size and hierarchy.get(key):
+                result[code[:size]] = hierarchy[key]
+        for size in (8, 10):
+            if len(code) >= size:
+                candidate_data = data
+                if code != str(getattr(item, "taric_code", "")):
+                    candidate = next((c for c in getattr(workbench, "candidates", ()) if c.taric_code == code), None)
+                    candidate_data = {"taric_description": getattr(candidate, "description", "")}
+                description = _classification_nomenclature_description(
+                    candidate_data, projected, code, level_length=size
+                )
+                if description:
+                    result[code[:size]] = description
+    return result
+
+
 def _persist_declaration_field(session, job: BatchJob, xml_path: str, value: str) -> bool:
     """Persist one reviewer edit into the BG415A export state with audit."""
 
+    if xml_path in {"packet.invoice.invoice_date", "packet.transport.vessel_or_vehicle"}:
+        if not value:
+            return False
+        field_key = xml_path.removeprefix("packet.")
+        if not _ensure_flow_review_state(job):
+            return False
+        revision = _log_revision(job)
+        try:
+            appended = append_packet_review_command(
+                job, actor_id=_session_id(session) or "reviewer", expected_revision=revision,
+                command_type=ReviewCommandType.CORRECT_FACT, target_id=field_key,
+                field_key=field_key, after_value=value, reason="flow_declaration_field_correction",
+                idempotency_key=f"declaration:{field_key}:{hashlib.sha256(value.encode()).hexdigest()}:r{revision}",
+            )
+            if appended:
+                _appmain().batch_processor.save_reviewed_job(job, expected_revision=revision)
+            return True
+        except ValueError:
+            return False
     form_key = EDITABLE_XML_PATHS.get(xml_path)
-    if form_key is None:
-        return False
     from customs_assistant.misv.bg415a.export_state import (
         Bg415ASetupAuditCommand,
         merge_bg415a_state_values,
@@ -1660,15 +1764,37 @@ def _persist_declaration_field(session, job: BatchJob, xml_path: str, value: str
 
     appmain = _appmain()
     state = bg415a_export_state_for_job(job)
-    values = state_form_values(state)
-    values[form_key] = value
-    updated_state = merge_bg415a_state_values(state, values)
+    from lxml import etree
+
+    from customs_assistant.misv.bg415a.declaration_edits import apply_declaration_edits, validate_declaration_edit
+    from customs_assistant.misv.bg415a.wip_export import build_work_in_progress_bg415a_xml
+
+    try:
+        value = validate_declaration_edit(xml_path, value)
+        if form_key is None:
+            root = etree.fromstring(build_work_in_progress_bg415a_xml(job).xml_bytes)
+            apply_declaration_edits(root, {xml_path: value})
+            overrides = dict(state.declaration_field_overrides)
+            overrides[xml_path] = value
+            updated_state = state.model_copy(update={"declaration_field_overrides": overrides})
+        else:
+            values = state_form_values(state)
+            values[form_key] = value
+            updated_state = merge_bg415a_state_values(state, values)
+            overrides = dict(state.declaration_field_overrides)
+            if value:
+                overrides.pop(xml_path, None)
+            else:
+                overrides[xml_path] = ""
+            updated_state = updated_state.model_copy(update={"declaration_field_overrides": overrides})
+    except ValueError:
+        return False
     setup_commands = list(updated_state.setup_audit_commands)
     setup_commands.append(
         Bg415ASetupAuditCommand(
             command_id=f"bg415a-setup:{job.job_id}:{uuid.uuid4().hex}",
             actor_id=_session_id(session) or "reviewer",
-            field_key=form_key,
+            field_key=form_key or xml_path,
             value_sha256=hashlib.sha256(value.strip().encode()).hexdigest(),
             occurred_at=datetime.datetime.now(datetime.UTC),
         )
@@ -2297,15 +2423,31 @@ def register_batch_flow_routes(rt) -> None:
             return _htmx_ignore()
         form = await request.form()
         next_step = str(form.get("next") or "diffs").strip()
+        retry_id = str(form.get("reextract_document_id") or "").strip()
+        retry_document_ids = (retry_id,) if retry_id else ()
         approve_calculation = form.get("approve_calculation") == "yes"
         try:
             displayed_revision = int(str(form.get("expected_revision", "-1")))
         except ValueError:
             displayed_revision = -1
-        if approve_calculation and displayed_revision != _log_revision(job):
+        if (approve_calculation or retry_id) and displayed_revision != _log_revision(job):
             return _hx_stay_on_scan_root(session, error_message=t("flow.review_revision_changed"))
         if next_step not in {"diffs", "draft"}:
             next_step = "diffs"
+        if retry_id:
+            with _scan_reextract_lock:
+                if (_scan_reextract_state.get(job_id) or {}).get("status") == "running":
+                    return _hx_stay_on_scan_root(session)
+            if retry_id not in changed_scan_type_overrides(job.document_bundle, _type_overrides(job), retry_document_ids=retry_document_ids):
+                return _hx_stay_on_scan_root(session, error_message=t("flow.error_invalid_document_type"))
+            revision = _log_revision(job)
+            current = _type_overrides(job).get(retry_id) or _document_type_for_id(job.document_bundle, retry_id)
+            append_packet_review_command(job, actor_id=_session_id(session) or "reviewer",
+                expected_revision=revision, command_type=ReviewCommandType.RECLASSIFY_DOCUMENT,
+                target_id=retry_id, reason="flow_explicit_document_reextract", field_key="document.type",
+                before_value=current, after_value=current,
+                idempotency_key=f"flow_reextract:{retry_id}:{revision}")
+            appmain.batch_processor.save_reviewed_job(job, expected_revision=revision)
         posted_types, has_invalid_type = _posted_scan_file_type_overrides(form)
         if has_invalid_type:
             return _hx_stay_on_scan_root(
@@ -2375,7 +2517,7 @@ def register_batch_flow_routes(rt) -> None:
         # Filename hints are display-only. Re-extract only when the reviewer
         # actually changed a type dropdown (RECLASSIFY_DOCUMENT overlays).
         overlays = _type_overrides(job)
-        changed = changed_scan_type_overrides(job.document_bundle, overlays)
+        changed = changed_scan_type_overrides(job.document_bundle, overlays, retry_document_ids=retry_document_ids)
         if not changed:
             if approve_calculation and displayed_revision == _log_revision(job) and _flow_ready_for_draft(job):
                 try:
@@ -2401,7 +2543,7 @@ def register_batch_flow_routes(rt) -> None:
             _scan_reextract_state[job_id] = {"status": "running", "next": next_step}
         thread = threading.Thread(
             target=_run_scan_type_reextract,
-            args=(job_id, _session_id(session), next_step, dict(overlays)),
+            args=(job_id, _session_id(session), next_step, dict(overlays), retry_document_ids),
             daemon=True,
             name=f"scan-reextract-{job_id[:8]}",
         )
@@ -2497,10 +2639,12 @@ def register_batch_flow_routes(rt) -> None:
         return appmain.layout(page)
 
     @rt("/batch/flow/{job_id}/draft/body")
-    async def get(job_id: str, session):
+    async def get(job_id: str, session, known_state: str = ""):
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
+        if known_state in {"unavailable", "stale"} and _draft_refresh_state(job) == known_state:
+            return Response(status_code=204)
         return _draft_body(session, job)
 
     @rt("/batch/flow/{job_id}/draft/evidence")
@@ -2598,12 +2742,13 @@ def register_batch_flow_routes(rt) -> None:
         # A concurrent revision can reject the quote write. Do not emit another
         # load-triggered request from its response and lock every page action.
         latest = _flow_job(session, job_id) or job
-        body = _draft_body(session, latest, auto_quote=False)
+        declaration = str(request.headers.get("HX-Current-URL", "")).split("?")[0].endswith("/declaration")
+        body = _declaration_body(latest) if declaration else _draft_body(session, latest, auto_quote=False)
         line_number = str(form.get("line_number") or "")
         if line_number.isdigit():
             current = _line_item(latest, int(line_number))
             if current is not None:
-                sheet = render_value_sheet(job_id, current, worksheet=latest.declaration_valuation_worksheet, job=latest)
+                sheet = render_value_sheet(job_id, current, worksheet=latest.declaration_valuation_worksheet, job=latest, target="#flow-decl-body" if declaration else "#flow-draft-body")
                 sheet.attrs["hx-swap-oob"] = "outerHTML"
                 return body, sheet
         return body
@@ -2613,7 +2758,7 @@ def register_batch_flow_routes(rt) -> None:
         return render_closed_sheet()
 
     @rt("/batch/flow/{job_id}/sheet/{kind}/{line_number}")
-    async def get(job_id: str, kind: str, line_number: int, session):
+    async def get(job_id: str, kind: str, line_number: int, session, request):
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
@@ -2621,16 +2766,9 @@ def register_batch_flow_routes(rt) -> None:
         if item is None:
             return PlainTextResponse("Line not found", status_code=404)
         if kind == "taric":
-            workbenches = (
-                job.declaration_classification_workbenches
-                or job.classification_workbenches
-            )
-            workbench = None
-            if workbenches:
-                workbench = next(iter(workbenches.values()), None) if isinstance(
-                    workbenches, dict
-                ) else next(iter(workbenches), None)
-            return render_taric_sheet(job_id, item, workbench=workbench)
+            item, workbench, historical = _taric_review_data(job, item)
+            definitions = await asyncio.to_thread(_taric_sheet_definitions, item, workbench)
+            return render_taric_sheet(job_id, item, workbench=workbench, definitions=definitions, historical=historical)
         if kind == "origin":
             return render_origin_sheet(
                 job_id,
@@ -2639,7 +2777,8 @@ def register_batch_flow_routes(rt) -> None:
                 packet_default=_diffs_picked_origin_country(job),
             )
         return render_value_sheet(
-            job_id, item, worksheet=job.declaration_valuation_worksheet, job=job
+            job_id, item, worksheet=job.declaration_valuation_worksheet, job=job,
+            target="#flow-decl-body" if str(request.headers.get("HX-Current-URL", "")).split("?")[0].endswith("/declaration") else "#flow-draft-body",
         )
 
     @rt("/batch/flow/{job_id}/line/{line_number}/override")
@@ -2719,7 +2858,9 @@ def register_batch_flow_routes(rt) -> None:
             item.user_edited = True
             if not appmain.batch_processor.save_authorized_item(job, item_index=item_index, expected_item=expected):
                 return value_error(t("flow.draft_value_stale"))
-            return _draft_body(session, _flow_job(session, job_id) or job), render_closed_sheet(oob=True)
+            current = _flow_job(session, job_id) or job
+            body = _declaration_body(current) if str(request.headers.get("HX-Current-URL", "")).split("?")[0].endswith("/declaration") else _draft_body(session, current)
+            return body, render_closed_sheet(oob=True)
         if kind not in {"duty", "origin"} and not value:
             return _error_fragment(t("flow.error_empty_override"))
 
@@ -2771,7 +2912,8 @@ def register_batch_flow_routes(rt) -> None:
             try:
                 percent = parse_duty_percent(value)
             except ValueError:
-                return _error_fragment(t("flow.error_invalid_duty_rate"))
+                return Response(to_xml(_error_fragment(t("flow.error_invalid_duty_rate"))), media_type="text/html",
+                                headers={"HX-Retarget": "#flow-draft-save-status", "HX-Reswap": "innerHTML"})
             field_path = "duty_rate_override"
             old_value = (
                 f"{item.duty_rate:g}" if item.duty_rate is not None else None
@@ -2825,6 +2967,8 @@ def register_batch_flow_routes(rt) -> None:
         )
         job = _flow_job(session, job_id) or job
         if kind == "duty":
+            if str(form.get("refresh_draft") or "") == "1":
+                return _draft_body(session, job)
             return render_draft_save_status()
         return _draft_body(session, job), render_closed_sheet(oob=True)
 
@@ -3048,7 +3192,7 @@ def register_batch_flow_routes(rt) -> None:
         value = str(form.get("value") or "").strip()
         reopen_export = str(form.get("reopen_export") or "") == "true"
         if not _persist_declaration_field(session, job, xml_path, value):
-            return _error_fragment(t("flow.error_field_not_editable"))
+            return Response(to_xml(_error_fragment(t("flow.decl_invalid_edit"))), media_type="text/html", headers={"HX-Retarget": "#flow-decl-error", "HX-Reswap": "innerHTML"})
         job = _flow_job(session, job_id) or job
         if reopen_export:
             return _export_modal(job)
@@ -3059,6 +3203,8 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
+        if _draft_refresh_state(job) == "refreshing":
+            return PlainTextResponse(t("flow.draft_recalculating_title"), status_code=409)
         return _export_modal(job)
 
     @rt("/batch/flow/modal/close")
@@ -3075,6 +3221,8 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
+        if _draft_refresh_state(job) == "refreshing":
+            return PlainTextResponse(t("flow.draft_recalculating_title"), status_code=409)
         try:
             export = build_work_in_progress_bg415a_xml(job)
         except WorkInProgressBg415AExportError as exc:

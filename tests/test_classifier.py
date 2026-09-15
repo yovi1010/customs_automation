@@ -199,6 +199,7 @@ class TestClassifyContextWiring:
         assert result.debug_metadata["legal_context"]["chapter_identification"] == "not_checked"
         assert result.debug_metadata["classification_confidence_cap"]["reason"] in {
             "chapter_identification_not_checked",
+            "evidence_comparison_requires_review",
             "schema_missing_attributes",
             "uncovered_sibling_distinction",
         }

@@ -104,7 +104,6 @@ from starlette.responses import JSONResponse, PlainTextResponse, RedirectRespons
 
 import app.state as app_state
 from app.components.banner import build_footer, demo_banner
-from app.components.batch_review_surface import render_packet_review_surface
 from app.components.runtime_readiness import RuntimeEnvironmentPill
 from app.db.safe_delete import safe_delete
 from app.errors import friendly_error
@@ -112,9 +111,6 @@ from app.factory import create_app
 from app.i18n import get_lang, set_lang, t
 from app.routes.batch_review_surface import (
     append_packet_review_command,
-    build_packet_review_decision_history,
-    build_packet_review_decisions,
-    build_packet_review_surface,
 )
 from app.pages.batch.fasthtml_routes import (
     BATCH_OCR_REVIEW_RUNTIME_VERSION,
@@ -144,7 +140,6 @@ from app.pages.batch.fasthtml_routes import (
     batch_files,
     get_session_batch_files,
     normalize_ocr_review_text,
-    packet_review_has_unresolved_actions,
     result_review_packet_summary,
     review_grid_row_payload,
     render_batch_page,
@@ -205,9 +200,6 @@ from customs_assistant.batch.document_intelligence import (
     FieldVerificationVerdict,
     failed_document_triage_result,
 )
-from customs_assistant.batch.document_intelligence.approval_gate import (
-    build_material_approval_gate,
-)
 from customs_assistant.batch.document_intelligence.primary_pinning import (
     filenames_match_upload,
     record_upload_filename,
@@ -216,13 +208,11 @@ from customs_assistant.batch.document_intelligence.validation import (
     _record_matches_selected_primary,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
-    ReviewCommandSourceReference,
     ReviewCommandType,
     ReviewRevisionConflict,
     ReviewedGoodsRow,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
-    HumanCorrectionEvent,
     ReviewFieldCorrection,
     append_human_correction_event,
     apply_review_corrections,
@@ -233,10 +223,6 @@ from customs_assistant.batch.document_intelligence.review_draft_projection impor
 from customs_assistant.batch.document_intelligence.review_queue import (
     apply_review_queue_action,
     rebuild_review_queue_after_validation,
-)
-from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
-from customs_assistant.batch.document_intelligence.review_state import (
-    initialize_packet_review_state,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
@@ -6739,32 +6725,6 @@ def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | Non
     return batch_processor.get_job(job_id, owner_id=owner_id, tenant_id="default")
 
 
-def _initialize_completed_pre_snapshot_packet_review(job: BatchJob) -> bool:
-    """Create an immutable snapshot for a fully reviewed pre-snapshot job.
-
-    Initial validation can stop a packet before its review snapshot is created.
-    Queue actions retain the human-correction audit. This recovery occurs only
-    after the reviewer explicitly requests final approval and no visible review
-    actions remain.
-    """
-
-    ledger = job.packet_snapshot_ledger
-    if ledger is not None and ledger.snapshots:
-        return True
-    if job.document_bundle is None or packet_review_has_unresolved_actions(job):
-        return False
-    ledger, command_log = initialize_packet_review_state(
-        packet_id=job.job_id,
-        owner_id=job.owner_id,
-        bundle=job.document_bundle,
-        validation_report=job.document_validation_report,
-        actor_id="pre-snapshot-review-recovery",
-    )
-    job.packet_snapshot_ledger = ledger
-    job.packet_review_command_log = command_log
-    return True
-
-
 def _packet_review_fallback_document_file_id(job: BatchJob) -> int | None:
     """Return the primary linked OCR source when no packet snapshot exists."""
 
@@ -7208,6 +7168,21 @@ async def _enrich_finalized_shipment_bundle(
             user_primary_filename=user_primary_filename,
         )
         _publish_scan_fact_preview(request.job_id, enriched)
+    # Repair only the extraction draft, before it is published for approval.
+    for file_record in files:
+        file_id = _batch_row_id(file_record)
+        filename = str(_batch_row_value(file_record, "filename", "") or "")
+        cached = _document_bundle_cache.get(file_id) if file_id is not None else None
+        if cached is not None:
+            seen_attempts = {a.identity for a in enriched.technical_recovery_attempts}
+            enriched.technical_recovery_attempts.extend(a for a in cached.technical_recovery_attempts if a.identity not in seen_attempts)
+        text = _verified_ocr_text_for_file(
+            {"id": file_id if file_id is not None else 0, "filename": filename},
+            active_file_id=active_file_id, active_ocr_text=request.ocr_text, ocr_cache=_ocr_cache,
+        )
+        enriched = await agent.recover_technical_facts(bundle=enriched, filename=filename, cached_text=text, language=get_lang())
+        if cached is not None:
+            cached.technical_recovery_attempts = list(enriched.technical_recovery_attempts)
     return agent.record_unchecked_documents(enriched)
 
 
@@ -7217,6 +7192,7 @@ async def apply_flow_scan_type_overrides(
     files: list[object],
     session_id: str,
     overlays: Mapping[str, str],
+    retry_document_ids: tuple[str, ...] = (),
 ) -> None:
     """Re-extract files whose Scan type overlay differs from the stored type.
 
@@ -7226,6 +7202,7 @@ async def apply_flow_scan_type_overrides(
         session_id: Owner session for review-state persistence.
         overlays: Latest ``RECLASSIFY_DOCUMENT`` type choices keyed by
             document_id.
+        retry_document_ids: Explicitly requested same-type retries. Empty during ordinary navigation.
 
     Raises:
         ValueError: When a reclassified file has no OCR text.
@@ -7238,7 +7215,7 @@ async def apply_flow_scan_type_overrides(
     )
 
     bundle = job.document_bundle
-    changed = changed_scan_type_overrides(bundle, overlays)
+    changed = changed_scan_type_overrides(bundle, overlays, retry_document_ids=retry_document_ids)
     if not changed or bundle is None:
         return
 
@@ -9192,592 +9169,13 @@ def get(job_id: str, session=None):
 
 
 @rt("/batch/packet-review/{job_id}/surface")
-def get(
-    job_id: str,
-    row_page: int = 1,
-    document_page: int = 1,
-    candidate_page: int = 1,
-    session=None,
-):
-    """Return the owner-scoped source-grounded packet review surface."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
+def get(request, job_id: str, session=None):
+    """Send old bookmarks to the current review flow without changing job state."""
+    if not _authorized_batch_job(job_id, session):
         return PlainTextResponse("Batch job not found", status_code=404)
-    try:
-        surface = build_packet_review_surface(
-            job, artifact_loader=_ocr_layout_artifact_store.load
-        )
-    except (ValueError, PermissionError) as exc:
-        return PlainTextResponse(str(exc), status_code=404)
-    return Div(
-        WorkflowHeader("goods", job_id=job_id, job=job),
-        render_packet_review_surface(
-            surface,
-            row_page=row_page,
-            document_page=document_page,
-            candidate_page=candidate_page,
-        ),
-    )
-
-
-@rt("/batch/packet-review/{job_id}/commands")
-async def post(request, job_id: str, session=None):
-    """Append one typed owner-scoped review command with revision checking."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
-        return PlainTextResponse("Batch job not found", status_code=404)
-    form = await request.form()
-    expected_text = _form_text(form, "expected_revision") or ""
-    try:
-        expected_revision = int(expected_text)
-        command_type = ReviewCommandType(_form_text(form, "command_type") or "")
-    except (TypeError, ValueError):
-        return PlainTextResponse("Invalid review command.", status_code=400)
-    supported_commands = {
-        ReviewCommandType.ADD_GOODS_ROW,
-        ReviewCommandType.EDIT_GOODS_ROW,
-        ReviewCommandType.DELETE_GOODS_ROW,
-        ReviewCommandType.REOPEN_GOODS_ROW,
-        ReviewCommandType.CORRECT_FACT,
-        ReviewCommandType.RESOLVE_ISSUE,
-        ReviewCommandType.DISMISS_ISSUE,
-        ReviewCommandType.APPROVE_ALLOCATION,
-        ReviewCommandType.APPROVE_DOMAIN,
-        ReviewCommandType.SET_INVOICE_RELATIONSHIP,
-        ReviewCommandType.PROMOTE_CANDIDATE,
-        ReviewCommandType.REJECT_CANDIDATE,
-        ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
-        ReviewCommandType.EDIT_CANDIDATE_FIELD,
-        ReviewCommandType.SPLIT_CANDIDATE,
-        ReviewCommandType.JOIN_ROW_FRAGMENTS,
-        ReviewCommandType.MARK_NOT_FOUND,
-    }
-    if command_type not in supported_commands:
-        return PlainTextResponse("Unsupported review command.", status_code=400)
-    target_id = _form_text(form, "target_id") or ""
-    reason = _form_text(form, "reason") or ""
-    if not target_id or not reason:
-        return PlainTextResponse("Review target and reason are required.", status_code=400)
-    is_packet_approval = (
-        command_type == ReviewCommandType.APPROVE_DOMAIN and target_id == "packet"
-    )
-    if is_packet_approval and not _initialize_completed_pre_snapshot_packet_review(job):
-        return PlainTextResponse(
-            "Resolve the remaining packet review actions before approval.",
-            status_code=409,
-        )
-    field_key = _form_text(form, "field_key")
-    after_value = _form_text(form, "after_value")
-    if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD:
-        after_value = _form_text(form, "override_value") or after_value
-    related_target_ids = tuple(
-        dict.fromkeys(
-            item.strip()
-            for item in (_form_text(form, "related_target_ids") or "").split(",")
-            if item.strip()
-        )
-    )
-    observation_ids = tuple(
-        dict.fromkeys(
-            item.strip()
-            for item in (_form_text(form, "observation_ids") or "").split(",")
-            if item.strip()
-        )
-    )
-    try:
-        invalidated_domains = tuple(
-            dict.fromkeys(
-                ReviewImpactDomain(item.strip())
-                for item in (_form_text(form, "invalidated_domains") or "").split(",")
-                if item.strip()
-            )
-        )
-    except ValueError:
-        return PlainTextResponse("Invalid downstream invalidation domain.", status_code=400)
-    goods_rows: tuple[ReviewedGoodsRow, ...] = ()
-    if command_type is ReviewCommandType.SPLIT_CANDIDATE:
-        descriptions = (
-            _form_text(form, "split_description_1") or "",
-            _form_text(form, "split_description_2") or "",
-        )
-        if not all(descriptions):
-            return PlainTextResponse("Both split-row descriptions are required.", status_code=400)
-        goods_rows = tuple(
-            ReviewedGoodsRow(
-                line_id=f"{target_id}:split:{expected_revision + 1}:{index}",
-                description=description,
-            )
-            for index, description in enumerate(descriptions, start=1)
-        )
-    elif command_type is ReviewCommandType.JOIN_ROW_FRAGMENTS:
-        joined_row_id = _form_text(form, "joined_row_id") or ""
-        description = _form_text(form, "description") or ""
-        if not joined_row_id or not description or not related_target_ids:
-            return PlainTextResponse(
-                "Joined row ID, description, and related fragment IDs are required.",
-                status_code=400,
-            )
-        goods_rows = (ReviewedGoodsRow(line_id=joined_row_id, description=description),)
-    current_surface = build_packet_review_surface(
-        job, artifact_loader=_ocr_layout_artifact_store.load
-    )
-    if is_packet_approval and current_surface.is_approved:
-        if job.status in {
-            JobStatus.AWAITING_REVIEW,
-            JobStatus.BLOCKED_BEFORE_DECISION,
-            JobStatus.PROCESSING,
-        }:
-            try:
-                batch_processor.schedule_approved_job_resume(
-                    job.job_id,
-                    owner_id=job.owner_id,
-                    tenant_id=job.tenant_id,
-                )
-            except RuntimeError as exc:
-                return Response(
-                    content=to_xml(
-                        render_packet_review_surface(current_surface, error=str(exc))
-                    ),
-                    media_type="text/html",
-                    status_code=409,
-                )
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": f"/batch/review/{job_id}"},
-        )
-    if (
-        is_packet_approval
-        and not current_surface.can_approve
-    ):
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    current_surface,
-                    error="Approval is blocked until blockers and stale domains are cleared.",
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    try:
-        appended = append_packet_review_command(
-            job,
-            actor_id=_reviewer_identity(session),
-            expected_revision=expected_revision,
-            command_type=command_type,
-            target_id=target_id,
-            reason=reason,
-            after_value=after_value,
-            description=_form_text(form, "description"),
-            quantity=_form_text(form, "quantity"),
-            unit=_form_text(form, "unit"),
-            unit_price=_form_text(form, "unit_price"),
-            line_value=_form_text(form, "line_value"),
-            currency=_form_text(form, "currency"),
-            origin_country=_form_text(form, "origin_country"),
-            idempotency_key=_form_text(form, "idempotency_key"),
-            field_key=field_key,
-            related_target_ids=related_target_ids,
-            goods_rows=goods_rows,
-            manual_entry=(_form_text(form, "manual_entry") or "").lower() == "true",
-            before_value=_form_text(form, "before_value"),
-            observation_ids=observation_ids,
-            invalidated_domains=invalidated_domains,
-        )
-        if appended:
-            batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
-    except ReviewRevisionConflict as exc:
-        latest = _authorized_batch_job(job_id, session) or job
-        surface = build_packet_review_surface(
-            latest, artifact_loader=_ocr_layout_artifact_store.load
-        )
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    surface, stale_expected_revision=exc.expected_revision
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    except (ValueError, PermissionError) as exc:
-        return Response(
-            content=to_xml(render_packet_review_surface(current_surface, error=str(exc))),
-            media_type="text/html",
-            status_code=400,
-        )
-    if command_type is ReviewCommandType.APPROVE_DOMAIN and target_id == "packet":
-        try:
-            batch_processor.schedule_approved_job_resume(
-                job.job_id,
-                owner_id=job.owner_id,
-                tenant_id=job.tenant_id,
-            )
-        except RuntimeError as exc:
-            latest = _authorized_batch_job(job_id, session) or job
-            return Response(
-                content=to_xml(
-                    render_packet_review_surface(
-                        build_packet_review_surface(
-                            latest,
-                            artifact_loader=_ocr_layout_artifact_store.load,
-                        ),
-                        error=str(exc),
-                    )
-                ),
-                media_type="text/html",
-                status_code=409,
-            )
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": f"/batch/review/{job_id}"},
-        )
-    return render_packet_review_surface(
-        build_packet_review_surface(
-            job, artifact_loader=_ocr_layout_artifact_store.load
-        )
-    )
-
-
-@rt("/batch/packet-review/{job_id}/confirm-facts")
-async def post(request, job_id: str, session=None):
-    """Confirm every currently visible reviewable fact in one persistence step."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
-        return PlainTextResponse("Batch job not found", status_code=404)
-    form = await request.form()
-    try:
-        expected_revision = int(_form_text(form, "expected_revision") or "")
-    except ValueError:
-        return PlainTextResponse(
-            t("batch.packet_decision_revision_required"),
-            status_code=400,
-        )
-    current_revision = (
-        job.packet_review_command_log.revision
-        if job.packet_review_command_log is not None
-        else job.packet_snapshot_ledger.current_snapshot.command_log_position
-        if job.packet_snapshot_ledger is not None
-        and job.packet_snapshot_ledger.snapshots
-        else -1
-    )
-    if expected_revision != current_revision:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        job,
-                        artifact_loader=_ocr_layout_artifact_store.load,
-                    ),
-                    stale_expected_revision=expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    surface = build_packet_review_surface(
-        job,
-        artifact_loader=_ocr_layout_artifact_store.load,
-    )
-    confirmable = tuple(
-        fact
-        for fact in surface.header_facts
-        if fact.state != "confirmed" and bool(fact.value)
-    )
-    if not confirmable:
-        return render_packet_review_surface(surface)
-
-    reviewed_job = job.model_copy(deep=True)
-    reviewer_id = _reviewer_identity(session)
-    revision = expected_revision
-    try:
-        for fact in confirmable:
-            append_packet_review_command(
-                reviewed_job,
-                actor_id=reviewer_id,
-                expected_revision=revision,
-                command_type=ReviewCommandType.CORRECT_FACT,
-                target_id=fact.field_key,
-                field_key=fact.field_key,
-                reason="Reviewer confirmed the extracted value.",
-                after_value=fact.value,
-                idempotency_key=(
-                    f"confirm-visible-fact:{surface.snapshot_id}:{fact.field_key}"
-                ),
-            )
-            revision += 1
-        if reviewed_job.status in {
-            JobStatus.COMPLETE,
-            JobStatus.PROCESSING,
-            JobStatus.BLOCKED_BEFORE_DECISION,
-        }:
-            reviewed_job.status = JobStatus.AWAITING_REVIEW
-        batch_processor.save_reviewed_job(
-            reviewed_job,
-            expected_revision=expected_revision,
-        )
-    except ReviewRevisionConflict as exc:
-        latest = _authorized_batch_job(job_id, session) or job
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        latest,
-                        artifact_loader=_ocr_layout_artifact_store.load,
-                    ),
-                    stale_expected_revision=exc.expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    except (RuntimeError, ValueError, PermissionError) as exc:
-        return Response(
-            content=to_xml(render_packet_review_surface(surface, error=str(exc))),
-            media_type="text/html",
-            status_code=409,
-        )
-    return render_packet_review_surface(
-        build_packet_review_surface(
-            reviewed_job,
-            artifact_loader=_ocr_layout_artifact_store.load,
-        )
-    )
-
-
-@rt("/batch/packet-review/{job_id}/decision-action")
-async def post(request, job_id: str, session=None):
-    """Resolve one server-derived source-grounded packet review decision."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
-        return PlainTextResponse("Batch job not found", status_code=404)
-    ledger = job.packet_snapshot_ledger
-    if ledger is None or not ledger.snapshots or job.packet_review_queue is None:
-        return PlainTextResponse(t("batch.packet_decision_workspace_unavailable"), status_code=409)
-    form = await request.form()
-    try:
-        expected_revision = int(_form_text(form, "expected_revision") or "")
-    except ValueError:
-        return PlainTextResponse(t("batch.packet_decision_revision_required"), status_code=400)
-    decision_id = _form_text(form, "decision_id") or ""
-    action = _form_text(form, "action") or ""
-    decisions = build_packet_review_decisions(job)
-    decision = next((item for item in decisions if item.decision_id == decision_id), None)
-    if decision is None:
-        history = build_packet_review_decision_history(job)
-        if any(item.decision_id == decision_id for item in history):
-            return render_packet_review_surface(
-                build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
-            )
-        return PlainTextResponse(t("batch.packet_decision_not_found"), status_code=404)
-    current_revision = (
-        job.packet_review_command_log.revision
-        if job.packet_review_command_log is not None
-        else ledger.current_snapshot.command_log_position
-    )
-    if expected_revision != current_revision:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        job, artifact_loader=_ocr_layout_artifact_store.load
-                    ),
-                    stale_expected_revision=expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    selected_option = None
-    link_source = False
-    if action == "select":
-        option_id = _form_text(form, "option_id") or ""
-        option = next((item for item in decision.evidence if item.option_id == option_id), None)
-        if decision.kind != "choose_value" or option is None:
-            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
-        corrected_value = option.value
-        action_token = option.option_id
-        selected_option = option
-    elif action == "manual":
-        corrected_value = (_form_text(form, "corrected_value") or "").strip()
-        if not decision.supports_manual_correction or not corrected_value:
-            return PlainTextResponse(t("batch.packet_decision_correction_required"), status_code=400)
-        action_token = hashlib.sha256(corrected_value.encode()).hexdigest()[:16]
-    elif action == "link_source":
-        option_id = _form_text(form, "option_id") or ""
-        option = next((item for item in decision.evidence if item.option_id == option_id), None)
-        if (
-            decision.kind != "repair_provenance"
-            or option is None
-            or not option.source.observation_ids
-            or option.source.page_number is None
-            or not any(
-                (
-                    option.source.row_number is not None,
-                    option.source.line_number is not None,
-                    option.source.character_span is not None,
-                )
-            )
-        ):
-            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
-        corrected_value = option.value
-        action_token = option.option_id
-        selected_option = option
-        link_source = True
-    else:
-        return PlainTextResponse(t("batch.packet_decision_action_unsupported"), status_code=400)
-    if not decision.field_key:
-        return PlainTextResponse(
-            t("batch.packet_decision_document_control_required"),
-            status_code=409,
-        )
-
-    reviewer_id = _reviewer_identity(session)
-    idempotency_key = (
-        f"packet-decision:{decision.decision_id}:{action}:{action_token}:{expected_revision}"
-    )
-    updated_queue = job.packet_review_queue
-    correction_events = []
-    try:
-        if link_source:
-            source = selected_option.source
-            source_reference = ReviewCommandSourceReference(
-                document_id=source.document_id,
-                page_number=source.page_number,
-                table_id=source.table_id,
-                row_number=source.row_number,
-                line_number=source.line_number,
-                character_span=source.character_span,
-                observation_ids=source.observation_ids,
-            )
-            append_packet_review_command(
-                job,
-                actor_id=reviewer_id,
-                expected_revision=expected_revision,
-                command_type=ReviewCommandType.LINK_GOODS_ROW_SOURCE,
-                target_id=decision.target_id,
-                field_key=decision.field_key,
-                reason=t("batch.packet_decision_audit_reason"),
-                observation_ids=source.observation_ids,
-                explicit_source_references=(source_reference,),
-                idempotency_key=idempotency_key,
-            )
-            correction_events.append(
-                HumanCorrectionEvent(
-                    correction_id=idempotency_key,
-                    packet_id=job.job_id,
-                    document_id=source.document_id,
-                    filename=selected_option.document_label,
-                    source_page_number=source.page_number,
-                    field_key=decision.field_key,
-                    old_value="source link missing",
-                    new_value="source linked",
-                    correction_type="edit",
-                    issue_id=decision.issue_ids[0],
-                    source_excerpt=source.excerpt,
-                    user_id=reviewer_id,
-                )
-            )
-        else:
-            for index, issue_id in enumerate(decision.issue_ids, start=1):
-                updated_queue, event = apply_review_queue_action(
-                    updated_queue,
-                    issue_id=issue_id,
-                    action="edit",
-                    correction_id=f"{idempotency_key}:{index}",
-                    packet_id=job.job_id,
-                    corrected_value=corrected_value,
-                    user_id=reviewer_id,
-                )
-                correction_events.append(event)
-        if selected_option is not None:
-            correction_events = [
-                event.model_copy(
-                    update={
-                        "document_id": selected_option.source.document_id,
-                        "filename": selected_option.document_label,
-                        "source_page_number": selected_option.source.page_number,
-                    }
-                )
-                for event in correction_events
-            ]
-        job.packet_review_queue = updated_queue
-        if not link_source:
-            append_packet_review_command(
-                job,
-                actor_id=reviewer_id,
-                expected_revision=expected_revision,
-                command_type=ReviewCommandType.CORRECT_FACT,
-                target_id=decision.target_id or decision.field_key,
-                field_key=decision.field_key,
-                reason=t("batch.packet_decision_audit_reason"),
-                after_value=corrected_value,
-                observation_ids=(
-                    selected_option.source.observation_ids
-                    if selected_option is not None
-                    else ()
-                ),
-                idempotency_key=idempotency_key,
-            )
-    except ReviewRevisionConflict as exc:
-        latest = _authorized_batch_job(job_id, session) or job
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        latest, artifact_loader=_ocr_layout_artifact_store.load
-                    ),
-                    stale_expected_revision=exc.expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    except (ValueError, PermissionError) as exc:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
-                    error=str(exc),
-                )
-            ),
-            media_type="text/html",
-            status_code=400,
-        )
-
-    for event in correction_events:
-        job.human_correction_events = append_human_correction_event(
-            job.human_correction_events,
-            event,
-        )
-    if job.status in {
-        JobStatus.COMPLETE,
-        JobStatus.PROCESSING,
-        JobStatus.BLOCKED_BEFORE_DECISION,
-    }:
-        job.status = JobStatus.AWAITING_REVIEW
-    try:
-        batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
-    except RuntimeError as exc:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
-                    error=str(exc),
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    return render_packet_review_surface(
-        build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
-    )
+    target = f"/batch/flow/{job_id}/diffs"
+    return Response(status_code=200 if request.headers.get("HX-Request") else 303,
+                    headers={"Location": target, "HX-Redirect": target})
 
 
 @rt("/batch/packet-review/{job_id}/queue-action")

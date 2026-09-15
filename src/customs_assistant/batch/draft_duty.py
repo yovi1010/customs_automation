@@ -308,6 +308,7 @@ def _mark_duty_lookup_unavailable(item: ProcessedLineItem) -> None:
     if _RETRY_TARIC_WARNING not in item.regulatory_warnings:
         item.regulatory_warnings.append(_RETRY_TARIC_WARNING)
     item.duty_lookup_failed = True
+    item.duty_lookup_error_code = None
     item.duty_review_reason = "Official TARIC lookup failed. Retry the lookup."
     item.duty_breakdown = _LOOKUP_FAILED
 
@@ -443,6 +444,7 @@ async def refresh_line_duty_from_taric(
     ):
         apply_looked_up_duty_rate(item, None)
         _mark_duty_lookup_unavailable(item)
+        item.duty_lookup_error_code = result.lookup_error_code
         return result
     _clear_duty_lookup_unavailable(item)
 
@@ -461,6 +463,7 @@ async def refresh_line_duty_from_taric(
     missing_context = regulatory_context.missing_required_inputs() if regulatory_context is not None else []
     unresolved = result.lookup_outcome == TaricDutyLookupOutcome.CONDITIONAL_MEASURE or bool(missing_context)
     item.duty_lookup_failed = False
+    item.duty_lookup_error_code = None
     if unresolved:
         item.candidate_duty_rate = float(result.rate) if result.rate is not None and result.rate >= 0 else None
         apply_looked_up_duty_rate(item, None)

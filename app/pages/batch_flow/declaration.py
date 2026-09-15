@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -148,7 +148,7 @@ def state_form_values(state: object) -> dict[str, str]:
     return values
 
 
-def xml_path_values(xml_bytes: bytes | None) -> dict[str, str]:
+def xml_path_values(xml_bytes: bytes | None, *, individual_fields: bool = False) -> dict[str, str]:
     """Extract catalog paths and indexed goods-item paths from draft XML.
 
     Args:
@@ -171,6 +171,21 @@ def xml_path_values(xml_bytes: bytes | None) -> dict[str, str]:
 
     def _strip(tag: str) -> str:
         return tag.split("}", 1)[-1]
+
+    if individual_fields:
+        def indexed_walk(element: ET.Element, path: str) -> None:
+            if not len(element):
+                values[path] = (element.text or "").strip()
+            counts: dict[str, int] = {}
+            for child in element:
+                tag = _strip(child.tag)
+                counts[tag] = counts.get(tag, 0) + 1
+                siblings = [sibling for sibling in element if _strip(sibling.tag) == tag]
+                part = f"{tag}[{counts[tag]}]" if len(siblings) > 1 or tag == "GOODITEM" else tag
+                prefix = path + "/CUSDEC" if path == "BG415A" and tag in {"GOODSSHIPMENT", "DECLARANT", "EXPORTER", "REPRESENTATIVE", "LODGINGOFFICE"} else path
+                indexed_walk(child, f"{prefix}/{part}")
+        indexed_walk(root, _strip(root.tag))
+        return values
 
     item_number = 0
 
@@ -212,35 +227,37 @@ def build_declaration_field_views(
     reviewer_edited_paths: frozenset[str] = frozenset(),
 ) -> list[tuple[str, list[DeclarationFieldView]]]:
     """Build ordered sections, preserving every goods item in the current draft."""
-    sections = _build_declaration_field_views(
-        catalog,
-        xml_values=xml_values,
-        field_sources=field_sources,
-        reviewer_edited_paths=reviewer_edited_paths,
-    )
-    numbers = sorted({int(m.group(1)) for path in xml_values if (m := re.search(r"GOODITEM\[(\d+)\]", path))})
-    if not numbers:
-        return sections
-    result: list[tuple[str, list[DeclarationFieldView]]] = []
-    item_catalog = tuple(entry for entry in catalog if "/GOODITEM/" in str(getattr(entry, "xml_path", "")))
-    for key, views in sections:
-        if key != "flow.decl_section_gooditem":
-            result.append((key, views))
-            continue
-        for number in numbers:
-            marker = f"GOODITEM[{number}]"
-            item_values = {
-                path.replace(marker, "GOODITEM"): value for path, value in xml_values.items() if marker + "/" in path
-            }
-            item_sections = _build_declaration_field_views(
-                item_catalog,
-                xml_values=item_values,
-                field_sources=field_sources,
-                reviewer_edited_paths=reviewer_edited_paths,
+    from customs_assistant.misv.bg415a.declaration_edits import normalize_declaration_path
+    grouped: dict[str, list[DeclarationFieldView]] = {}
+    children: dict[str, list[str]] = {}
+    for concrete in xml_values:
+        parts = concrete.split("/")
+        for depth, part in enumerate(parts):
+            siblings = children.setdefault("/".join(parts[:depth]), [])
+            if part not in siblings:
+                siblings.append(part)
+    for entry in catalog:
+        path = str(getattr(entry, "xml_path", ""))
+        matches = [""]
+        for part in path.split("/"):
+            expanded = []
+            for prefix in matches:
+                occurrences = [name for name in children.get(prefix, ()) if normalize_declaration_path(name) == part]
+                if any("[" in name for name in occurrences):
+                    occurrences = [name for name in occurrences if "[" in name]
+                expanded.extend((prefix + "/" if prefix else "") + name for name in occurrences or [part])
+            matches = expanded
+        for concrete in matches or [path]:
+            values = {path: xml_values[concrete]} if concrete in xml_values else {}
+            sections = _build_declaration_field_views(
+                (entry,), xml_values=values, field_sources=field_sources,
+                reviewer_edited_paths=frozenset({path}) if concrete in reviewer_edited_paths else frozenset(),
             )
-            for _, item_views in item_sections:
-                result.append((f"{key}:{number}", item_views))
-    return result
+            for key, views in sections:
+                match = re.search(r"GOODITEM\[(\d+)\]", concrete)
+                section_key = f"{key}:{match.group(1)}" if match else key
+                grouped.setdefault(section_key, []).extend(replace(view, xml_path=concrete) for view in views)
+    return list(grouped.items())
 
 
 def add_declaration_review_context(
@@ -266,7 +283,7 @@ def add_declaration_review_context(
         if isinstance(value, str) and value.strip():
             extra.append(DeclarationFieldView(
                 xml_path=f"packet.{group}.{field}", display_name=t(label), value=value,
-                status="packet", required=False, form_key=None,
+                status="packet", required=False, form_key=f"packet.{group}.{field}",
                 source_label=t("flow.decl_context_only"),
             ))
     if extra:
@@ -285,7 +302,7 @@ def add_declaration_review_context(
         if group is not None:
             group.append(DeclarationFieldView(
                 xml_path=f"draft.items[{number}].valuation", display_name=t("flow.decl_value_estimate"),
-                value=f"EUR {view.total_eur:,.2f}", status="estimate", required=False, form_key=None,
+                value=f"EUR {view.total_eur:,.2f}", status="estimate", required=False, form_key=f"value_sheet:{item.line_number}",
                 source_label=t("flow.decl_estimate_only"),
             ))
     return result
@@ -320,7 +337,7 @@ def _build_declaration_field_views(
         record = field_sources.get(xml_path)
         record_value = str(getattr(record, "value", "") or "") if record else ""
         record_category = str(getattr(record, "source_category", "") or "")
-        value = xml_values.get(xml_path, "") or record_value
+        value = xml_values.get(xml_path, record_value)
         required = bool(getattr(entry, "workbook_required", False) or getattr(entry, "xsd_required", False))
         if getattr(entry, "draft_status", "supported") == "out_of_scope":
             required = False
@@ -371,7 +388,7 @@ def _build_declaration_field_views(
                 value=value,
                 status=status,
                 required=required,
-                form_key=EDITABLE_XML_PATHS.get(xml_path),
+                form_key=EDITABLE_XML_PATHS.get(xml_path, xml_path),
                 format_type=getattr(entry, "format_type", None),
             )
         )
@@ -393,8 +410,12 @@ def _status_badge(view: DeclarationFieldView) -> object:
 
 
 def _field_row(job_id: str, view: DeclarationFieldView) -> object:
-    if view.form_key:
-        value_cell: object = Form(
+    if view.form_key and view.form_key.startswith("value_sheet:"):
+        value_cell: object = Button(view.value, cls="flow-btn flow-btn-secondary",
+            hx_get=f"/batch/flow/{job_id}/sheet/value/{view.form_key.split(':')[1]}",
+            hx_target="#flow-sheet", hx_swap="outerHTML")
+    elif view.form_key:
+        value_cell = Form(
             Input(
                 cls="flow-text",
                 name="value",
@@ -422,7 +443,7 @@ def _field_row(job_id: str, view: DeclarationFieldView) -> object:
             Div(view.display_name, style="font-weight:600;color:#0F172A"),
             Div(view.source_label or view.xml_path, cls="flow-muted flow-mono", style="font-size:11px"),
             Div(t("flow.decl_shared_procedure"), cls="flow-muted")
-            if view.form_key and "/Procedure/" in view.xml_path
+            if view.form_key and "/Procedure/" in view.xml_path and "[" not in view.xml_path
             else None,
         ),
         value_cell,
@@ -447,7 +468,7 @@ def render_declaration_body(
         if missing_required
         else flow_banner(t("flow.decl_ready_banner"), "ok")
     )
-    children: list[object] = [banner]
+    children: list[object] = [Div(id="flow-decl-error", role="alert"), banner]
     for section_key, views in sections:
         children.append(
             Div(
@@ -497,6 +518,7 @@ def render_flow_declaration_page(
             ),
         ),
         Div(id="flow-modal"),
+        Div(id="flow-sheet", cls="flow-sheet"),
         flow_busy_overlay(),
         id="flow-root",
     )

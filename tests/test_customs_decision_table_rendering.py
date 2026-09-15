@@ -121,7 +121,7 @@ def test_rendered_cells_expose_text_status_reason_domain_links_and_source_view()
     assert f"/batch/item/{job.job_id}/0/detail?active_tab=classification" in html
     assert f"/batch/item/{job.job_id}/0/detail?active_tab=origin" in html
     assert f"/batch/item/{job.job_id}/0/detail?active_tab=valuation" in html
-    assert f"/batch/packet-review/{job.job_id}/surface" in html
+    assert f"/batch/flow/{job.job_id}/diffs" in html
     assert "View source" in html
     assert "raw OCR" not in html.casefold()
 

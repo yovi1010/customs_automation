@@ -88,6 +88,15 @@ FLOW_SCAN_TYPE_VALUES: tuple[str, ...] = (
     "unknown",
 )
 
+# Keep the familiar ordering, but never demote a supported backend type merely
+# because a new schema was added after this screen was built.
+from customs_assistant.batch.document_intelligence.models import DocumentType
+
+FLOW_SCAN_TYPE_VALUES = tuple(dict.fromkeys((
+    *FLOW_SCAN_TYPE_VALUES[:-2],
+    *(kind.value for kind in DocumentType if kind.value not in {"other", "unknown"}),
+    "other", "unknown",
+)))
 CLASSIFIED_SCAN_TYPES: frozenset[str] = frozenset(FLOW_SCAN_TYPE_VALUES) - {"unknown"}
 
 ScanFact = tuple[str, str, str]  # field_key, label, value
@@ -203,6 +212,7 @@ class ScanDocumentRow:
     icon_label: str = "PDF"
     badge_label: str = ""
     badge_tone: str = "muted"
+    evidence_status: str = "not_checked"
 
 
 @dataclass(frozen=True)
@@ -244,7 +254,9 @@ _SEGMENT_FILENAME_RE = re.compile(r"^(?P<name>.+)#pages=(?P<pages>.+)$")
 def document_type_label(document_type: str) -> str:
     """Return a localized document-type label with a humanized fallback."""
 
-    return t(f"flow.doctype.{document_type}")
+    key = f"flow.doctype.{document_type}"
+    label = t(key)
+    return document_type.replace("_", " ").capitalize() if label == key else label
 
 
 def source_filename(name: str) -> str:
@@ -969,6 +981,9 @@ def build_scan_view(
     if not job_id:
         job_id = str(reserved_job_id or "").strip()
 
+    if bundle is not None:
+        documents = [replace(row, evidence_status=_document_evidence_status(row, bundle)) for row in documents]
+
     unknown_keys = {source_filename(name) for name in unknown_documents}
     for index, row in enumerate(documents):
         if source_filename(row.filename) in unknown_keys and not (
@@ -1190,6 +1205,29 @@ def _type_select(view: ScanView, row: ScanDocumentRow) -> object:
     return Select(*options, **attrs)
 
 
+def _document_evidence_status(row: ScanDocumentRow, bundle: object) -> str:
+    """Report extraction presence, never downstream admission or legal validity."""
+    if row.type_value in {"other", "unknown", ""}:
+        return "review_only"
+    results = [result for result in getattr(bundle, "schema_extraction_results", ())
+               if row.document_id and result.document_id == row.document_id]
+    if not results:
+        return "not_checked"
+    result = max(results, key=lambda item: item.decided_at)
+    if result.document_type.value != row.type_value:
+        return "not_checked"
+    if str(getattr(result.status, "value", result.status)) in {"failed", "timed_out"}:
+        return "failed"
+    prefixes = ("goods.",) if row.type_value == "safety_data_sheet" else ("reference.", "transport.", "package.") if row.type_value == "tir_carnet" else ("",)
+    present = any(field.key.startswith(prefixes) and field.value not in (None, "") for field in result.fields)
+    if row.type_value == "safety_data_sheet":
+        present = present or any(any(getattr(line, key, None) for key in
+            ("material_family", "product_form", "polymer_type", "grade_or_application", "description")) for line in result.line_items)
+    else:
+        present = present or bool(result.line_items)
+    return "extracted" if present else "empty"
+
+
 def _doc_row(view: ScanView, row: ScanDocumentRow) -> object:
     """Render one uploaded file on the scan list."""
 
@@ -1249,11 +1287,11 @@ def _doc_row(view: ScanView, row: ScanDocumentRow) -> object:
         )
     else:
         aside = Div(
-            Span("✓", cls="flow-check", aria_hidden="true"),
             _type_select(view, row),
             cls="flow-doc-aside",
         )
     return Div(file_cell, aside, cls="flow-doc-row")
+
 
 
 def _scan_compared_hint(view: ScanView) -> str:
@@ -1871,7 +1909,7 @@ def render_document_preview(
             cls="flow-viewer",
         ),
         cls="flow-modal-back flow-preview-back",
-        onclick="if(event.target===this) this.innerHTML=''",
+        onclick="if(event.target===this) this.remove()",
     )
 
 

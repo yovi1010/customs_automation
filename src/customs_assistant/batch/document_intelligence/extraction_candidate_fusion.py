@@ -1597,6 +1597,8 @@ def _reconcile_metric_ton_decimal_quantity(candidate: GoodsLineCandidate) -> Non
 
     if _normalized_text(candidate.unit or "") not in _METRIC_TON_UNITS:
         return
+    if candidate.unit_price_unit and candidate.unit_price_unit.casefold() != (candidate.unit or "").casefold():
+        return
     quantity = _candidate_decimal(candidate.exact_quantity, candidate.quantity)
     unit_price = _candidate_decimal(candidate.exact_unit_price, candidate.unit_price)
     value = _candidate_decimal(candidate.exact_value, candidate.value)
@@ -1811,7 +1813,7 @@ def _merge_complementary_candidate(
             filled.append(field)
         elif target_exact is None and source_exact is not None:
             setattr(target, exact_field, source_exact.model_copy(deep=True))
-    for field in ("unit", "currency", "origin_country"):
+    for field in ("unit", "unit_price_unit", "currency", "origin_country"):
         if not str(getattr(target, field) or "").strip() and str(
             getattr(source, field) or ""
         ).strip():
@@ -1874,6 +1876,7 @@ def _material_values(candidate: GoodsLineCandidate) -> dict[str, object | None]:
         "quantity": _exact_number_signature(candidate.exact_quantity, candidate.quantity),
         "unit": _normalized_text(candidate.unit or "") or None,
         "unit_price": _exact_number_signature(candidate.exact_unit_price, candidate.unit_price),
+        "unit_price_unit": candidate.unit_price_unit,
         "value": _exact_number_signature(candidate.exact_value, candidate.value),
         "currency": effective_candidate_currency(candidate),
         "origin_country": (candidate.origin_country or "").strip().upper() or None,

@@ -166,7 +166,10 @@ def test_job_legal_hold_retains_entire_linked_packet_and_all_derivatives(
     assert purges == []
 
 
-def test_cleanup_expired_skips_unreadable_job_payloads(tmp_path: Path) -> None:
+def test_cleanup_expired_skips_unreadable_job_payloads(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Schema-incompatible stored jobs must not crash retention or hide readable jobs."""
 
     service, raw, jobs = _service(tmp_path)
@@ -179,11 +182,13 @@ def test_cleanup_expired_skips_unreadable_job_payloads(tmp_path: Path) -> None:
         )
         connection.commit()
 
-    with pytest.raises(UnreadableBatchJobError):
-        jobs["stale-schema"]
-    assert jobs.try_get("stale-schema") is None
-    assert jobs.get_scoped("stale-schema", owner_id="alice", tenant_id="default") is None
-    assert service.cleanup_expired(now=datetime.now(UTC)) == 0
+    with caplog.at_level("WARNING"):
+        with pytest.raises(UnreadableBatchJobError):
+            jobs["stale-schema"]
+        assert jobs.try_get("stale-schema") is None
+        assert jobs.get_scoped("stale-schema", owner_id="alice", tenant_id="default") is None
+        assert service.cleanup_expired(now=datetime.now(UTC)) == 0
+    assert "Persisted batch job is unreadable" not in caplog.text
     assert jobs.get_scoped("good", owner_id="alice", tenant_id="default") is not None
 
 

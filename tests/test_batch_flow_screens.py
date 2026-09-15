@@ -916,8 +916,8 @@ def test_draft_table_opens_taric_origin_and_value_sheets() -> None:
     assert "/batch/flow/job-draft/sheet/origin/1" in html
     assert "/batch/flow/job-draft/sheet/value/1" in html
     assert 'hx-post="/batch/flow/job-draft/line/1/override"' in html
-    assert '"kind": "duty"' in html
-    assert 'placeholder="to be checked"' in html
+    assert 'name="kind" value="duty"' in html
+    assert "Enter duty rate manually" in html
     assert "Download draft XML" in html
     assert "/batch/flow/job-draft/export/modal" in html
 
@@ -1046,10 +1046,9 @@ def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
         )
     )
 
-    assert 'placeholder="to be checked"' in html
+    assert "Enter duty rate manually" in html
     assert "TARIC timed out — retry the duty lookup" in html
-    assert "flow-cell-chip flow-duty-chip is-warn" in html
-    assert "flow-text flow-mono flow-duty-rate" not in html
+    assert "flow-text flow-mono flow-duty-rate" in html
     assert "flow-duty-rate" in html
     set_lang("bg")
     bg_html = to_xml(
@@ -2376,7 +2375,7 @@ def test_upload_compact_add_files_primary_row_and_analyze_indicator() -> None:
     assert "is-primary" in html
     assert 'hx-indicator="#flow-busy"' in html
     assert 'id="flow-busy"' in html
-    assert "flowAssignDroppedFiles" in html
+    assert "flowUploadFiles" in html
 
 
 def test_scan_in_progress_shows_progress_and_done_uses_click_preview() -> None:
@@ -5295,6 +5294,7 @@ def test_draft_page_centers_sheet_and_keeps_close_route() -> None:
     assert "#flow-draft-body .flow-duty-chip.is-warn" in FLOW_CSS
     assert "display: contents" in FLOW_CSS
     assert "#flow-root > #flow-diffs-footer" in FLOW_CSS
+    assert "#flow-root > #flow-diffs-footer {\n  position: static;" in FLOW_CSS
     assert "#flow-draft-body table.flow-data tbody tr { height: 1px; }" in FLOW_CSS
     assert "min-height: 52px;" in FLOW_CSS
     assert "#flow-draft-body .flow-chip-meta" in FLOW_CSS
@@ -5578,3 +5578,34 @@ def test_xml_export_modal_downloads_when_readiness_is_blocked(
     assert "Fill in and download XML" not in html
 
 
+
+def test_draft_recalculating_state_uses_skeletons_and_locks_export() -> None:
+    """TARIC/value/duty are visibly pending while the draft is recalculated."""
+
+    set_lang("bg")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE pipe",
+        taric_code="3901209000",
+        origin_country="DE",
+        package_count="935",
+        net_mass="23375 kg",
+        status=ItemStatus.SUCCESS,
+    )
+    html = to_xml(
+        render_flow_draft_body(
+            "job-refreshing",
+            items=[item],
+            matrix=_matrix(),
+            worksheet=None,
+            flagged=False,
+            lodging_office="",
+            refresh_state="refreshing",
+        )
+    )
+
+    assert "Преизчисляване на черновата..." in html
+    assert "Прилагане на избраните различия" in html
+    assert html.count("flow-skeleton-cell") == 3
+    assert "⟳ Изчисляване..." in html
+    assert "disabled" in html

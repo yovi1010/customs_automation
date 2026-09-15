@@ -75,7 +75,7 @@ def render_draft_source_review(
         *fields,
         A(
             t("flow.repair_edit_rows"),
-            href=f"/batch/packet-review/{job_id}/surface",
+            href=f"/batch/flow/{job_id}/declaration",
             cls="flow-btn flow-btn-secondary",
         ) if job and job.document_bundle else None,
         id="flow-source-review",

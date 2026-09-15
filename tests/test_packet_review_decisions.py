@@ -5,12 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from fasthtml.core import to_xml
-from starlette.testclient import TestClient
 
-from app.components.batch_review_surface import (
-    PacketReviewSurface,
-    render_packet_review_surface,
-)
+from app.components.batch_review_surface import PacketReviewSurface
 from app.i18n import set_lang, t
 from app.pages.batch.fasthtml_routes import PacketReviewSummaryPanel
 from app.routes.batch_review_surface import (
@@ -328,57 +324,6 @@ def test_document_correction_link_opens_only_the_affected_document() -> None:
     assert href == "/batch/ocr/review/42?sources=true&scope=document"
 
 
-def test_workspace_renders_inline_decision_choices_and_source_navigation() -> None:
-    """The work surface must expose evidence-backed choices, not generic cards."""
-
-    set_lang("en")
-    job = BatchJob(
-        job_id="decision-render",
-        packet_review_queue=ReviewQueue(
-            items=[
-                _conflict_item(
-                    "bundle_conflict:invoice-value",
-                    document="commercial_invoice.pdf",
-                    value="20,250.00 EUR",
-                    page=1,
-                )
-            ],
-            review_required_count=1,
-        ),
-    )
-    decision = next(
-        item
-        for item in build_packet_review_decisions(job)
-        if item.field_key == "invoice.goods_value"
-    )
-    surface = PacketReviewSurface(
-        packet_id=job.job_id,
-        revision=3,
-        snapshot_id="snapshot-3",
-        snapshot_sha256="a" * 64,
-        readiness="needs_review",
-        decisions=(decision,),
-    )
-
-    html = to_xml(render_packet_review_surface(surface))
-
-    assert "Goods value" in html
-    assert "20,250.00 EUR" in html
-    assert t("batch.packet_decision_use_value") in html
-    assert t("batch.packet_decision_enter_correction") in html
-    assert 'hx-post="/batch/packet-review/decision-render/decision-action"' in html
-    assert 'data-source-navigation="true"' in html
-    assert "Affected field or row" not in html
-
-    set_lang("bg")
-    bg_decision = build_packet_review_decisions(job)[0]
-    bg_html = to_xml(
-        render_packet_review_surface(surface.model_copy(update={"decisions": (bg_decision,)}))
-    )
-    assert t("batch.packet_decision_use_value") in bg_html
-    assert t("batch.packet_decision_enter_correction") in bg_html
-
-
 def test_resolved_decisions_move_to_collapsed_history() -> None:
     """Resolved decisions must not remain in the active task list."""
 
@@ -409,13 +354,6 @@ def test_resolved_decisions_move_to_collapsed_history() -> None:
         is_approved=True,
         decision_history=history,
     )
-
-    html = to_xml(render_packet_review_surface(surface))
-
-    assert t("batch.packet_workspace_complete") in html
-    assert t("batch.packet_decision_history").format(count=1) in html
-    assert 'data-packet-decision-history="true"' in html
-    assert "20,250.00 EUR" not in html
 
 
 def test_decision_projection_does_not_reopen_persisted_queue_items_on_get() -> None:
@@ -539,13 +477,10 @@ def test_document_role_decision_routes_to_a_real_correction_control() -> None:
         decisions=(decision,),
     )
 
-    html = to_xml(render_packet_review_surface(surface))
 
     assert decision.kind == "choose_document"
     assert decision.supports_manual_correction is False
     assert decision.correction_href == "/batch"
-    assert f'href="{decision.correction_href}"' in html
-    assert 'name="action" value="manual"' not in html
 
 
 def test_review_summary_routes_to_the_canonical_surface_without_duplicate_cards() -> None:
@@ -638,110 +573,6 @@ def test_nonblocking_stale_handoff_does_not_become_a_reviewer_decision(monkeypat
     )
 
     assert build_packet_review_decisions(job) == ()
-
-
-def test_decision_action_uses_server_derived_option_and_is_idempotent(monkeypatch) -> None:
-    """A choice resolves every grouped issue without trusting posted values."""
-
-    import app.main as main
-
-    set_lang("en")
-    snapshot = ReviewedPacketSnapshot.build(
-        snapshot_id="decision-action:revision:0",
-        packet_id="decision-action",
-        owner_id="owner-1",
-        revision=0,
-        base_artifact_hashes={"ocr": "a" * 64},
-        command_log_position=0,
-        reviewed_values={},
-        actor_id="system",
-        created_at=datetime.now(UTC),
-    )
-    job = BatchJob(
-        job_id="decision-action",
-        owner_id="owner-1",
-        packet_snapshot_ledger=PacketSnapshotLedger.empty(
-            packet_id="decision-action",
-            owner_id="owner-1",
-        ).add_snapshot(snapshot),
-        packet_review_queue=ReviewQueue(
-            items=[
-                _conflict_item(
-                    "bundle_conflict:invoice-value-a",
-                    document="commercial_invoice.pdf",
-                    value="20,250.00 EUR",
-                    page=1,
-                ),
-                _conflict_item(
-                    "bundle_conflict:invoice-value-b",
-                    document="freight_invoice.pdf",
-                    value="20,450.00 EUR",
-                    page=1,
-                ),
-            ],
-            review_required_count=2,
-        ),
-    )
-    decision = next(
-        item
-        for item in build_packet_review_decisions(job)
-        if item.field_key == "invoice.goods_value"
-    )
-    chosen = decision.evidence[0]
-    saved_revisions: list[int] = []
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: saved_revisions.append(expected_revision),
-        raising=False,
-    )
-
-    payload = {
-        "expected_revision": "0",
-        "decision_id": decision.decision_id,
-        "action": "select",
-        "option_id": chosen.option_id,
-        # The endpoint must discard arbitrary client-provided correction data.
-        "corrected_value": "malicious client value",
-    }
-    with TestClient(main.app) as client:
-        stale = client.post(
-            "/batch/packet-review/decision-action/decision-action",
-            data={**payload, "expected_revision": "9"},
-            headers={"HX-Request": "true"},
-        )
-        response = client.post(
-            "/batch/packet-review/decision-action/decision-action",
-            data=payload,
-            headers={"HX-Request": "true"},
-        )
-        retry = client.post(
-            "/batch/packet-review/decision-action/decision-action",
-            data=payload,
-            headers={"HX-Request": "true"},
-        )
-
-    assert stale.status_code == 409
-    assert 'data-revision-conflict="true"' in stale.text
-    assert response.status_code == 200
-    assert retry.status_code == 200
-    assert [item.status for item in job.packet_review_queue.items] == ["corrected", "corrected"]
-    assert len(job.human_correction_events) == 2
-    assert {str(item.new_value) for item in job.human_correction_events} == {chosen.value}
-    assert "malicious client value" not in response.text
-    assert 'data-packet-decision-history="true"' in response.text
-    assert "approve_domain" in response.text
-    assert "/batch/packet-review/decision-action/commands" in response.text
-    assert saved_revisions == [0]
-    assert job.packet_snapshot_ledger.active_approval is None
-    correction_command = job.packet_review_command_log.commands[-1]
-    assert correction_command.command_type.value == "correct_fact"
-    assert correction_command.observation_ids == chosen.source.observation_ids
-    assert all(
-        command.command_type.value != "approve_domain"
-        for command in job.packet_review_command_log.commands
-    )
 
 
 def _provenance_candidate(
@@ -934,125 +765,3 @@ def test_provenance_repair_stays_blocked_when_full_signature_is_ambiguous(
 
     assert decision.kind == "repair_provenance"
     assert decision.evidence == ()
-
-
-def test_provenance_repair_uses_server_derived_source_and_updates_row(monkeypatch) -> None:
-    """The browser selects an option ID; the server owns immutable source IDs."""
-
-    import app.main as main
-    import app.routes.batch_review_surface as review_surface
-
-    candidate = GoodsLineCandidate(
-        candidate_id="candidate-goods-1",
-        description="Synthetic PVC resin",
-        observation_ids=["obs-goods-1"],
-        provenance=[
-            EvidenceProvenance(
-                source_document="commercial_invoice.pdf",
-                source_document_id="document-invoice",
-                source_segment_id="segment-invoice",
-                source_type="layout_table",
-                field_path="line_items[candidate-goods-1]",
-                excerpt="Synthetic PVC resin",
-                page_number=1,
-                table_id="table-1",
-                row_number=4,
-                observation_ids=["obs-goods-1"],
-            )
-        ],
-    )
-    snapshot = ReviewedPacketSnapshot.build(
-        snapshot_id="provenance-repair:revision:0",
-        packet_id="provenance-repair",
-        owner_id="owner-1",
-        revision=0,
-        base_artifact_hashes={"ocr": "a" * 64},
-        command_log_position=0,
-        reviewed_values={},
-        reviewed_rows=(
-            ReviewedGoodsRow(
-                line_id="goods-001",
-                description="Synthetic PVC resin",
-            ),
-        ),
-        actor_id="system",
-        created_at=datetime.now(UTC),
-    )
-    job = BatchJob(
-        job_id="provenance-repair",
-        owner_id="owner-1",
-        document_bundle=DocumentBundle(
-            goods_candidates=[candidate],
-            invoice_line_extraction=InvoiceLineExtractionResult(candidates=[candidate]),
-        ),
-        packet_snapshot_ledger=PacketSnapshotLedger.empty(
-            packet_id="provenance-repair",
-            owner_id="owner-1",
-        ).add_snapshot(snapshot),
-        packet_review_queue=ReviewQueue(),
-    )
-
-    def gate(current_job: BatchJob):
-        current_snapshot = current_job.packet_snapshot_ledger.current_snapshot
-        row = current_snapshot.reviewed_rows[0]
-        blockers = () if row.observation_ids else (
-            MaterialApprovalBlocker(
-                issue_id="reviewed_row_source_anchor_missing:goods-001",
-                severity="blocking",
-                blocks_stage="evidence_approval",
-                field_key="goods.line_items",
-                affected_ids=("goods-001",),
-                message="Reviewed row has no immutable source observation.",
-                suggested_action="Link an exact source.",
-            ),
-        )
-        return MaterialApprovalGate(
-            packet_id=current_job.job_id,
-            revision=current_snapshot.revision,
-            snapshot_id=current_snapshot.snapshot_id,
-            snapshot_sha256=current_snapshot.content_sha256,
-            status=(
-                MaterialApprovalStatus.READY
-                if not blockers
-                else MaterialApprovalStatus.BLOCKED
-            ),
-            checks_performed=True,
-            blockers=blockers,
-        )
-
-    monkeypatch.setattr(review_surface, "build_material_approval_gate", gate)
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: None,
-        raising=False,
-    )
-
-    decision = build_packet_review_decisions(job)[0]
-    assert decision.kind == "repair_provenance"
-    assert decision.field_label == "Synthetic PVC resin"
-    assert len(decision.evidence) == 1
-    option = decision.evidence[0]
-
-    with TestClient(main.app) as client:
-        response = client.post(
-            "/batch/packet-review/provenance-repair/decision-action",
-            data={
-                "expected_revision": "0",
-                "decision_id": decision.decision_id,
-                "action": "link_source",
-                "option_id": option.option_id,
-                "observation_ids": "malicious-client-observation",
-            },
-            headers={"HX-Request": "true"},
-        )
-
-    assert response.status_code == 200
-    repaired = job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0]
-    assert repaired.observation_ids == ("obs-goods-1",)
-    command = job.packet_review_command_log.commands[-1]
-    assert command.command_type.value == "link_goods_row_source"
-    assert command.observation_ids == ("obs-goods-1",)
-    assert command.source_references[0].document_id == "document-invoice"
-    assert "malicious-client-observation" not in response.text

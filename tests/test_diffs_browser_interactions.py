@@ -102,7 +102,7 @@ def test_browser_save_cancel_reconcile_and_continue(tmp_path, monkeypatch) -> No
         assert table.evaluate("e=>e.scrollWidth <= e.clientWidth + 1")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.locator("#flow-diffs-body").evaluate("e=>getComputedStyle(e).overflowY") == "visible"
-        assert abs(page.locator("#flow-diffs-footer").bounding_box()["y"] + page.locator("#flow-diffs-footer").bounding_box()["height"] - 900) < 2
+        assert page.locator("#flow-diffs-footer").evaluate("e=>getComputedStyle(e).position") == "static"
 
         # The next question is a real mismatch with the unchanged printed total.
         total_row = table.locator('tr[data-field-key="invoice.total_amount"]')
@@ -133,7 +133,7 @@ def test_browser_save_cancel_reconcile_and_continue(tmp_path, monkeypatch) -> No
         assert gate.can_approve, [(b.issue_id, b.blocks_stage) for b in gate.blockers]
         table.locator("xpath=ancestor::details").evaluate("e=>e.open=false")
         page.evaluate("scrollTo(0,0)")
-        assert abs(page.locator("#flow-diffs-footer").bounding_box()["y"] + page.locator("#flow-diffs-footer").bounding_box()["height"] - 900) < 2
+        assert page.locator("#flow-diffs-footer").evaluate("e=>getComputedStyle(e).position") == "static"
         assert page.evaluate("document.documentElement.scrollHeight <= innerHeight + 2")
         proceed.click()
         expect(page.locator("#flow-draft-body")).to_be_visible()

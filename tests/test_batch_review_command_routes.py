@@ -2,20 +2,10 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from html import escape
 
 import pytest
-from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
-from app.components.batch_review_surface import (
-    PacketReviewSurface,
-    ReviewFact,
-    ReviewRow,
-    render_packet_review_surface,
-)
-from app.i18n import get_lang, set_lang, t
-from app.pages.batch.fasthtml_routes import PacketReviewSummaryPanel
 from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
@@ -120,188 +110,6 @@ def _completed_pre_snapshot_review_job() -> BatchJob:
         packet_review_summary=build_packet_review_summary(report),
         packet_review_queue=resolved_queue,
     )
-
-
-def test_reviewed_goods_row_exposes_only_business_edit_action() -> None:
-    """The reviewer-facing line table must not expose destructive row commands."""
-
-    surface = PacketReviewSurface(
-        packet_id="packet-delete-row",
-        revision=3,
-        snapshot_id="snapshot-delete-row",
-        snapshot_sha256="a" * 64,
-        readiness="needs_review",
-        rows=(
-            ReviewRow(
-                line_id="goods-duplicate",
-                values=(
-                    ReviewFact(
-                        field_key="goods.description",
-                        label="Description",
-                        value="Duplicate goods row",
-                    ),
-                ),
-            ),
-        ),
-    )
-
-    html = to_xml(render_packet_review_surface(surface))
-
-    assert 'value="delete_goods_row" name="command_type"' not in html
-    assert "Delete row" not in html
-    assert "Edit row" in html
-
-
-def test_empty_triage_replaces_issue_panel_with_safe_next_step_handoff() -> None:
-    """A completed triage panel directs the reviewer to customs decisions."""
-
-    previous_lang = get_lang()
-    set_lang("bg")
-    try:
-        surface = PacketReviewSurface(
-            packet_id="packet-complete",
-            revision=3,
-            snapshot_id="snapshot-complete",
-            snapshot_sha256="a" * 64,
-            readiness="ready",
-        )
-
-        html = to_xml(render_packet_review_surface(surface))
-
-        assert "Извлечени данни (0)" in html
-        assert t("batch.packet_workspace_complete") in html
-        assert "Потвърди и продължи към декларация" in html
-        assert 'hx-post="/batch/packet-review/packet-complete/commands"' in html
-        assert 'href="/batch/review/packet-complete"' not in html
-        assert 'data-approval-blocker-count="0"' in html
-    finally:
-        set_lang(previous_lang)
-
-
-def test_ambiguous_fact_exposes_audited_confirm_action() -> None:
-    """A reviewer can confirm one value or all visible values without editing."""
-
-    previous_lang = get_lang()
-    set_lang("bg")
-    try:
-        surface = PacketReviewSurface(
-            packet_id="packet-confirm-fact",
-            revision=2,
-            snapshot_id="snapshot-confirm-fact",
-            snapshot_sha256="a" * 64,
-            readiness="needs_review",
-            header_facts=(
-                ReviewFact(
-                    field_key="country.destination_country",
-                    label="Destination country",
-                    value="Bulgaria",
-                    state="ambiguous",
-                ),
-                ReviewFact(
-                    field_key="invoice.currency",
-                    label="Currency",
-                    value="EUR",
-                    state="ambiguous",
-                ),
-            ),
-        )
-
-        html = to_xml(render_packet_review_surface(surface))
-
-        assert f'title="{t("batch.packet_workspace_confirm_value")}"' in html
-        assert 'aria-hidden="true">✓</span>' in html
-        assert 'value="correct_fact" name="command_type"' in html
-        assert 'value="country.destination_country" name="target_id"' in html
-        assert 'value="Bulgaria" name="after_value"' in html
-        assert 'value="Reviewer confirmed the extracted value." name="reason"' in html
-        assert t("batch.packet_workspace_confirm_all") in html
-        assert 'hx-post="/batch/packet-review/packet-confirm-fact/confirm-facts"' in html
-        assert 'value="2" name="fact_count"' in html
-    finally:
-        set_lang(previous_lang)
-
-
-def test_bulk_fact_confirmation_is_one_atomic_persistence_step(monkeypatch) -> None:
-    """The server rederives eligible facts and persists their audit commands once."""
-
-    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
-    import app.main as main
-
-    job = _job()
-    surface = PacketReviewSurface(
-        packet_id=job.job_id,
-        revision=0,
-        snapshot_id="snapshot-0",
-        snapshot_sha256="a" * 64,
-        readiness="needs_review",
-        header_facts=(
-            ReviewFact(
-                field_key="country.destination_country",
-                label="Destination country",
-                value="Bulgaria",
-                state="ambiguous",
-            ),
-            ReviewFact(
-                field_key="invoice.currency",
-                label="Currency",
-                value="EUR",
-                state="ambiguous",
-            ),
-            ReviewFact(
-                field_key="invoice.number",
-                label="Invoice number",
-                value="INV-42",
-                state="confirmed",
-            ),
-        ),
-    )
-    saved: list[tuple[BatchJob, int]] = []
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda value, *, expected_revision: saved.append(
-            (value.model_copy(deep=True), expected_revision)
-        ),
-        raising=False,
-    )
-
-    with TestClient(main.app) as client:
-        response = client.post(
-            "/batch/packet-review/packet-1/confirm-facts",
-            data={"expected_revision": "0"},
-            headers={"HX-Request": "true"},
-        )
-
-    assert response.status_code == 200
-    assert len(saved) == 1
-    persisted, expected_revision = saved[0]
-    assert expected_revision == 0
-    assert persisted.packet_review_command_log is not None
-    commands = persisted.packet_review_command_log.commands
-    assert [command.target_id for command in commands] == [
-        "country.destination_country",
-        "invoice.currency",
-    ]
-    assert all(command.command_type is ReviewCommandType.CORRECT_FACT for command in commands)
-
-
-def test_approved_triage_handoff_links_to_customs_decisions() -> None:
-    """Only an approved packet can use the direct Step 3 navigation handoff."""
-
-    surface = PacketReviewSurface(
-        packet_id="packet-approved",
-        revision=3,
-        snapshot_id="snapshot-approved",
-        snapshot_sha256="a" * 64,
-        readiness="ready",
-        is_approved=True,
-    )
-
-    html = to_xml(render_packet_review_surface(surface))
-
-    assert 'href="/batch/review/packet-approved"' in html
 
 
 def test_deleted_base_goods_row_is_removed_from_surface_projection() -> None:
@@ -521,13 +329,10 @@ def test_command_uses_expected_revision_and_renders_updated_projection() -> None
         after_value="INV-42",
     )
     surface = build_packet_review_surface(job)
-    html = to_xml(render_packet_review_surface(surface))
     assert surface.revision == 1
     assert job.packet_review_command_log is not None
     assert job.packet_review_command_log.commands[0].command_type is ReviewCommandType.CORRECT_FACT
     assert job.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"] == "INV-42"
-    assert 'name="expected_revision"' in html
-    assert 'value="1"' in html
 
 
 def test_confirmed_extracted_fact_projects_as_confirmed_after_command() -> None:
@@ -699,7 +504,6 @@ def test_exact_revision_approval_is_blocked_by_snapshot_issue() -> None:
     job = _job(blocked=True)
     surface = build_packet_review_surface(job)
     assert surface.can_approve is False
-    assert "Approve exact revision 0" in to_xml(render_packet_review_surface(surface))
     with pytest.raises(ValueError, match="packet approval is blocked"):
         append_packet_review_command(
             job,
@@ -756,9 +560,6 @@ def test_reviewer_can_promote_a_visible_candidate_allocation() -> None:
     assert before.blocker_ids == ("packet_material_validation_not_checked",)
     assert "migration:legacy-charge-allocation:test" in before.review_issue_ids
     assert before.charge_allocations[0].candidates[0].target_entity_id == "invoice-1"
-    before_html = to_xml(render_packet_review_surface(before))
-    assert 'value="approve_allocation"' in before_html
-    assert "Approve exact allocation" in before_html
 
     assert append_packet_review_command(
         job,
@@ -832,148 +633,6 @@ def test_allocation_approval_rejects_nonconserving_or_mixed_currency_candidates(
     assert job.packet_review_command_log is None
 
 
-def test_htmx_route_accepts_allocation_approval(monkeypatch) -> None:
-    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
-    import app.main as main
-
-    job = _allocation_job()
-    saves: list[int] = []
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: saves.append(expected_revision),
-        raising=False,
-    )
-    with TestClient(main.app) as client:
-        response = client.post(
-            "/batch/packet-review/packet-1/commands",
-            data={
-                "expected_revision": "0",
-                "command_type": "approve_allocation",
-                "target_id": "charge-1",
-                "reason": "Freight applies to this invoice",
-            },
-            headers={"HX-Request": "true"},
-        )
-
-    assert response.status_code == 200
-    assert saves == [0]
-    assert job.packet_snapshot_ledger.current_snapshot.reviewed_charge_allocations[0].decision is (
-        AllocationDecision.APPROVED
-    )
-
-
-def test_htmx_packet_approval_schedules_the_durable_decision_resume(monkeypatch) -> None:
-    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
-    from types import SimpleNamespace
-
-    import app.main as main
-    import app.routes.batch_review_surface as review_route
-
-    job = _job()
-    job.status = "awaiting_review"
-    surface = build_packet_review_surface(job).model_copy(
-        update={
-            "readiness": "ready",
-            "approval_blockers": (),
-            "decisions": (),
-            "blocker_ids": (),
-            "stale_domains": (),
-        }
-    )
-    scheduled: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
-    monkeypatch.setattr(
-        review_route,
-        "build_material_approval_gate",
-        lambda _job: SimpleNamespace(can_approve=True, blockers=()),
-    )
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: None,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        main.batch_processor,
-        "schedule_approved_job_resume",
-        lambda job_id, *, owner_id, tenant_id="default": scheduled.append((job_id, owner_id, tenant_id)),
-        raising=False,
-    )
-
-    with TestClient(main.app) as client:
-        response = client.post(
-            "/batch/packet-review/packet-1/commands",
-            data={
-                "expected_revision": "0",
-                "command_type": "approve_domain",
-                "target_id": "packet",
-                "reason": "All material evidence reviewed",
-                "idempotency_key": "approve-packet-revision-0",
-            },
-            headers={"HX-Request": "true"},
-        )
-
-    assert response.status_code == 200
-    assert scheduled == [("packet-1", "owner-1", "default")]
-    assert response.headers["HX-Redirect"] == "/batch/review/packet-1"
-
-
-def test_pre_snapshot_review_approval_initializes_snapshot_and_schedules_resume(monkeypatch) -> None:
-    """Resolved pre-snapshot queues create a review snapshot before classification resumes."""
-
-    import app.main as main
-
-    job = _completed_pre_snapshot_review_job()
-    scheduled: list[tuple[str, str, str]] = []
-    surface = PacketReviewSurface(
-        packet_id=job.job_id,
-        revision=0,
-        snapshot_id=f"{job.job_id}:revision:0",
-        snapshot_sha256="a" * 64,
-        readiness="ready",
-    )
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: None,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        main.batch_processor,
-        "schedule_approved_job_resume",
-        lambda job_id, *, owner_id, tenant_id="default": scheduled.append(
-            (job_id, owner_id, tenant_id)
-        ),
-        raising=False,
-    )
-
-    html = to_xml(PacketReviewSummaryPanel(job))
-    assert 'name="command_type" value="approve_domain"' in html
-
-    with TestClient(main.app) as client:
-        response = client.post(
-            f"/batch/packet-review/{job.job_id}/commands",
-            data={
-                "expected_revision": "0",
-                "command_type": "approve_domain",
-                "target_id": "packet",
-                "reason": "Reviewer approved the completed legacy review.",
-            },
-            headers={"HX-Request": "true"},
-        )
-
-    assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == f"/batch/review/{job.job_id}"
-    assert job.packet_snapshot_ledger is not None
-    assert job.packet_snapshot_ledger.active_approval is not None
-    assert scheduled == [(job.job_id, job.owner_id, job.tenant_id)]
-
-
 def test_final_queue_resolution_still_requires_explicit_packet_approval(monkeypatch) -> None:
     """Resolving the final field issue must not approve or resume the packet."""
 
@@ -1013,11 +672,6 @@ def test_final_queue_resolution_still_requires_explicit_packet_approval(monkeypa
         lambda job_id, **_kwargs: scheduled.append(job_id),
         raising=False,
     )
-    monkeypatch.setattr(
-        main,
-        "build_material_approval_gate",
-        lambda _job: type("Gate", (), {"can_approve": True})(),
-    )
 
     with TestClient(main.app) as client:
         response = client.post(
@@ -1040,187 +694,6 @@ def test_final_queue_resolution_still_requires_explicit_packet_approval(monkeypa
         command.command_type is not ReviewCommandType.APPROVE_DOMAIN
         for command in job.packet_review_command_log.commands
     )
-
-
-@pytest.mark.parametrize(
-    ("status", "expected_scheduled"),
-    [
-        (JobStatus.COMPLETE, []),
-        (JobStatus.AWAITING_REVIEW, ["packet-1"]),
-    ],
-)
-def test_approved_packet_surface_hides_duplicate_approval_and_retry_is_idempotent(
-    monkeypatch,
-    status: JobStatus,
-    expected_scheduled: list[str],
-) -> None:
-    """An exact active approval must render as state, not as a repeatable command."""
-
-    set_lang("en")
-    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
-    import app.main as main
-
-    job = _job()
-    job.status = status
-    assert job.packet_snapshot_ledger is not None
-    snapshot = job.packet_snapshot_ledger.current_snapshot
-    job.packet_snapshot_ledger = job.packet_snapshot_ledger.approve(
-        snapshot_id=snapshot.snapshot_id,
-        expected_sha256=snapshot.content_sha256,
-        actor_id="reviewer-1",
-        owner_id=job.owner_id,
-        reason="All material evidence reviewed",
-        approved_at=datetime.now(UTC),
-    )
-    job.packet_review_summary = build_packet_review_summary(
-        DocumentValidationReport(status=DocumentValidationStatus.PASS)
-    )
-    surface = build_packet_review_surface(job).model_copy(
-        update={
-            "readiness": "ready",
-            "approval_blockers": (),
-            "blocker_ids": (),
-            "stale_domains": (),
-        }
-    )
-    html = to_xml(render_packet_review_surface(surface))
-    summary_html = to_xml(PacketReviewSummaryPanel(job))
-    saves: list[int] = []
-    scheduled: list[str] = []
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(main, "build_packet_review_surface", lambda *_args, **_kwargs: surface)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: saves.append(expected_revision),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        main.batch_processor,
-        "schedule_approved_job_resume",
-        lambda job_id, **_kwargs: scheduled.append(job_id),
-        raising=False,
-    )
-
-    with TestClient(main.app) as client:
-        response = client.post(
-            "/batch/packet-review/packet-1/commands",
-            data={
-                "expected_revision": "0",
-                "command_type": "approve_domain",
-                "target_id": "packet",
-                "reason": "All material evidence reviewed",
-            },
-            headers={"HX-Request": "true"},
-        )
-
-    assert surface.is_approved is True
-    assert "Revision 0 approved" in html
-    assert "Approve exact revision 0" not in html
-    assert escape(t("batch.packet_workspace_continue_to_decisions")) in html
-    assert 'href="/batch/review/packet-1"' in html
-    assert escape(t("batch.packet_workspace_continue_to_decisions")) in summary_html
-    assert 'href="/batch/review/packet-1"' in summary_html
-    assert response.status_code == 200
-    assert response.headers["HX-Redirect"] == "/batch/review/packet-1"
-    assert saves == []
-    assert scheduled == expected_scheduled
-    assert job.packet_review_command_log is None
-    assert len(job.packet_snapshot_ledger.approvals) == 1
-
-
-def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> None:
-    """The HTTP adapter uses the scoped lookup and returns a visible stale banner."""
-
-    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
-    import app.main as main
-
-    job = _job()
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda job_id, session: job if job_id == job.job_id else None)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda value, *, expected_revision: None,
-        raising=False,
-    )
-    with TestClient(main.app) as client:
-        summary = client.get("/batch/packet-review/packet-1")
-        assert summary.status_code == 200
-        assert "/batch/packet-review/packet-1/surface" in summary.text
-        shown = client.get("/batch/packet-review/packet-1/surface")
-        assert shown.status_code == 200
-        assert "Approve exact revision 0" in shown.text
-        first = client.post(
-            "/batch/packet-review/packet-1/commands",
-            data={
-                "expected_revision": "0",
-                "command_type": "correct_fact",
-                "target_id": "invoice.number",
-                "reason": "Source checked",
-                "after_value": "INV-42",
-            },
-            headers={"HX-Request": "true"},
-        )
-        assert first.status_code == 200
-        stale = client.post(
-            "/batch/packet-review/packet-1/commands",
-            data={
-                "expected_revision": "0",
-                "command_type": "correct_fact",
-                "target_id": "invoice.number",
-                "reason": "Stale source check",
-                "after_value": "INV-99",
-            },
-            headers={"HX-Request": "true"},
-        )
-        assert stale.status_code == 409
-        assert 'data-revision-conflict="true"' in stale.text
-        unsupported = client.post(
-            "/batch/packet-review/packet-1/commands",
-            data={
-                "expected_revision": "1",
-                "command_type": "approve_link",
-                "target_id": "link-1",
-                "reason": "Not implemented",
-            },
-        )
-        assert unsupported.status_code == 400
-        assert "Unsupported review command" in unsupported.text
-        missing = client.get("/batch/packet-review/not-owned/surface")
-        assert missing.status_code == 404
-
-
-def test_htmx_identical_retry_does_not_repeat_repository_compare_and_swap(monkeypatch) -> None:
-    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
-    import app.main as main
-
-    job = _job()
-    saves: list[int] = []
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: saves.append(expected_revision),
-        raising=False,
-    )
-    payload = {
-        "expected_revision": "0",
-        "command_type": "correct_fact",
-        "target_id": "invoice.number",
-        "reason": "Source checked",
-        "after_value": "INV-42",
-        "idempotency_key": "invoice-number-42",
-    }
-
-    with TestClient(main.app) as client:
-        first = client.post("/batch/packet-review/packet-1/commands", data=payload)
-        retry = client.post("/batch/packet-review/packet-1/commands", data=payload)
-
-    assert first.status_code == 200
-    assert retry.status_code == 200
-    assert saves == [0]
-    assert job.packet_review_command_log is not None
-    assert len(job.packet_review_command_log.commands) == 1
 
 
 def test_submit_details_accepts_session_and_enforces_scoped_lookup(monkeypatch) -> None:

@@ -347,7 +347,7 @@ def _primary_action(
 ) -> WorkflowPrimaryAction:
     """Choose exactly one stage-appropriate CTA without relaxing readiness."""
 
-    source_href = f"/batch/packet-review/{job.job_id}/surface"
+    source_href = f"/batch/flow/{job.job_id}/diffs"
     if stage is BatchWorkflowStage.GOODS:
         blockers = [item for item in issues if item.domain in {"goods", "documents"}] or issues
         return WorkflowPrimaryAction(

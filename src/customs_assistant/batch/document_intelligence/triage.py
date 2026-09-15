@@ -707,7 +707,7 @@ _ANALYSIS_CERTIFICATE_HEADING_RE = re.compile(
 )
 _ANALYSIS_CERTIFICATE_DETAIL_PATTERNS = (
     re.compile(r"\b(batch|lot)\s*(?:no|number|id|code)?\b", re.IGNORECASE),
-    re.compile(r"\b(test\s+parameter|parameter|analyte|test\s+result|result)\b", re.IGNORECASE),
+    re.compile(r"\b(test\s+parameters?|parameters?|analytes?|test\s+results?|results?)\b", re.IGNORECASE),
     re.compile(r"\b(specification|test\s+method|method|assay|moisture|purity|concentration)\b", re.IGNORECASE),
     re.compile(r"\b(product|grade|cas\s*(?:no|number)?)\b", re.IGNORECASE),
 )
@@ -2089,6 +2089,26 @@ class DocumentTriageClassifier:
             first_line = self._first_content_line(normalized)
             if first_line:
                 evidence = [first_line]
+
+        # Analytical totals are not transaction totals. Require a real heading
+        # and independent test structure, and retain review for competing titles.
+        heading_text = "\n".join(line for line in normalized.splitlines() if line.strip())
+        heading_text = "\n".join(heading_text.splitlines()[:8])
+        if (
+            self._has_strong_analysis_certificate_authority(normalized)
+            and not re.search(r"\b(?:commercial|freight|service)\s+invoice\b", heading_text, re.IGNORECASE)
+            and document_type in {DocumentType.COMMERCIAL_INVOICE, DocumentType.UNKNOWN, DocumentType.OTHER}
+        ):
+            document_type = DocumentType.CERTIFICATE_OF_ANALYSIS
+            role = _ROLE_BY_TYPE[document_type]
+            confidence = max(confidence, self.confidence_threshold)
+            record = record.model_copy(update={
+                "document_type": document_type,
+                "role": role,
+                "legal_function": self._legal_function_for_document_type(document_type),
+                "usable_for": self._triage_uses_for_document(document_type, role),
+            }) if record is not None else None
+            evidence = [line for line in normalized.splitlines() if _ANALYSIS_CERTIFICATE_HEADING_RE.search(line)]
 
         profile = _PROFILE_BY_TYPE.get(document_type, ExtractionProfile.GENERIC)
         role = (

@@ -30,6 +30,7 @@ from customs_assistant.classification.decision_engine import (
 )
 from customs_assistant.classification.decision_models import ClassificationCandidate, ClassificationFactSet
 from customs_assistant.classification.ecj_search import ECJSearchEngine
+from customs_assistant.core.classification_evidence import PIPELINE_VERSION
 from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.lineage import compute_decision_id
@@ -222,7 +223,10 @@ Additional principles:
 - Always check Section and Chapter legal notes for exclusions first
 - For composite goods or retail sets, compare plausible candidate headings and reject alternatives using a multi-factor essential-character analysis.
 - When explaining why an alternative classification code was rejected, write the justification for a human Customs Broker, not a software developer.
-- Acceptable rejection examples: "Rejected: A more specific category was found for this product." or "Отхвърлен: Намерена е по-специфична категория за този продукт."
+- For each HS, CN and TARIC choice, check the full parent path before the leaf. An "Other" leaf inherits every parent condition; it is not a catch-all outside that parent.
+- Compare siblings at the same indentation level. For each plausible alternative, identify the official definition, decisive criterion, document-supported fact and source, and any missing evidence. "More specific" alone is not a justification.
+- Distinguish documentary facts, model inferences and unresolved assumptions. A trade name, packaging type or lack of evidence for one sibling does not prove another sibling fits.
+- When the physical form, composition or use required by the parent is not established, ask a targeted question and keep the code provisional; do not manufacture chemical identity or concentration from product ratios.
 - NEVER output raw logic logs such as "LLM selected a residual Other code without explaining why no more specific child applied" or "specificity score -10.00".
 - Scope boundary: Restrict your reasoning EXCLUSIVELY to WCO General Interpretative Rules (GIR),
   Section Notes, Chapter Notes, heading/subheading descriptions, CN/TARIC nomenclature text,
@@ -623,7 +627,7 @@ class TARICClassifier:
             self._model_provider = "mock"
             self._model_id = str(getattr(llm_impl, "model", "mock") or "mock")
         self._taric_version = get_config().taric_version
-        self._classification_cache_version = f"{self._taric_version}|{BTI_RETRIEVAL_ALGORITHM_VERSION}"
+        self._classification_cache_version = f"{self._taric_version}|{BTI_RETRIEVAL_ALGORITHM_VERSION}|{PIPELINE_VERSION}"
         self._closed = False
         self._prompt_sha = hashlib.sha256(CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
@@ -646,7 +650,7 @@ class TARICClassifier:
             for part in (item.additional_context, fact_delta_context)
             if part
         ]
-        combined_additional_context = "\n".join(additional_context_parts)
+        combined_additional_context = "\n".join([*additional_context_parts, item.product_profile.model_dump_json(), PIPELINE_VERSION])
         cache_key = classification_cache_key(
             description=item.description,
             material=item.material,
@@ -783,29 +787,33 @@ class TARICClassifier:
         if result.needs_clarification:
             self._apply_fact_aware_clarification_cleanup(item, result)
 
-        # Validate and refine incomplete or defaulted codes before accepting them.
-        if result.taric_code and not result.needs_clarification:
-            clean_code = self._digits(result.taric_code)
-            if len(clean_code) < 8:
-                refinement_triggered = True
-                result = await self._validate_and_refine(item, result, context)
-            elif len(clean_code) < 10 or clean_code.endswith("00"):
-                refinement_triggered = True
-                result = await self._resolve_additional_digits(item, result)
-
-        if result.taric_code and not result.needs_clarification:
-            result, initial_refined = await self._confirm_or_refine_initial_declarable_code(
-                item,
-                result,
-                context,
+        # The initial model result is provisional until official siblings are compared.
+        if result.taric_code:
+            from customs_assistant.classification.evidence_comparison import compare_candidates
+            result = await compare_candidates(
+                item, result, retrieve=self._get_cached_children,
+                generate=self.llm.generate, legal_notes=self._candidate_heading_cn_notes(
+                    item.model_copy(update={"candidate_codes": list(dict.fromkeys([*item.candidate_codes, result.taric_code, *[a.code for a in result.alternatives]]))})
+                ),
+                limit=get_config().classification_max_candidate_children,
             )
-            if initial_refined:
-                refinement_triggered = True
-
-        if result.taric_code and not result.needs_clarification:
-            result = await self._rerank_candidate_for_fact_consistency(item, result)
-
-        if result.taric_code and not result.needs_clarification:
+            if result.evidence_comparison is not None and result.evidence_comparison.status == "ready":
+                try:
+                    if self._uses_structured_declarability():
+                        status = await self.duty_service.check_declarable_status(result.taric_code)
+                        exact_valid = status.is_declarable is True and not self._is_declarability_degraded(status)
+                    else:
+                        exact_valid = await self.duty_service.check_declarable(result.taric_code) is True
+                except Exception:
+                    exact_valid = False
+                if not exact_valid:
+                    result.evidence_comparison.status = "needs_review"
+                    result.evidence_comparison.failures.append("selected_code_not_verified_leaf")
+                    result.needs_clarification = True
+                    result.requires_final_confirmation = True
+                    result.confidence = ConfidenceLevel.MEDIUM
+                    result.final_confirmation_reason = "Exact TARIC declarability could not be confirmed."
+            # Deterministic contradictions remain binding even on review-required output.
             result = await self._apply_deterministic_candidate_pipeline(item, result)
 
         self._apply_precedent_selection_warning(result, language=item.language)
@@ -1042,9 +1050,8 @@ class TARICClassifier:
 
         if getattr(context, "chapter_source", None) != "none":
             return
-        if result.needs_clarification or result.confidence is not ConfidenceLevel.HIGH:
-            return
-        result.confidence = ConfidenceLevel.MEDIUM
+        if result.confidence is ConfidenceLevel.HIGH:
+            result.confidence = ConfidenceLevel.MEDIUM
         result.fact_validation_notes.append(
             "Confidence capped at medium: no HS chapter could be identified before classification, "
             "so chapter legal notes were not checked."
@@ -1360,14 +1367,14 @@ class TARICClassifier:
         try:
             children = await self.duty_service.get_valid_children(
                 prefix,
-                max_results=30,
+                max_results=get_config().classification_max_candidate_children + 1,
                 language=language,
                 include_ancestor_descriptions=True,
             )
         except TypeError:
             children = await self.duty_service.get_valid_children(
                 prefix,
-                max_results=30,
+                max_results=get_config().classification_max_candidate_children + 1,
                 language=language,
             )
         self._children_cache[cache_key] = children
@@ -1657,8 +1664,26 @@ class TARICClassifier:
             candidates,
             selected_code=result.taric_code,
         )
+        comparison = result.evidence_comparison
+        if (comparison is not None and comparison.status == "ready"
+                and decision.clarification_need is not None
+                and decision.clarification_need.reason.startswith("No candidate has supporting product facts")
+                and not decision.schema_missing_attributes
+                and all(v.passed for v in decision.validation_results)):
+            # Valid referenced evidence can support a distinction the legacy token
+            # parser does not recognize. This never overrides a contradiction.
+            decision = decision.model_copy(update={"needs_clarification": False, "clarification_need": None, "selected_code": result.taric_code, "confidence_cap": "medium"}, deep=True)
         decision_selected_code = self._digits(decision.selected_code or "")
         current_selected_code = self._digits(result.taric_code)
+        if result.evidence_comparison is not None and decision_selected_code != current_selected_code:
+            decision = decision.model_copy(update={
+                "selected_code": current_selected_code, "needs_clarification": True,
+                "confidence_cap": "medium", "high_confidence_allowed": False,
+                "rule_notes": [*decision.rule_notes, "Deterministic safeguard disagrees with the compared candidate; reviewer resolution required."],
+            }, deep=True)
+            decision_selected_code = current_selected_code
+            result.evidence_comparison.status = "needs_review"
+            result.evidence_comparison.failures.append("deterministic_selection_conflict")
         decision.original_code = current_selected_code
         decision.proposed_code = decision_selected_code or None
         rejected_codes = {
@@ -1761,6 +1786,9 @@ class TARICClassifier:
         )
 
         if decision.needs_clarification:
+            if result.evidence_comparison is not None:
+                result.evidence_comparison.status = "needs_review"
+                result.evidence_comparison.failures.append("deterministic_review_required")
             result.needs_clarification = True
             result.confidence = ConfidenceLevel.MEDIUM
             result.missing_classification_attributes = self._unique_strings(
@@ -1770,10 +1798,12 @@ class TARICClassifier:
                     *decision.schema_missing_attributes,
                 ]
             )
-            result.clarification_question = self._deterministic_clarification_question(
-                result.clarification_blockers,
-                item.language,
+            deterministic_question = self._deterministic_clarification_question(
+                result.clarification_blockers, item.language,
             )
+            result.clarification_question = " ".join(dict.fromkeys(
+                question for question in (result.clarification_question, deterministic_question) if question
+            ))
             result.requires_final_confirmation = True
             result.final_confirmation_reason = (
                 "Deterministic candidate validation requires additional product facts."

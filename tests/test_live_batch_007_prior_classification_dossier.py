@@ -255,7 +255,8 @@ def test_conflicting_perlite_codes_stay_visible_until_explicit_reviewer_approval
 
     assert not any(action.action_id == "prior_customs_code_confirmation" for action in approved.review_actions)
     assert approved.candidate_comparison.selected_code == "6806209000"
-    assert any(item.startswith("2530100000:") for item in approved.candidate_comparison.rejected_facts)
+    assert any(item.startswith("2530100000:") for item in approved.candidate_comparison.alternatives_considered)
+    assert not approved.candidate_comparison.rejected_facts
 
 
 def _line(description: str, *, line_id: str) -> NormalizedDeclarationLine:

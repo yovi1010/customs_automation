@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -22,6 +23,7 @@ from fasthtml.common import (
     P,
     Script,
     Span,
+    Strong,
     Summary,
     Table,
     Tbody,
@@ -43,6 +45,7 @@ from app.pages.batch_flow.ui import (
     flow_footer,
     flow_meta_bar,
     flow_packet_label,
+    flow_processing_banner,
     flow_stepper,
     flow_styles,
     source_card,
@@ -269,6 +272,21 @@ def _measure_chip(
     )
 
 
+def _weight_display(value: str) -> str:
+    """Normalize unambiguous mass tokens while retaining source precision."""
+    from customs_assistant.core.observations import ExactCustomsNumber
+
+    token = re.sub(r"\s*kgs?\s*$", "", value, flags=re.I).strip()
+    try:
+        number = ExactCustomsNumber.parse(token, locale=None)
+        if number.value is not None and number.value.is_finite() and not number.requires_review:
+            places = max(2, number.scale or 0)
+            return f"{number.value:,.{places}f}".replace(",", " ").replace(".", ",")
+    except ValueError:
+        pass
+    return token
+
+
 def _line_measure_chip(
     job_id: str,
     line_number: int,
@@ -283,6 +301,7 @@ def _line_measure_chip(
             field,
             value,
             extra_cls="flow-mono flow-measure-value",
+            display_value=_weight_display(value) if field in {"net_mass", "gross_mass"} else None,
         ),
         Span(meta or "\u00a0", cls="flow-chip-meta"),
         cls="flow-cell-chip flow-measure-chip",
@@ -298,6 +317,15 @@ def _line_measure_meta(item: object, displayed: str) -> str:
         if source:
             return _document_chip_meta(source)
     return t("flow.draft_chip_origin_meta")
+
+
+def _skeleton_cell() -> object:
+    """Render a non-interactive placeholder for a recalculating table value."""
+
+    return Span(
+        cls="flow-skeleton-cell",
+        aria_hidden="true",
+    )
 
 
 def _money(value: object) -> str:
@@ -399,12 +427,15 @@ def _goods_input(
     value: str,
     *,
     extra_cls: str = "",
+    display_value: str | None = None,
 ) -> object:
     return Input(
         cls=f"flow-text {extra_cls}".strip(),
         name="value",
-        value=value or "",
-        data_original=value or "",
+        value=(value if display_value is None else display_value) or "",
+        data_original=(value if display_value is None else display_value) or "",
+        data_raw_value=value or "",
+        hx_on__config_request=("if(this.value===this.dataset.original) event.detail.parameters.value=this.dataset.rawValue" if display_value is not None else None),
         hx_post=f"/batch/flow/{job_id}/line/{line_number}/goods",
         hx_trigger="change, blur",
         hx_vals=f'{{"field": "{field}"}}',
@@ -836,7 +867,7 @@ def _duty_percent_display(item: object) -> str:
     if getattr(item, "duty_review_reason", None):
         return ""
     duty_rate = getattr(item, "duty_rate", None)
-    if duty_rate is None or float(duty_rate) < 0:
+    if duty_rate is None or not math.isfinite(float(duty_rate)) or float(duty_rate) < 0:
         return ""
     return f"{float(duty_rate):g}"
 
@@ -844,6 +875,8 @@ def _duty_percent_display(item: object) -> str:
 def _duty_taric_lookup_failed(item: object) -> bool:
     """Return whether duty is empty because official TARIC lookup failed."""
 
+    if getattr(item, "duty_lookup_failed", False):
+        return True
     snapshot = getattr(item, "duty_taric_snapshot", None)
     if getattr(snapshot, "status", "") == "lookup_failed":
         return True
@@ -874,8 +907,8 @@ def _duty_taric_lookup_failed(item: object) -> bool:
     return any(needle in text for needle in needles)
 
 
-def _duty_estimate_panel(item: object, job: object | None) -> object | None:
-    """Reject stale lookup snapshots before rendering an estimate."""
+def _current_duty_snapshot(item: object, job: object | None) -> DeclarationTaricEnrichment | None:
+    """Reject failed or stale lookup snapshots before displaying rates."""
     if getattr(job, "decision_outputs_stale", False) or _duty_taric_lookup_failed(item):
         return None
     snapshot = getattr(item, "duty_taric_snapshot", None)
@@ -895,6 +928,14 @@ def _duty_estimate_panel(item: object, job: object | None) -> object | None:
         or current_context.preference != snapshot.regulatory_context.preference
     ):
         return None
+    return snapshot
+
+
+def _duty_estimate_panel(item: object, job: object | None) -> object | None:
+    snapshot = _current_duty_snapshot(item, job)
+    if snapshot is None:
+        return None
+    current_context = getattr(job, "regulatory_context", None)
     worksheet = getattr(job, "declaration_valuation_worksheet", None)
     currency = _customs_display_currency(item, worksheet=worksheet)
     if not getattr(item, "currency", None) and _line_valuation_worksheet(item, worksheet) is None:
@@ -914,7 +955,8 @@ def _duty_cell(job_id: str, item: object, *, job: object | None = None) -> objec
     line_number = int(getattr(item, "line_number", 0) or 0)
     meta: object | None = None
     basis = str(getattr(item, "duty_treatment_basis", "") or "")
-    percent = _duty_percent_display(item)
+    manual = getattr(item, "duty_rate_override", None)
+    percent = f"{manual:g}" if manual is not None else "" if getattr(job, "decision_outputs_stale", False) else _duty_percent_display(item)
     failed = not percent and _duty_taric_lookup_failed(item)
     breakdown = str(getattr(item, "duty_breakdown", "") or "")
     if basis == EU_ORIGIN_NO_IMPORT_DUTY:
@@ -922,7 +964,14 @@ def _duty_cell(job_id: str, item: object, *, job: object | None = None) -> objec
     elif basis == EU_TR_CUSTOMS_UNION_ATR:
         meta = t("flow.draft_duty_atr_hint")
     elif failed:
-        meta = t("flow.draft_duty_taric_unavailable")
+        evaluation = getattr(getattr(item, "duty_taric_snapshot", None), "duty_measure_evaluation", None)
+        error_code = getattr(item, "duty_lookup_error_code", None) or getattr(evaluation, "lookup_error_code", None)
+        key = {
+            "taric_access_denied": "flow.draft_duty_access_denied",
+            "taric_soap_client_fault": "flow.draft_duty_request_rejected",
+            "taric_soap_server_fault": "flow.draft_duty_service_fault",
+        }.get(error_code, "flow.draft_duty_taric_unavailable")
+        meta = t(key)
     elif not percent and _LOOKUP_MISSING_NEEDLE in breakdown.casefold():
         meta = t("flow.draft_duty_no_rate")
     digits = _taric_digits(item)
@@ -945,44 +994,48 @@ def _duty_cell(job_id: str, item: object, *, job: object | None = None) -> objec
             hx_target="#flow-draft-body",
             hx_swap="outerHTML",
         )
+    if not percent:
+        context = getattr(job, "regulatory_context", None)
+        if getattr(job, "decision_outputs_stale", False):
+            meta = t("flow.duty_rate_stale")
+        elif not meta and context is not None:
+            missing = [key for key in ("effective_date", "destination_country", "customs_procedure", "preference") if not getattr(context, key, None)]
+            if not effective_origin(item).country:
+                missing.insert(0, "origin_country")
+            if missing:
+                meta = t("flow.duty_missing_inputs") + ": " + ", ".join(t("flow.duty_input_" + key) for key in missing)
+        if not meta:
+            meta = t("flow.duty_no_checked_lookup")
     warn = failed or not percent
     meta_row = Div(Span(t("flow.draft_lookup_failed"), cls="flow-chip-meta"), retry) if failed else retry or Span(
         meta or (t("flow.draft_duty_not_checked") if warn else t("flow.draft_duty_orientative")),
         cls="flow-chip-meta",
         title=str(meta or ""),
     )
-    editor = Div(
-        Input(
-            cls="flow-mono flow-duty-rate",
-            name="value",
-            value=percent,
-            placeholder=t("flow.draft_duty_unknown"),
-            inputmode="decimal",
-            hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
-            hx_trigger="change, blur",
-            hx_vals='{"kind": "duty"}',
-            hx_target="#flow-draft-save-status",
-            hx_swap="innerHTML",
-            hx_include="this",
-            title=str(meta or ""),
-        ),
-        meta_row,
-        cls="flow-cell-chip flow-duty-chip" + (" is-warn" if warn else ""),
-        title=str(meta or ""),
+    editor = Form(
+        Label(t("flow.manual_duty_percent"), fr=f"flow-manual-duty-{line_number}"),
+        Input(id=f"flow-manual-duty-{line_number}", cls="flow-text flow-mono flow-duty-rate", name="value",
+              value=percent, placeholder="0", inputmode="decimal", required=True),
+        Input(type="hidden", name="kind", value="duty"),
+        Input(type="hidden", name="refresh_draft", value="1"),
+        Button(t("flow.decl_save"), type="submit", cls="flow-btn flow-btn-secondary"),
+        P(t("flow.manual_duty_xml_note"), cls="flow-muted"),
+        hx_post=f"/batch/flow/{job_id}/line/{line_number}/override", hx_target="#flow-draft-body", hx_swap="outerHTML",
+        cls="flow-stack",
     )
     estimate_panel = _duty_estimate_panel(item, job)
-    if estimate_panel is None:
-        return editor
+    headline = f"{percent}%" if percent else t("flow.duty_rate_unavailable")
+    if manual is not None:
+        headline += " · " + t("flow.manual_duty_label")
+    if not percent and (snapshot := _current_duty_snapshot(item, job)) is not None:
+        estimate = build_duty_estimate(snapshot, customs_value=None, currency="EUR")
+        if estimate.standard_rate is not None:
+            headline = f"{estimate.standard_rate:g}% · {t('flow.duty_estimate_standard')}"
     return Div(
-        estimate_panel,
-        Form(
-            Input(type="hidden", name="value", value=digits),
-            Input(type="hidden", name="kind", value="duty_retry"),
-            Button(t("flow.draft_duty_retry"), type="submit", cls="flow-duty-retry"),
-            hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
-            hx_target="#flow-draft-body", hx_swap="outerHTML",
-        ),
-        Details(Summary(t("flow.duty_estimate_manual")), editor, cls="mt-2 small"),
+        Div(headline, cls="flow-mono", style="font-weight:600"),
+        Div(str(meta or t("flow.draft_duty_not_checked")), cls="flow-muted") if not percent or review_reason else None,
+        Details(Summary(t("flow.duty_estimate_details")), estimate_panel, meta_row, cls="mt-2 small"),
+        Details(Summary(t("flow.manual_duty_enter")), editor, cls="mt-2 small"),
         cls="flow-cell-chip", style="white-space:normal;align-items:stretch",
     )
 
@@ -995,6 +1048,7 @@ def _line_row(
     reviewed_values: dict[str, str],
     job: object | None = None,
     worksheet: object | None = None,
+    calculating: bool = False,
 ) -> object:
     line_number = int(getattr(item, "line_number", 0) or 0)
     quantity = getattr(item, "quantity", None)
@@ -1050,10 +1104,10 @@ def _line_row(
             cls="flow-num",
         ),
         Td(
-            Button(
+            _skeleton_cell() if calculating else Button(
                 Span(taric_code_html(getattr(item, "taric_code", None)), cls="flow-chip-code"),
                 Span(
-                    t("flow.draft_chip_suggestion")
+                    t("flow.taric_document_code") if getattr(job, "decision_outputs_stale", False) and not getattr(item, "classification_reasoning", None) else t("flow.draft_chip_suggestion")
                     if not confirmed
                     else t("flow.draft_chip_accepted"),
                     cls="flow-chip-meta",
@@ -1077,7 +1131,7 @@ def _line_row(
             )
         ),
         Td(
-            Button(
+            _skeleton_cell() if calculating else Button(
                 Span(f"{currency} {_money(customs_value)}", cls="flow-chip-code"),
                 Span(t("flow.draft_value_unavailable") if customs_value is None else t("flow.draft_cost_review_label") if view.cost_review_required else t("flow.draft_estimate") if view.is_estimate else t("flow.draft_chip_article_70"), cls="flow-chip-meta"),
                 type="button",
@@ -1087,7 +1141,7 @@ def _line_row(
                 hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
             )
         ),
-        Td(_duty_cell(job_id, item, job=job), cls="flow-num"),
+        Td(_skeleton_cell() if calculating else _duty_cell(job_id, item, job=job), cls="flow-num"),
     )
 
 
@@ -1175,14 +1229,11 @@ def render_flow_draft_body(
     values = reviewed_values or {}
     office_filled = bool((lodging_office or "").strip())
     banners: list[object] = []
-    if flagged:
-        banners.append(flow_banner(t("flow.draft_banner_flagged"), "warn"))
-    elif diffs_seen and refresh_state == "fresh":
-        banners.append(flow_banner(t("flow.draft_banner_resolved"), "ok"))
     if refresh_state == "refreshing":
-        banners.append(flow_banner(t("flow.draft_refreshing"), "warn"))
-    elif refresh_state == "unavailable":
-        banners.append(flow_banner(t("flow.draft_provisional"), "warn"))
+        banners.append(flow_processing_banner(
+            t("flow.draft_recalculating_title"),
+            t("flow.draft_recalculating_subtitle"),
+        ))
     elif refresh_state == "failed":
         review_only = str(getattr(job, "error", "") or "") == (
             "Some customs decision checks require review. Completed results are preserved."
@@ -1533,12 +1584,14 @@ def render_flow_draft_body(
                         reviewed_values=values,
                         job=job,
                         worksheet=worksheet,
+                        calculating=refresh_state == "refreshing",
                     ) if job is None or job.items else Tr(
                         Td(item.line_number),
                         Td(A(item.description, href="#flow-source-review")),
                         Td(item.package_count or "—"), Td(item.net_mass or "—"), Td(item.gross_mass or "—"),
-                        Td("—"), Td(item.origin_country or "—"),
-                        Td("—"), Td(t("flow.draft_duty_not_checked")),
+                        Td(_skeleton_cell() if refresh_state == "refreshing" else "—"), Td(item.origin_country or "—"),
+                        Td(_skeleton_cell() if refresh_state == "refreshing" else "—"),
+                        Td(_skeleton_cell() if refresh_state == "refreshing" else t("flow.draft_duty_not_checked")),
                     )
                     for item in items
                 )
@@ -1550,7 +1603,7 @@ def render_flow_draft_body(
 
     back_href = f"/batch/flow/{job_id}/diffs" if diffs_seen else "/batch/flow/scan"
     back_label = t("flow.draft_back_diffs") if diffs_seen else t("flow.draft_back_scan")
-    export_label = t("flow.draft_export_xml")
+    export_label = t("flow.draft_export_calculating" if refresh_state == "refreshing" else "flow.draft_export_xml")
     refresh_retry = (
         Button(
             t("flow.draft_refresh_retry"),
@@ -1571,7 +1624,7 @@ def render_flow_draft_body(
             disabled=refresh_state == "refreshing",
             hx_vals={"expected_revision": job.packet_review_command_log.revision if job and job.packet_review_command_log else 0},
             hx_post=f"/batch/flow/{job_id}/draft/calculate", hx_target="#flow-draft-body", hx_swap="outerHTML",
-            cls="flow-btn flow-btn-secondary"),
+            cls="flow-btn flow-btn-secondary") if refresh_state != "refreshing" else None,
         A(
             back_label,
             href=back_href,
@@ -1581,6 +1634,7 @@ def render_flow_draft_body(
         Button(
             export_label,
             id="flow-export-xml",
+            disabled=refresh_state == "refreshing",
             cls="flow-btn flow-btn-primary",
             hx_get=f"/batch/flow/{job_id}/export/modal",
             hx_target="#flow-modal",
@@ -1590,12 +1644,12 @@ def render_flow_draft_body(
 
     refresh_poll = (
         {
-            "hx_get": f"/batch/flow/{job_id}/draft/body",
+            "hx_get": f"/batch/flow/{job_id}/draft/body" + (f"?known_state={refresh_state}" if refresh_state != "refreshing" else ""),
             "hx_trigger": "every 1.5s",
             "hx_target": "#flow-draft-body",
             "hx_swap": "outerHTML",
         }
-        if refresh_state == "refreshing"
+        if refresh_state in {"refreshing", "unavailable", "stale"}
         else {}
     )
     from app.pages.batch_flow.source_review import render_draft_source_review
@@ -1619,6 +1673,7 @@ def render_flow_draft_body(
         ),
         footer,
         id="flow-draft-body",
+        aria_busy="true" if refresh_state == "refreshing" else "false",
         **refresh_poll,
     )
 
@@ -1763,6 +1818,8 @@ def render_taric_sheet(
     item: object,
     *,
     workbench: object | None = None,
+    definitions: dict[str, str] | None = None,
+    historical: bool = False,
 ) -> object:
     """Render the TARIC suggestion side sheet for one line.
 
@@ -1783,33 +1840,94 @@ def render_taric_sheet(
     alternatives = list(getattr(item, "alternatives", ()) or ())
     validator_notes = _workbench_validator_notes(workbench)
     code = str(getattr(item, "taric_code", "") or "")
-    digits = _taric_digits(item)
+    candidates = list(getattr(workbench, "candidates", ()) or ())
+    selected = next((c for c in candidates if str(getattr(c, "taric_code", "")) == code), None)
+    if not code:
+        selected_candidates = [c for c in candidates if getattr(c, "selected", False)]
+        selected = selected_candidates[0] if len(selected_candidates) == 1 else None
+        code = str(getattr(selected, "taric_code", "") or "")
+    description = description or str(getattr(selected, "description", "") or "")
+    reasoning = reasoning or str(getattr(workbench, "gir_reasoning", "") or getattr(selected, "gir_reasoning", "") or getattr(selected, "reasoning", "") or "")
+    digits = "".join(ch for ch in code if ch.isdigit())
+    definitions = definitions or {}
+    alternatives.extend(c for c in candidates if str(getattr(c, "taric_code", "")) != code)
+
+    def definition_block(candidate_code: str, fallback: str = "") -> object:
+        exact = definitions.get(candidate_code)
+        return Div(
+            P(exact or t("flow.taric_definition_missing")),
+            P(t("flow.taric_recorded_description") + ": " + fallback, cls="flow-muted") if not exact and fallback else None,
+        )
 
     alt_blocks: list[object] = []
-    for alternative in alternatives[:4]:
+    seen = {digits}
+    for alternative in alternatives:
+        alt_code = str(getattr(alternative, "code", "") or getattr(alternative, "taric_code", "") or "")
+        if not alt_code or alt_code in seen:
+            continue
+        seen.add(alt_code)
         alt_blocks.append(
             Div(
                 Div(
-                    taric_code_html(
-                        getattr(alternative, "taric_code", None), size="is-muted"
-                    ),
-                    flow_badge(t("flow.sheet_taric_rejected"), "muted"),
+                    taric_code_html(alt_code, size="is-muted") if len(alt_code) == 10 else Span(alt_code, cls="flow-mono"),
+                    flow_badge(t("flow.sheet_taric_rejected") if getattr(alternative, "reason_rejected", "") or getattr(alternative, "rejection_reason", "") else t("flow.taric_considered"), "muted"),
                     cls="flow-candidate-row",
                 ),
-                Div(
-                    str(
-                        getattr(alternative, "reasoning", "")
-                        or getattr(alternative, "description", "")
-                        or ""
-                    ),
-                    cls="flow-candidate-reason",
-                ),
+                definition_block(alt_code, str(getattr(alternative, "description", "") or "")),
+                Div(str(getattr(alternative, "reason_rejected", "") or getattr(alternative, "rejection_reason", "") or getattr(alternative, "reasoning", "") or t("flow.taric_reason_missing")), cls="flow-candidate-reason"),
                 cls="flow-candidate",
             )
         )
 
     why_items = _why_bullets(reasoning)
     body: list[object] = []
+    if historical:
+        body.append(flow_banner(t("flow.taric_previous_analysis"), "warn"))
+    comparison = getattr(getattr(workbench, "candidate_comparison", None), "evidence_comparison", None)
+    if comparison is not None:
+        if getattr(getattr(workbench, "candidate_comparison", None), "selection_decision_source", None) == "reviewer_manual_override":
+            body.append(P(t("flow.comparison_before_manual_override"), cls="flow-muted"))
+        official = {candidate.code: candidate for candidate in comparison.official_candidates}
+        facts = {fact.reference: fact for fact in comparison.facts}
+        rows = []
+        for assessment in comparison.candidates:
+            definition = official.get(assessment.code)
+            refs = list(dict.fromkeys(assessment.supporting_fact_refs + assessment.conflicting_fact_refs))
+            rows.append(Div(
+                Strong(assessment.code), Span(" · " + t("flow.comparison_" + assessment.status)),
+                P(definition.description if definition else t("flow.taric_definition_missing")),
+                P(assessment.decisive_requirement), P(assessment.explanation),
+                *(P(f"{ref}: {facts[ref].value} · {facts[ref].source_document}") for ref in refs if ref in facts),
+                *(P(question) for question in assessment.missing_information),
+                *(P(t("flow.comparison_inference") + ": " + inference) for inference in assessment.inferences),
+                cls="flow-candidate",
+            ))
+        body.append(_sheet_accordion(t("flow.comparison_candidates"), *rows, *(P(q) for q in comparison.questions)))
+        body.append(_sheet_accordion(t("flow.comparison_coverage"),
+            *(Div(Strong(c.source_document), P(t("flow.coverage_" + c.status)), P(t("flow.coverage_reason_" + c.reason) if c.reason else ""), P(t("flow.comparison_review_source")) if c.review_action else None) for c in comparison.coverage),
+            *(P(t("flow.comparison_failure_" + failure)) for failure in comparison.failures),
+        ))
+    else:
+        body.append(P(t("flow.comparison_not_checked"), cls="flow-muted"))
+    confidence_reasoning = str(getattr(workbench, "confidence_reasoning", "") or getattr(item, "confidence_reasoning", "") or "")
+    if confidence_reasoning:
+        body.append(_sheet_accordion(t("flow.taric_confidence_reasoning"), P(confidence_reasoning)))
+    legal_notes = list(getattr(workbench, "legal_notes", ()) or getattr(item, "legal_notes", ()) or ())
+    if legal_notes:
+        body.append(_sheet_accordion(t("flow.taric_legal_notes"), *(P(str(note)) for note in legal_notes)))
+    for field, label in (("bti_references", "flow.taric_bti_references"), ("ecj_references", "flow.taric_ecj_references")):
+        references = list(getattr(workbench, field, ()) or ())
+        if references:
+            body.append(_sheet_accordion(t(label), *(P(str(reference)) for reference in references)))
+    if digits:
+        body.append(_sheet_accordion(t("flow.taric_hierarchy"), *(
+            Div(Span(f"{label} · {digits[:length]}", cls="flow-mono"), definition_block(digits[:length], description if length == 10 else ""), cls="flow-candidate")
+            for length, label in ((2, "HS2"), (4, "HS4"), (6, "HS6"), (8, "CN8"), (10, "TARIC10")) if len(digits) >= length
+        )))
+    else:
+        body.append(P(t("flow.taric_code_missing")))
+    if reasoning:
+        body.append(_sheet_accordion(t("flow.sheet_taric_why"), P(reasoning, style="white-space:pre-wrap")))
     if why_items:
         body.append(
             Div(
@@ -1868,6 +1986,7 @@ def render_taric_sheet(
             t("flow.sheet_apply_taric_accept").format(code=grouped),
             type="submit",
             form=accept_form_id,
+            disabled=historical or len(digits) != 10,
             cls="flow-btn flow-btn-primary",
         ),
     ]
@@ -1875,7 +1994,7 @@ def render_taric_sheet(
         badge=t("flow.sheet_taric_badge"),
         title=t("flow.sheet_taric_title"),
         stats=Div(
-            taric_code_html(getattr(item, "taric_code", None), size="is-lg"),
+            taric_code_html(code, size="is-lg") if len(digits) == 10 else Span(code or "—", cls="flow-mono"),
             style="margin-bottom:8px",
         ),
         snippet=_short_snippet(description),
@@ -2009,6 +2128,7 @@ def _origin_sheet_has_atr(item: object, *, job: object | None) -> bool:
 
 def render_value_sheet(
     job_id: str, item: object, *, worksheet: object | None = None, job: object | None = None,
+    target: str = "#flow-draft-body",
 ) -> object:
     """Show editable additional costs and an exact invoice-based EUR estimate."""
     from customs_assistant.batch.draft_valuation import draft_valuation_basis
@@ -2091,13 +2211,13 @@ def render_value_sheet(
         Div(Span(t("flow.sheet_value_total")), Span(f"EUR {_money(view.total_eur)}", data_draft_total="true", cls="flow-mono"), cls="flow-ledger-row is-total", role="status", aria_live="polite"),
         P(t("flow.draft_cost_note"), cls="flow-muted", style="font-size:12px"),
         P(t("flow.draft_fx_missing"), cls="flow-banner flow-banner-warn") if view.needs_rate else None,
-        Button(t("flow.draft_fx_retry"), type="button", cls="flow-btn flow-btn-secondary", hx_post=f"/batch/flow/{job_id}/draft/exchange-rates", hx_vals=json.dumps({"line_number": line_number}), hx_target="#flow-draft-body", hx_swap="outerHTML") if view.needs_rate else None,
+        Button(t("flow.draft_fx_retry"), type="button", cls="flow-btn flow-btn-secondary", hx_post=f"/batch/flow/{job_id}/draft/exchange-rates", hx_vals=json.dumps({"line_number": line_number}), hx_target=target, hx_swap="outerHTML") if view.needs_rate else None,
         Div(id="flow-value-error", role="alert"),
         id=form_id, oninput=preview, data_has_base="1" if base is not None else "0",
         data_base=str((base or 0) + view.other_adjustments_eur),
         data_displayed_base=str(sum((part.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) for part in
                                     [base or Decimal("0"), *(entry.amount_eur for entry in view.adjustments)]), Decimal("0"))),
-        hx_post=f"/batch/flow/{job_id}/line/{line_number}/override", hx_target="#flow-draft-body", hx_swap="outerHTML",
+        hx_post=f"/batch/flow/{job_id}/line/{line_number}/override", hx_target=target, hx_swap="outerHTML",
     )
     return _sheet_shell(
         badge=t("flow.draft_estimate") if view.is_estimate else t("flow.sheet_value_badge"), title=t("flow.sheet_value_title"),

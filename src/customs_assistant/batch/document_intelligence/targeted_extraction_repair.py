@@ -1204,6 +1204,7 @@ def _candidate_from_payload(
         quantity=float(exact_quantity.value) if exact_quantity is not None else None,
         exact_quantity=exact_quantity,
         unit=payload.unit,
+        unit_price_unit=payload.unit_price_unit,
         unit_price=float(exact_unit_price.value) if exact_unit_price is not None else None,
         exact_unit_price=exact_unit_price,
         value=float(exact_value.value) if exact_value is not None else None,
@@ -1245,6 +1246,8 @@ def _set_candidate_field(
         candidate.quantity = float(exact.value) if exact is not None else None
     elif field_key == "unit":
         candidate.unit = raw_value
+    elif field_key == "unit_price_unit":
+        candidate.unit_price_unit = raw_value
     elif field_key == "unit_price":
         exact = _parse_exact(raw_value, currency=candidate.currency or None)
         candidate.exact_unit_price = exact

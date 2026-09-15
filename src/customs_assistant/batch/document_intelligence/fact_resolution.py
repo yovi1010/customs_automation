@@ -194,6 +194,7 @@ def _number(value: object) -> Decimal | None:
 
 def _apply_arithmetic_review(bundle: DocumentBundle, matrix: PacketComparisonMatrix) -> tuple[FactArithmeticCheck, ...]:
     """Challenge a printed row amount without making arithmetic a source choice."""
+    from customs_assistant.core.quantity_basis import priced_quantity
     candidates = {c.candidate_id: c for c in bundle.invoice_line_extraction.candidates}
     fields = {f.field_key: f for f in matrix.fields}
     checks = []
@@ -203,6 +204,11 @@ def _apply_arithmetic_review(bundle: DocumentBundle, matrix: PacketComparisonMat
         amount = _number(line.value.value) if line.value else None
         price_fact = next((f for f in line.supporting_facts if f.key == "goods.unit_price"), None)
         price = _number(price_fact.value) if price_fact else None
+        candidate = candidates.get(line.source_candidate_ids[0]) if len(line.source_candidate_ids) == 1 else None
+        basis_fact = next((f for f in line.supporting_facts if f.key == "goods.unit_price_unit"), None)
+        basis = str(basis_fact.value) if basis_fact else candidate.unit_price_unit if candidate else None
+        if quantity is not None:
+            quantity = priced_quantity(quantity, str(line.unit.value) if line.unit else None, basis)
         if price is None and len(line.source_candidate_ids) == 1:
             candidate = candidates.get(line.source_candidate_ids[0])
             currency = _normalized_text_value(line.currency.value).upper() if line.currency else ""
@@ -214,6 +220,30 @@ def _apply_arithmetic_review(bundle: DocumentBundle, matrix: PacketComparisonMat
             checks.append(FactArithmeticCheck(field_key=f"goods-line:{line.line_id}:line_value", status="not_checked"))
             continue
         failed = abs(quantity * price - amount) > Decimal("0.01")
+        if failed and not basis:
+            # Legacy rows did not persist a printed price denominator. When an
+            # exact compatible mass conversion explains the printed line value,
+            # the evidence is incomplete rather than contradictory.
+            compatible_quantities = (
+                priced_quantity(
+                    quantity,
+                    str(line.unit.value) if line.unit else None,
+                    price_unit,
+                )
+                for price_unit in ("kg", "tonne", "g")
+            )
+            if any(
+                converted is not None
+                and abs(converted * price - amount) <= Decimal("0.01")
+                for converted in compatible_quantities
+            ):
+                checks.append(
+                    FactArithmeticCheck(
+                        field_key=f"goods-line:{line.line_id}:line_value",
+                        status="not_checked",
+                    )
+                )
+                continue
         checks.append(
             FactArithmeticCheck(
                 field_key=f"goods-line:{line.line_id}:line_value",

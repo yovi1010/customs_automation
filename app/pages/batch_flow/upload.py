@@ -16,39 +16,27 @@ from app.pages.batch_flow.ui import (
 )
 
 _FLOW_DROP_SCRIPT = """
-function flowAssignDroppedFiles(input, fileList) {
-  if (!input || !fileList || !fileList.length) return false;
-  try {
-    var dt = new DataTransfer();
-    for (var i = 0; i < fileList.length; i++) dt.items.add(fileList[i]);
-    input.files = dt.files;
-    return true;
-  } catch (err) {
-    return false;
-  }
-}
-function flowHandleDrop(event, zone) {
-  event.preventDefault();
-  event.stopPropagation();
-  zone.classList.remove('is-dragover');
-  var files = event.dataTransfer && event.dataTransfer.files;
-  if (!files || !files.length) return;
-  var input = document.getElementById('flow-file-input');
-  if (flowAssignDroppedFiles(input, files)) {
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    return;
-  }
+function flowUploadFiles(input, files) {
   var form = input && input.form;
-  if (!form || !window.htmx) return;
+  if (!form || !files || !files.length || !window.htmx) return;
+  // Submit the actual files directly. A synthetic change/requestSubmit chain
+  // can silently fail to dispatch the upload from a drag-and-drop event.
   var fd = new FormData(form);
   fd.delete('files');
   for (var i = 0; i < files.length; i++) fd.append('files', files[i]);
-  htmx.ajax('POST', form.getAttribute('hx-post') || '/batch/flow/upload', {
+  return htmx.ajax('POST', form.getAttribute('hx-post') || '/batch/flow/upload', {
     source: form,
     target: form.getAttribute('hx-target') || '#flow-file-list',
     swap: form.getAttribute('hx-swap') || 'outerHTML',
     values: fd
   });
+}
+function flowHandleDrop(event, zone) {
+  event.preventDefault();
+  event.stopPropagation();
+  zone.classList.remove('is-dragover');
+  flowUploadFiles(zone.querySelector('input[type=file]'),
+                  event.dataTransfer && event.dataTransfer.files);
 }
 function flowRestoreRemovedFile(event) {
   var trigger = event.detail && event.detail.elt;
@@ -191,7 +179,7 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
         id="flow-file-input",
         multiple=True,
         accept=".pdf,.png,.jpg,.jpeg,.xlsx,.xls,.csv",
-        onchange="this.form.requestSubmit()",
+        onchange="this.closest('.flow-drop').classList.remove('is-dragover'); flowUploadFiles(this, this.files)",
     )
     if has_files:
         drop_body: list[object] = [
@@ -235,10 +223,9 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
                     Div(
                         *drop_body,
                         cls=drop_cls,
-                        onclick="document.getElementById('flow-file-input').click()",
-                        ondragover="event.preventDefault(); this.classList.add('is-dragover');",
+                        ondragover="event.stopPropagation(); if(event.target.type!=='file') event.preventDefault(); event.dataTransfer.dropEffect='copy'; this.classList.add('is-dragover');",
                         ondragleave="event.preventDefault(); this.classList.remove('is-dragover');",
-                        ondrop="flowHandleDrop(event, this)",
+                        ondrop="event.stopPropagation(); this.classList.remove('is-dragover'); if(event.target.type!=='file') flowHandleDrop(event, this)",
                     ),
                     hx_post="/batch/flow/upload",
                     hx_target="#flow-file-list",

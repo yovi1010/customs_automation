@@ -711,6 +711,8 @@ def apply_reviewed_rows_to_normalized_lines(
                 updates["quantity"] = float(row.quantity.value)
         if row.unit_price is not None:
             updates["exact_unit_price"] = row.unit_price
+        if row.unit_price_unit is not None:
+            updates["unit_price_unit"] = row.unit_price_unit
         if row.unit is not None and (existing is None or row.unit != existing.unit):
             updates["unit"] = row.unit
         reviewed_currency = row.currency or getattr(row.line_value, "currency", None)

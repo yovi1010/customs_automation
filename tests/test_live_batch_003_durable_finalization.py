@@ -597,6 +597,6 @@ def test_finalization_timeout_is_visible_on_status_route(
     assert 'data-packet-queue-issue-id="packet-finalization-timeout-triage"' in response.text
     assert 'data-packet-queue-field="packet.finalization.triage"' in response.text
     assert "vibe-empty-state-card" not in response.text
-    assert f"/batch/packet-review/{job.job_id}/surface" not in response.text
+    assert f"/batch/flow/{job.job_id}/diffs" not in response.text
     assert "Open the source-grounded review workspace" not in response.text
     assert 'hx-get="/batch/ocr/run"' not in response.text

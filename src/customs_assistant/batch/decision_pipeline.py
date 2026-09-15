@@ -859,6 +859,7 @@ class BatchDecisionPipeline:
                     regulatory_context=regulatory_context,
                     language=language,
                     packet_lines=lines,
+                    document_bundle=document_bundle,
                 )
             except Exception as exc:
                 if not _is_expected_domain_failure(exc):
