@@ -1,16 +1,18 @@
 # Draft valuation and mismatch UI — 11 September 2026
 
+Behavior notes updated 15 September 2026. Verification results below describe the 11 September run, not the current branch's full test suite.
+
 ## Implemented behavior
 
 - Differences show the invoice amount and summed goods-line amount when they disagree. Both affected value rows receive an inline warning, and the footer explains the remaining issue with a link to the review question. Saving a correction updates these notices without replacing unrelated editors.
-- The existing valuation sheet shows original invoice currency, the dated EUR conversion, invoice base in EUR, additional transport, additional insurance, other existing adjustments, and the draft total.
+- The valuation sheet lets reviewers edit the invoice amount in its original currency (including USD) or EUR. A dated FX quote links the two amounts; a manual EUR estimate can also be saved while the quote remains unavailable. Editing the invoice header allocates its change across same-currency lines while retaining separate charges and credits.
 - Missing transport/insurance adds zero to the draft estimate and remains explicitly unconfirmed. Entering an adjustment changes the preview immediately; saving persists it with reviewer identity and audit history. Charges already included in the invoice are not added again by the estimate builder.
 - The estimate uses decimal arithmetic. Negative, non-finite, over-precision and stale submissions are rejected. Existing successful valuation adjustments remain part of the breakdown.
 - Missing FX is fetched through the existing currency service, independently of the strict filing valuation. A failed dated quote remains unavailable with an explicit retry; it does not become a zero customs value or an automatic retry loop.
-- Draft-only adjustments have separate audit records, so they cannot imply approval of a filing valuation. They survive recalculation only through an exact source-line identity match.
+- Draft-only adjustments have separate audit records and retain the source amounts, tariff/origin decisions and evidence. Invoice edits invalidate the old filing customs value and calculated duty; background refresh preserves that invalidation through an exact source-line identity match. A later explicit filing override remains reviewer-owned.
 - A valuation result requiring more input no longer projects its zero placeholder into the processed customs value.
 - A partial-results review message uses an amber banner. Actual calculation failures retain red error presentation.
-- Failed TARIC enrichment is named in the duty field and offers retry. Retrying does not confirm the tariff candidate or create a manual tariff override.
+- Unavailable duty appears as a compact status in the duty field with a manual-rate control. Candidate rates remain separate from confirmed duty in CSV/Excel exports. Retrying a lookup does not confirm the tariff candidate or create a manual tariff override.
 - The four workflow steps remain unchanged.
 
 ## Implementation surfaces
@@ -25,6 +27,7 @@
 - `src/customs_assistant/batch/orchestration.py`: preservation across calculation refresh.
 - `src/customs_assistant/batch/decision_pipeline.py`: unavailable valuation remains null rather than zero.
 - `tests/test_draft_valuation_estimate.py`, `tests/test_draft_valuation_routes.py`: calculation, failure, persistence, concurrency and audit regression checks.
+- `tests/test_draft_invoice_corrections.py`, `tests/test_draft_invoice_correction_routes.py`, `tests/test_draft_missing_duty_presentation.py`, `tests/test_xlsx_export_mvp.py`: manual invoice edits, refresh preservation, unavailable-duty presentation and candidate-rate exports.
 - `tests/test_diffs_browser_interactions.py`: offline real-HTMX browser coverage of mismatch notices and cost edit/preview/save/reload.
 - `tests/test_batch_flow_screens.py`: updated value-sheet contract assertion.
 - `scripts/verify_document_triage.py`: includes the new regression suites.
@@ -49,4 +52,4 @@ Final acceptance run: **674 passed in 45.15 seconds**. The preceding focused UI/
 
 ## Practical limits
 
-The displayed amount is a reviewable draft estimate, not filing approval. Default zero means no additional cost was supplied; it does not assert there was no freight. Existing filing readiness and Article 70–74 rules remain in place. An applicable dated FX quote is still required for a non-EUR invoice; no rate is fabricated. An official duty lookup may remain unavailable if its upstream service fails. Unit and browser acceptance tests do not establish live provider availability. Customer invoice values and saved review choices were not changed for testing. No commit, push, deployment or workflow-step change was performed.
+The displayed amount is a reviewable draft estimate, not filing approval. Default zero means no additional cost was supplied; it does not assert there was no freight. Existing filing readiness and Article 70–74 rules remain in place. An applicable dated FX quote is required to convert non-EUR amounts; a manual EUR estimate can be saved without inventing a rate, but foreign-currency adjustments remain unconverted until a quote is available. An official duty lookup may remain unavailable if its upstream service fails. Unit and browser acceptance tests do not establish live provider availability. Customer invoice values and saved review choices were not changed for the 11 September verification. No commit, push, deployment or workflow-step change was performed during that verification.
