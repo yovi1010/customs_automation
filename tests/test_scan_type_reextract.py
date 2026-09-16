@@ -295,8 +295,8 @@ def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
     assert called == [(unknown.filename, DocumentType.CERTIFICATE_OF_ORIGIN.value, True)]
 
 
-def test_scan_continue_without_changes_redirects_to_diffs(monkeypatch) -> None:
-    """Leaving Scan with no type edits must go to Diffs without re-extract."""
+def test_scan_continue_without_changes_skips_resolved_diffs(monkeypatch) -> None:
+    """A resolved packet skips Diffs without repeating extraction."""
 
     import app.main as app_main
     from starlette.testclient import TestClient
@@ -325,7 +325,7 @@ def test_scan_continue_without_changes_redirects_to_diffs(monkeypatch) -> None:
     assert response.status_code == 200
     assert "HX-Redirect" not in response.headers
     assert response.headers.get("HX-Retarget") == "#flow-root"
-    assert 'id="flow-diffs-body"' in response.text
+    assert 'id="flow-draft-body"' in response.text
 
 
 def test_scan_continue_filename_coo_hint_does_not_reextract(monkeypatch) -> None:
@@ -368,7 +368,7 @@ def test_scan_continue_filename_coo_hint_does_not_reextract(monkeypatch) -> None
     assert response.status_code == 200
     assert "HX-Redirect" not in response.headers
     assert response.headers.get("HX-Retarget") == "#flow-root"
-    assert 'id="flow-diffs-body"' in response.text
+    assert 'id="flow-draft-body"' in response.text
     assert "The agent is reading" not in response.text
     assert "Extracting facts" not in response.text
 
@@ -509,4 +509,4 @@ def test_scan_continue_blocks_posted_unknown_type(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.headers.get("HX-Retarget") == "#flow-root"
-    assert processor.jobs[job.job_id].packet_review_command_log is None
+    assert not processor.jobs[job.job_id].packet_review_command_log.commands

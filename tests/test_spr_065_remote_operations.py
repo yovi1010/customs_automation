@@ -150,7 +150,9 @@ def test_operations_route_requires_auth_and_accepts_owner_session(monkeypatch) -
     monkeypatch.setenv("CUSTOMS_SPRINT_PASSWORD", "ops-secret")
     monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
 
-    from app.main import app
+    from app.main import app, batch_processor
+
+    monkeypatch.setattr(batch_processor, "jobs", {})
 
     with TestClient(app) as client:
         denied = client.get("/admin/operations")

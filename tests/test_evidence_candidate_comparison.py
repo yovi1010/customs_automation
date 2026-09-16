@@ -174,6 +174,15 @@ async def test_technical_recovery_is_once_and_does_not_mutate_approved_input():
             )
         ],
     )
+    from tests.test_stable_classification_links import linked_bundle
+
+    template = linked_bundle()
+    spec = bundle.documents[0].model_copy(update={"document_id": "spec"})
+    bundle.documents = [template.documents[0], spec]
+    bundle.primary_goods_document = template.primary_goods_document
+    bundle.primary_goods_document_id = template.primary_goods_document_id
+    bundle.entity_graph = template.entity_graph
+    bundle.document_links = []
     agent = DocumentObjectExtractionAgent(enabled=True)
     agent.extract = AsyncMock(return_value=None)
     assert (
@@ -335,6 +344,15 @@ async def test_technical_recovery_uses_typed_schema_rows():
             )
         ],
     )
+    from tests.test_stable_classification_links import linked_bundle
+
+    template = linked_bundle()
+    spec = bundle.documents[0].model_copy(update={"document_id": "spec"})
+    bundle.documents = [template.documents[0], spec]
+    bundle.primary_goods_document = template.primary_goods_document
+    bundle.primary_goods_document_id = template.primary_goods_document_id
+    bundle.entity_graph = template.entity_graph
+    bundle.document_links = []
     agent = DocumentObjectExtractionAgent(enabled=True)
     agent.extract = AsyncMock(
         return_value=SchemaExtractionResult(

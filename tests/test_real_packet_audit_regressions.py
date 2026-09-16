@@ -197,6 +197,16 @@ def test_linked_document_code_is_attributed_even_when_review_only() -> None:
             DocumentLink(source_filename="notice.pdf", target_filename="invoice.pdf", relation="product", scope="item")
         ],
     )
+    from tests.test_stable_classification_links import linked_bundle
+
+    template = linked_bundle()
+    notice = bundle.documents[0].model_copy(update={"document_id": "spec"})
+    invoice = template.documents[0].model_copy(update={"filename": "invoice.pdf"})
+    bundle.documents = [invoice, notice]
+    bundle.primary_goods_document = invoice.filename
+    bundle.primary_goods_document_id = invoice.document_id
+    bundle.entity_graph = template.entity_graph
+    bundle.document_links = []
     add_linked_packet_evidence(dossier, bundle, source_document="invoice.pdf", single_product=True)
     assert dossier.candidate_codes[0].code == "34012010"
     assert dossier.candidate_codes[0].usable_for == ["review_only"]

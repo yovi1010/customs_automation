@@ -9,6 +9,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.packet_comparison import (
+    ComparisonFieldStatus,
     build_packet_comparison_matrix,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
@@ -123,20 +124,11 @@ def test_numbered_packing_list_uses_european_kgs_not_form_box_or_invoice_qty() -
     gross_field = next(
         field for field in matrix.fields if field.field_key == "package.gross_weight"
     )
-    suggested_net = (net_field.agreed_value or net_field.suggested_option_id or "")
-    if net_field.options:
-        suggested = next(
-            (option for option in net_field.options if option.suggested),
-            net_field.options[0],
-        )
-        suggested_net = suggested.value_text
-    suggested_gross = gross_field.agreed_value or ""
-    if gross_field.options:
-        suggested = next(
-            (option for option in gross_field.options if option.suggested),
-            gross_field.options[0],
-        )
-        suggested_gross = suggested.value_text
+    assert net_field.status == gross_field.status == ComparisonFieldStatus.NOT_CHECKED
+    assert net_field.sources and gross_field.sources
+    assert all(source.source_document == "packing_list.pdf" for field in (net_field, gross_field) for source in field.sources)
+    suggested_net = net_field.sources[0].value_text
+    suggested_gross = gross_field.sources[0].value_text
     assert "11" not in suggested_gross.split()[0]
     assert "24750" not in suggested_net.replace(" ", "")
     assert "23375" in suggested_net.replace(" ", "") or "23.375,00" in suggested_net.replace(

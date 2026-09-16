@@ -588,7 +588,7 @@ class DocumentValidationEngine:
         normalized = normalize_declaration_lines(
             bundle.declaration_facts,
             primary_goods_document=bundle.primary_goods_document,
-            document_links=bundle.document_links,
+            primary_goods_document_id=bundle.primary_goods_document_id,
             entity_graph=bundle.entity_graph,
             document_records=bundle.documents,
         )

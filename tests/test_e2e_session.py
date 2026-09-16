@@ -1,7 +1,7 @@
 import json
 from datetime import date
 from decimal import Decimal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -17,11 +17,31 @@ def mock_llm_provider():
 
     async def route_generate(prompt, **kwargs):
         prompt_lower = str(prompt).lower()
-        print(f"DEBUG PROMPT: {prompt_lower[:200]}...", flush=True)
+        try:
+            payload = json.loads(str(prompt))
+        except (ValueError, TypeError):
+            payload = {}
+        if isinstance(payload, dict) and "official_candidates" in payload:
+            ref = payload["product_profile"]["facts"][0]["reference"]
+            return json.dumps({
+                "selected_code": "6204420000",
+                "candidates": [
+                    {
+                        "code": row["code"],
+                        "decisive_requirement": "Fibre composition of woven dresses",
+                        "status": "supported" if row["code"] == "6204420000" else "contradicted",
+                        "supporting_fact_refs": [ref] if row["code"] == "6204420000" else [],
+                        "conflicting_fact_refs": [] if row["code"] == "6204420000" else [ref],
+                        "explanation": "The stated cotton composition distinguishes these dresses from synthetic-fibre dresses.",
+                    }
+                    for row in payload["official_candidates"]
+                ],
+                "questions": [],
+            })
         if "classify" in prompt_lower or "taric" in prompt_lower or "nomenclature" in prompt_lower or "description" in prompt_lower:
             if "cotton dresses" in prompt_lower:
                 return json.dumps({
-                    "taric_code": "6204430000",
+                    "taric_code": "6204420000",
                     "description": "Women's or girls' dresses",
                     "confidence": "high",
                     "reasoning": "Matches description.",
@@ -111,8 +131,15 @@ def assistant(mock_llm_provider):
         assist.classifier.duty_service.check_exists = AsyncMock(return_value=True)
         assist.classifier.duty_service.get_duty_rate = AsyncMock(return_value=5.0)
 
-    if hasattr(assist, 'ecj_search'):
-        assist.ecj_search.search = AsyncMock(return_value=[])
+    assist.classifier.ecj_search.search = AsyncMock(return_value=[])
+    assist.classifier.ecj_search.search_pre_classification = AsyncMock(return_value=[])
+    assist.classifier.ecj_search.embedding_not_checked = False
+    assist.classifier.bti_search.search_by_product = Mock(return_value=[])
+    assist.classifier.duty_service.get_regulatory_warnings = AsyncMock(return_value=[])
+    from customs_assistant.core.duty_service import DeclarabilityCheckResult, DeclarabilityStatus
+    async def declarability(code):
+        return DeclarabilityCheckResult(taric_code=code, is_declarable=True, status=DeclarabilityStatus.AVAILABLE)
+    assist.classifier.duty_service.check_declarable_status = AsyncMock(side_effect=declarability)
 
     if hasattr(assist.origin_engine, 'llm'):
         assist.origin_engine.llm = mock_llm_provider
@@ -136,8 +163,8 @@ def assistant(mock_llm_provider):
         mock_check_decl.return_value = True
         mock_check_exists.return_value = True
         mock_children.return_value = [
-            ("6204420000", "Women's or girls' dresses of cotton"),
-            ("6204430000", "Women's or girls' dresses of synthetic fibres"),
+            ("6204420000", "Woven clothing: Women's or girls' dresses: Of cotton"),
+            ("6204430000", "Woven clothing: Women's or girls' dresses: Of synthetic fibres"),
         ]
         assist.classifier.duty_service.get_valid_children = mock_children
         mock_bti.return_value = []
@@ -177,13 +204,16 @@ async def test_2_classification_clarification(assistant):
     assert session.stage == SessionStage.CLASSIFICATION
 
     # Send clarification
-    await assistant.process_message(session_id, "It is plastic laptop")
+    response = await assistant.process_message(session_id, "It is plastic laptop")
     session = assistant.get_session(session_id)
 
     # Stage stays in CLASSIFICATION (tab-based navigation; user must explicitly
     # switch tabs to advance).  The important thing is the correct TARIC code.
     assert session.stage == SessionStage.CLASSIFICATION
-    assert session.item.taric_code == "3926909790"
+    # Material alone does not establish that a laptop is a residual plastic
+    # article. The conversation must retain the unresolved classification.
+    assert session.item.taric_code is None
+    assert response.needs_input
 
 @pytest.mark.asyncio
 async def test_3_unknown_incoterm(assistant):

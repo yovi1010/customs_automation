@@ -65,7 +65,12 @@ def test_every_distinct_option_has_its_own_visible_evidence():
     obs = [observation("invoice.invoice_number", "INV-123", f"a{i}.pdf",
                        excerpt="Invoice number: INV-123") for i in range(4)]
     obs.append(observation("invoice.invoice_number", "INV-456", "z.pdf", excerpt="Invoice number: INV-456"))
-    result = field("invoice.invoice_number", obs)
+    # Every page belongs to the selected invoice scope. Other invoices must
+    # not supply this invoice's number merely because they share a field key.
+    result = _build_field(next(s for s in _FIELD_SPECS if s.field_key == "invoice.invoice_number"),
+                          observations=obs, issue_ids=[],
+                          primary_documents={o.source_document for o in obs}, selected_value="")
+    assert len(result.options) == 2
     set_lang("en")
     html = to_xml(_conflict_card("test", result))
     assert "Invoice number: INV-456" in html

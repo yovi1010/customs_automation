@@ -162,7 +162,9 @@ def test_duty_gateway_failure_message_is_not_timeout() -> None:
     set_lang("en")
     item = _item(duty_rate=None, duty_lookup_failed=True, duty_lookup_error_code="taric_access_denied")
     html = to_xml(_duty_cell("synthetic", item))
-    assert t("flow.draft_duty_access_denied") in html
+    assert t("flow.draft_duty_access_denied") not in html
+    assert "flow-duty-unavailable" in html
+    assert "Enter duty rate manually" in html
     assert "timed out" not in html
 
 

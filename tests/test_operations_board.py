@@ -96,10 +96,32 @@ def test_public_operations_board_route_is_accessible(monkeypatch) -> None:
 
     monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
 
-    from app.main import app
+    from app import main
 
-    with TestClient(app) as client:
+    monkeypatch.setattr(main.batch_processor, "jobs", {})
+
+    with TestClient(main.app) as client:
         response = client.get("/operations")
 
     assert response.status_code == 200
     assert 'id="operations-board-content"' in response.text
+
+
+def test_operations_snapshot_skips_unreadable_jobs_without_deleting_them(tmp_path) -> None:
+    """One incompatible saved job must not crash the read-only dashboard."""
+    import sqlite3
+    from customs_assistant.batch.orchestration import BatchJobRepository
+    from customs_assistant.batch.processor import BatchProcessor
+
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository["good"] = BatchJob(job_id="good")
+    repository["old-schema"] = BatchJob(job_id="old-schema")
+    with sqlite3.connect(repository.path) as connection:
+        connection.execute("UPDATE batch_jobs SET payload=? WHERE job_id=?",
+                           ('{"job_id":"old-schema","status":"obsolete"}', "old-schema"))
+    processor = BatchProcessor(job_repository=repository)
+    snapshots = processor.snapshot_jobs()
+    assert [job.job_id for job in snapshots] == ["good"]
+    snapshots[0].owner_id = "changed"
+    assert repository["good"].owner_id != "changed"
+    assert "old-schema" in list(repository)

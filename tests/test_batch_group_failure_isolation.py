@@ -466,7 +466,7 @@ def _reviewed_snapshot(
         revision=revision,
         base_artifact_hashes={},
         command_log_position=0,
-        reviewed_values={"revision": revision},
+        reviewed_values={},
         schema_versions={"schema_extraction_result": "schema_extraction_result.v1"},
         actor_id="reviewer",
         created_at=datetime(2026, 7, 26, tzinfo=UTC),

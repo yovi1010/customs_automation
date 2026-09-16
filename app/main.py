@@ -88,13 +88,20 @@ def _uvicorn_loop_setup() -> str | Callable[[], asyncio.AbstractEventLoop]:
 
     Returns:
         A selector loop factory on Windows, otherwise Uvicorn's automatic loop
-        selection setting.
+        selection setting. Older Uvicorn releases use the configured asyncio
+        policy because they do not accept loop factories.
 
     Raises:
         None.
     """
 
-    return asyncio.SelectorEventLoop if sys.platform == "win32" else "auto"
+    if sys.platform != "win32":
+        return "auto"
+    from uvicorn import Config
+
+    if not callable(getattr(Config, "get_loop_factory", None)):
+        return "asyncio"
+    return asyncio.SelectorEventLoop
 
 
 from fasthtml.common import *

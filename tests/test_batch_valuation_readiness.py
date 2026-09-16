@@ -288,8 +288,8 @@ async def test_declaration_valuation_uses_atr_treatment_country_for_duty_lookup(
 
 
 @pytest.mark.asyncio
-async def test_batch_item_revaluation_uses_atr_treatment_country_for_duty_lookup() -> None:
-    """Item-side recalculation must keep A.TR treatment separate from origin."""
+async def test_unverified_atr_candidate_does_not_override_origin_geography() -> None:
+    """A treatment label without dispatch/proof evidence cannot change lookup geography."""
 
     duty_service = FixedDutyService()
     item = _hostalen_item()
@@ -310,7 +310,7 @@ async def test_batch_item_revaluation_uses_atr_treatment_country_for_duty_lookup
         job=_job(document_bundle=_set1_bundle()),
     )
 
-    assert duty_service.calls == [("3901209000", "TR")]
+    assert duty_service.calls == [("3901209000", "DE")]
     assert result.duty_rate == 0.0
 
 

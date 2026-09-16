@@ -76,7 +76,7 @@ def test_complete_certificate_preserves_identity_linkage_rows_and_dossier_eviden
         document_links=bundle.document_links,
     )
     assert [line.origin_country for line in normalized.lines] == ["CN", "CN"]
-    assert [line.hs_code for line in normalized.lines] == [None, None]
+    assert [line.hs_code for line in normalized.lines] == ["280920", "280920"]
     for line in normalized.lines:
         assert line.classification_evidence is not None
         codes = line.classification_evidence.document_hs_codes

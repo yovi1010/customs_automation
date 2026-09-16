@@ -1032,6 +1032,7 @@ class ReconcilerClassificationMixin:
             (len({match.group(0).casefold() for match in service_charges}) >= 2
              or any(re.search(r"услуги|services", match.group(0), re.IGNORECASE) for match in service_charges))
             and re.search(r"\b(?:invoice|фактура|fatura)\b", normalized_text, re.IGNORECASE)
+            and not re.search(r"(?im)^[ \t]*#*[ \t]*(?:(?:freight|transport)[ \t]+invoice|frachtrechnung)[ \t]*$", normalized_text)
             and not re.search(r"\b\d[\d.,]*\s*(?:kg|kgs|mt|tonnes?|pcs|pieces)\b", normalized_text, re.IGNORECASE)
         ):
             first_charge = service_charges[0]

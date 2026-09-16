@@ -102,22 +102,51 @@ def test_explicit_row_weight_is_used_without_shipment_allocation() -> None:
     assert lines[1].gross_mass is None
 
 
-@pytest.mark.parametrize("linked", [False, True])
-def test_identity_recovery_requires_linked_unique_packing_row(linked: bool) -> None:
+@pytest.mark.parametrize("decision", [None, "candidate", "rejected", "approved"])
+def test_identity_recovery_requires_linked_unique_packing_row(decision: str | None) -> None:
+    from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink, GraphEntity, PacketEntityGraph
+    from customs_assistant.batch.document_intelligence.models import DocumentBundle, DocumentRecord
+    from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
+
+    linked = decision == "approved"
     invoice = _line("goods-1", "/10 DRUMS", quantity="2", package_count="10")
     packing = _line("packing-1", "SYNTHETIC CHEMICAL 85%", quantity="2", package_count="10",
                     source_document="packing.pdf", document_type=DocumentType.PACKING_LIST)
     facts = DeclarationFactBundle(goods=GoodsDeclarationFacts(lines=[invoice, packing]))
     links = [DocumentLink(source_filename="packing.pdf", target_filename="commercial_invoice.pdf", relation="packing_for_invoice")]
-    lines = normalize_declaration_lines(facts, primary_goods_document="commercial_invoice.pdf", document_links=links if linked else []).lines
+    records = [
+        DocumentRecord(document_id="invoice", filename="commercial_invoice.pdf", document_type=DocumentType.COMMERCIAL_INVOICE),
+        DocumentRecord(document_id="packing", filename="packing.pdf", document_type=DocumentType.PACKING_LIST),
+    ]
+    for line, record in zip((invoice, packing), records):
+        for fact in line.facts():
+            for anchor in fact.anchors:
+                anchor.source_document_id = record.document_id
+    graph = PacketEntityGraph(
+        entities=tuple(GraphEntity(entity_id=record.document_id, entity_type="document") for record in records),
+        links=(EntityGraphLink(
+            link_id="packing-for-invoice", source_entity_id="packing", target_entity_id="invoice",
+            link_type="packing_for_invoice", scope="item", confidence=1, decision=decision,
+            reviewer_command_id="review-packing-link" if linked else None,
+            usable_for=("classification",), shipment_linkage="primary_current_shipment",
+        ),) if decision else (),
+    )
+    bundle = DocumentBundle(
+        declaration_facts=facts, primary_goods_document="commercial_invoice.pdf",
+        primary_goods_document_id="invoice", documents=records, entity_graph=graph,
+        # A legacy link must not bypass an absent, pending or rejected graph link.
+        document_links=links,
+    )
+    lines = normalize_declaration_lines(
+        facts, primary_goods_document=bundle.primary_goods_document,
+        primary_goods_document_id=bundle.primary_goods_document_id,
+        entity_graph=bundle.entity_graph, document_records=bundle.documents,
+        document_links=bundle.document_links,
+    ).lines
     assert len(lines) == 1
     assert lines[0].description == ("SYNTHETIC CHEMICAL 85%" if linked else "/10 DRUMS")
     if linked:
         assert any(ref.source_document == "packing.pdf" and ref.field_path == "goods.description" for ref in lines[0].document_references)
-    from customs_assistant.batch.document_intelligence.models import DocumentBundle
-    from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
-    bundle = DocumentBundle(declaration_facts=facts, primary_goods_document="commercial_invoice.pdf",
-                            document_links=links if linked else [])
     issues = DocumentValidationEngine()._goods_identity_issues(bundle)
     assert bool(issues) is not linked
 

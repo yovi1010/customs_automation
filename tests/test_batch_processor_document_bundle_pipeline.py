@@ -481,7 +481,8 @@ async def test_document_bundle_job_stores_ready_packet_review_summary() -> None:
         not candidate.selected for candidate in trace.classification_dossiers[0].candidates
     )
     assert trace.taric_enrichment_traces[0].input.taric_code == "3901209000"
-    assert trace.taric_enrichment_traces[0].output is None
+    assert trace.taric_enrichment_traces[0].output is not None
+    assert trace.taric_enrichment_traces[0].output.status == "not_checked"
     assert trace.taric_enrichment_traces[0].status == "not_checked"
     assert trace.valuation_worksheet is not None
     assert trace.origin_workbench
@@ -910,28 +911,27 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
     )
 
     assert len(job.items) == 1
-    assert job.status is JobStatus.BLOCKED_BEFORE_DECISION
-    assert job.processed_items == 0
-    assert job.provider_report == []
+    assert job.status is JobStatus.AWAITING_REVIEW
+    assert job.processed_items == 1
     assert job.line_set_integrity is not None
-    assert job.line_set_integrity.status.value == "blocked"
-    assert {issue.code for issue in job.line_set_integrity.issues} == {
-        "unexplained_result_rows",
-        "unmatched_source_rows",
-    }
+    # Stable source IDs now preserve the row through normalization. Missing
+    # source fields and provisional classification still require human review.
+    assert job.line_set_integrity.status.value == "ready"
+    assert not job.line_set_integrity.issues
+    assert job.approved_extraction_handoff is None
     item = job.items[0]
     assert item.description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
     assert item.taric_code is None
-    assert item.status is ItemStatus.PENDING
-    assert item.origin_country == "DE"
+    assert item.status is ItemStatus.REQUIRES_INPUT
+    assert item.origin_country is None
     assert item.origin_country != "Pays d"
     assert item.invoice_value == 25712.5
     assert item.currency == "EUR"
-    assert job.classification_workbenches == []
-    assert job.declaration_classification_workbenches == []
-    assert job.declaration_taric_enrichments == []
+    assert len(job.classification_workbenches) == 1
+    assert len(job.declaration_classification_workbenches) == 1
+    assert len(job.declaration_taric_enrichments) == 1
     assert job.declaration_valuation_worksheet is None
-    assert processor.declaration_classifier.items == []
+    assert len(processor.declaration_classifier.items) == 1
 
 
 @pytest.mark.asyncio

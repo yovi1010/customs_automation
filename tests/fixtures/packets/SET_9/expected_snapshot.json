@@ -4,9 +4,8 @@
       {
         "line_id": "decl-line-001",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
-          "taric_duty"
+          "taric.applicability"
         ],
         "status": "requires_input"
       }
@@ -31,7 +30,7 @@
       "bg415a_mapping": "not_checked",
       "classification": "needs_review",
       "declaration_lines": "blocked",
-      "duty": "ready",
+      "duty": "blocked",
       "external_business_rules": "not_checked",
       "extraction": "ready",
       "origin": "needs_review",
@@ -47,7 +46,9 @@
       "completeness.decl-line-001.classification.approval",
       "completeness.decl-line-001.origin.action.origin:agreement_selection",
       "completeness.decl-line-001.origin.evidence",
+      "completeness.decl-line-001.valuation.approval",
       "completeness.shipment.shipment.valuation",
+      "duty.decl-line-001.manual_required",
       "filing.origin.decl-line-001.0",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
       "packet_consistency:single_source:package.net_weight",
@@ -100,10 +101,10 @@
       "customs_value_currency": "EUR",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "0.00",
+      "duty_amount": null,
       "duty_currency": "EUR",
-      "duty_rate_percent": "0",
-      "duty_state": "needs_review",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-001",
       "origin_country_code": "TR",
       "origin_state": "requires_input",
@@ -222,7 +223,7 @@
   "job_status": "complete",
   "normalized_declaration_lines": [
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "EUR",
       "description": "Expanded Perlite",
       "hs_code": "6806209000",
@@ -231,7 +232,7 @@
       "quantity": 21.0,
       "source_line_id": "goods-001",
       "unit": "KG",
-      "value": "315.0 EUR"
+      "value": "315.0"
     }
   ],
   "origin_result": [
@@ -359,19 +360,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "1163.72",
-          "duty_amount": "0.00",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "1163.72"
+          "total_landed_cost": null
         },
         "description": "Expanded Perlite",
-        "duty_amount": "0.00",
+        "duty_amount": null,
         "duty_rate": "0",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": "1",
         "finality": "final",
         "line_id": "decl-line-001",
@@ -409,10 +410,10 @@
     "shipment_id": "docbundle-8f1b2c09272d",
     "total_customs_value_declaration_currency": "1163.72",
     "total_customs_value_eur": "595.00",
-    "total_duty_amount_declaration_currency": "0.00",
-    "total_duty_amount_eur": "0.00",
-    "total_landed_cost_declaration_currency": "1163.72",
-    "total_landed_cost_eur": "595.00"
+    "total_duty_amount_declaration_currency": null,
+    "total_duty_amount_eur": null,
+    "total_landed_cost_declaration_currency": null,
+    "total_landed_cost_eur": null
   },
   "workflow": {
     "allowed_actions": [],
@@ -424,7 +425,8 @@
         "classification.approval",
         "origin.action.origin:agreement_selection",
         "origin.evidence",
-        "shipment.valuation"
+        "shipment.valuation",
+        "valuation.approval"
       ],
       "confirm_classification": [
         "approved_handoff.line_not_in_snapshot",

@@ -827,6 +827,19 @@ async def test_standalone_freight_invoice_is_not_bill_of_lading_without_anchor()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("heading,expected", [
+    ("FREIGHT INVOICE", DocumentType.FREIGHT_INVOICE),
+    ("TRANSPORT INVOICE", DocumentType.FREIGHT_INVOICE),
+    ("SERVICE INVOICE", DocumentType.SERVICE_INVOICE),
+])
+async def test_explicit_charge_invoice_heading_precedes_generic_service_text(heading, expected) -> None:
+    text = STANDALONE_FREIGHT_INVOICE_TEXT.replace("FREIGHT INVOICE", heading)
+    result = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages([text], filename="charges.pdf")
+    assert result.page_decisions[0].document_type is expected
+    assert result.page_decisions[0].role is not DocumentRole.PRIMARY_GOODS_INVOICE
+
+
+@pytest.mark.asyncio
 async def test_bill_of_lading_context_group_keeps_page_ranges() -> None:
     """A B/L anchor plus weak terms page should stay one page-ranged segment."""
 
@@ -1595,3 +1608,11 @@ def test_catalog_aliases_cover_new_customs_types() -> None:
     assert _DOCUMENT_TYPE_ALIASES["veterinary health certificate"] is DocumentType.VETERINARY_CERTIFICATE
     assert _DOCUMENT_TYPE_ALIASES["safety data sheet"] is DocumentType.SAFETY_DATA_SHEET
     assert _DOCUMENT_TYPE_ALIASES["entry summary declaration"] is DocumentType.ENTRY_SUMMARY_DECLARATION
+
+
+@pytest.mark.asyncio
+async def test_freight_reference_does_not_change_service_invoice_family() -> None:
+    text = "INVOICE\nDocumentation fee 40 EUR\nHandling fee 60 EUR\nTotal 100 EUR\nFreight invoice reference: OTHER-123"
+    result = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages([text], filename="service.pdf")
+    assert result.page_decisions[0].document_type is DocumentType.SERVICE_INVOICE
+    assert result.page_decisions[0].role is DocumentRole.SUPPORTING_VALUATION

@@ -54,7 +54,8 @@ def test_candidate_review_is_consistent_in_draft_and_export() -> None:
 
     item = _item(candidate_duty_rate=6.5, duty_review_reason="Confirm customs procedure", duty_treatment_review_required=True)
     html = to_xml(_duty_cell("synthetic", item))
-    assert "Confirm customs procedure" in html
+    assert "Confirm customs procedure" not in html
+    assert "flow-duty-unavailable" in html
     assert "flow-duty-retry" not in html
     row = _items_rows([item])[0]
     assert row["Duty Rate (%)"] is None and row["Duty Amount"] is None

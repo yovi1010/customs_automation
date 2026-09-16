@@ -61,7 +61,7 @@ def test_incomplete_setup_still_prefills_every_goods_item() -> None:
     assert descriptions == ["Synthetic resin", "Synthetic bolts"]
     assert values["BG415A/DECHEA/TotalGrossMassKg"] == "23935"
     assert not any(v.required for _, group in sections for v in group if v.display_name == "Authentication")
-    exported = xml_path_values(build_work_in_progress_bg415a_xml(j).xml_bytes)
+    exported = xml_path_values(build_work_in_progress_bg415a_xml(j).xml_bytes, individual_fields=True)
     values.pop("BG415A/preparationDateAndTime")
     exported.pop("BG415A/preparationDateAndTime")
     assert values == exported
@@ -125,8 +125,8 @@ def test_packet_fields_survive_incomplete_party_setup() -> None:
     assert values[f"{shipment}/SupportingDocument/type"] == "N380"
     assert values[f"{shipment}/CONSIGNMENT/InlandModeOfTransport"] == "3"
     assert values[f"{shipment}/DeliveryTerms/country"] == "BG"
-    assert values[f"{shipment}/GOODITEM/PACKAGING/TypeOfPackages"] == "PX"
-    assert values[f"{shipment}/GOODITEM/ORIGIN/CountryOfOrigin"] == "TR"
+    assert values[f"{shipment}/GOODITEM[1]/PACKAGING/TypeOfPackages"] == "PX"
+    assert values[f"{shipment}/GOODITEM[1]/ORIGIN/CountryOfOrigin"] == "TR"
     views = [
         v
         for _, group in build_declaration_field_views(
@@ -141,7 +141,7 @@ def test_packet_fields_survive_incomplete_party_setup() -> None:
         "SupportingDocument/referenceNumber",
         "CONSIGNMENT/InlandModeOfTransport",
         "DeliveryTerms/country",
-        "GOODITEM/ORIGIN/CountryOfOrigin",
+        "GOODITEM[1]/ORIGIN/CountryOfOrigin",
     ):
         assert visible[f"{shipment}/{suffix}"] == values[f"{shipment}/{suffix}"]
     assert j.model_dump_json() == before
@@ -173,7 +173,7 @@ def test_commercial_roles_and_invoice_references_are_preserved_in_both_export_pa
     prefix = "BG415A/CUSDEC/GOODSSHIPMENT"
     assert values[f"{prefix}/BUYER/Name"] == "Synthetic buyer"
     assert values[f"{prefix}/SELLER/Name"] == "Synthetic seller"
-    assert values[f"{prefix}/GOODITEM/PACKAGING/TypeOfPackages"] == "PX"
+    assert values[f"{prefix}/GOODITEM[1]/PACKAGING/TypeOfPackages"] == "PX"
     assert values[f"{prefix}/SupportingDocument/referenceNumber"] == "SYN-001"
     if complete:
         from customs_assistant.misv.bg415a.xsd_validator import validate_bg415a_xml
@@ -289,7 +289,7 @@ def test_review_context_keeps_estimates_out_of_filing_xml() -> None:
     assert any(v.value == "2026-01-01" and v.source_label for v in views)
     estimate = next(v for v in views if v.status == "estimate")
     assert estimate.value == "EUR 100.00"
-    assert estimate.form_key is None and not estimate.required
+    assert estimate.form_key == "value_sheet:1" and not estimate.required
     assert not any("StatisticalValue" in path for path in values)
     assert j.items[0].customs_value is None
     j.items[0].currency = "USD"
@@ -383,6 +383,6 @@ def test_multiple_additional_procedures_are_all_visible() -> None:
     _, values, sources = _declaration_context(j)
     sections = build_declaration_field_views(get_bg415a_field_catalog(), xml_values=values, field_sources=sources)
     assert [v.value for _, group in sections for v in group if v.display_name == "Additional procedure"] == [
-        "000 123",
-        "000 123",
+        "000", "123",
+        "000", "123",
     ]

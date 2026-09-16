@@ -551,7 +551,7 @@ def test_mt_and_kg_cluster_as_the_same_weight() -> None:
 
 
 def test_goods_line_gross_weight_feeds_the_checklist() -> None:
-    """Packing-list line-item gross mass participates in diffs comparison."""
+    """A goods-row mass remains visible without becoming a shipment-total conflict."""
 
     bundle = build_happy_path_golden_packet().document_bundle.model_copy(deep=True)
     line = bundle.declaration_facts.goods.lines[0]
@@ -572,10 +572,12 @@ def test_goods_line_gross_weight_feeds_the_checklist() -> None:
 
     matrix = build_packet_comparison_matrix(bundle)
     field = _field(matrix, "package.gross_weight")
-    assert field.status == ComparisonFieldStatus.MISMATCH
-    values = {option.value_text.upper().replace(" ", "") for option in field.options}
-    assert any("22840" in value for value in values)
-    assert any("25200" in value for value in values)
+    assert field.status == ComparisonFieldStatus.NOT_CHECKED
+    assert any("25200" in source.value_text for source in field.sources)
+    assert not any("22840" in source.value_text for source in field.sources)
+    row = _field(matrix, f"goods-line:{line.line_id}:gross_mass")
+    assert any("22840" in source.value_text for source in row.sources)
+    assert field.rejected_sources
 
 
 def test_three_disagreeing_weights_produce_three_options() -> None:

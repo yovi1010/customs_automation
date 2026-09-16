@@ -2176,6 +2176,14 @@ class BatchProcessor:
         """
 
         with self._lock:
+            if isinstance(self.jobs, BatchJobRepository):
+                # Historical schemas may no longer validate. Keep the payload
+                # for recovery while allowing readable jobs onto the dashboard.
+                jobs = [self.jobs.try_get(job_id) for job_id in self.jobs]
+                unreadable_count = sum(job is None for job in jobs)
+                if unreadable_count:
+                    logger.warning("batch.operations.unreadable_jobs count=%d", unreadable_count)
+                return [job.model_copy(deep=True) for job in jobs if job is not None]
             return [job.model_copy(deep=True) for job in self.jobs.values()]
 
     def save_reviewed_job(self, job: BatchJob, *, expected_revision: int) -> None:

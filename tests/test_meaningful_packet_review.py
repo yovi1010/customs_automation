@@ -76,9 +76,12 @@ def test_single_source_is_not_claimed_as_independent_agreement() -> None:
 
 
 def test_product_ratio_is_not_package_count() -> None:
-    regex = DocumentReconciler._PACKAGE_RE
-    assert regex.search("SYNTHETIC GRANULES 80/20 BIGBAG 1 TON 22") is None
-    assert regex.search("22 BIGBAG").group("count") == "22"
+    reconciler = DocumentReconciler()
+    for text, expected in (("SYNTHETIC GRANULES 80/20 BIGBAG 1 TON", None), ("22 BIGBAG", "22")):
+        bundle = reconciler.reconcile_text("PACKING LIST\n" + text, filename="packing.pdf",
+                                           source_type="synthetic", document_type_override=DocumentType.PACKING_LIST)
+        fact = bundle.declaration_facts.packages.package_count
+        assert (str(fact.value) if fact is not None else None) == expected
 
 
 def test_priced_split_invoice_preserves_printed_unit_price() -> None:

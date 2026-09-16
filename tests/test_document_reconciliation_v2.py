@@ -1563,7 +1563,7 @@ def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
     roles_by_filename = {record.filename: record.role for record in bundle.documents}
     assert roles_by_filename == {
         "selected_invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
-        "auto_detected_invoice.pdf": DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "auto_detected_invoice.pdf": DocumentRole.SUPPORTING_VALUATION,
     }
     report = DocumentValidationEngine().validate(bundle)
     assert report.status is not DocumentValidationStatus.BLOCKED

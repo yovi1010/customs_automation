@@ -266,6 +266,46 @@ def _apply_arithmetic_review(bundle: DocumentBundle, matrix: PacketComparisonMat
     return tuple(checks)
 
 
+def _invoice_line_subtotal(bundle: DocumentBundle) -> Decimal | None:
+    """Sum exact invoice amounts only when their complete source scope is known."""
+    from customs_assistant.batch.document_intelligence.models import DocumentType, EvidenceProvenance
+
+    primary_keys = bundle._primary_invoice_source_keys()
+    scoped = bool(bundle.primary_goods_document or bundle.primary_goods_document_id)
+    values: list[Decimal] = []
+    for line in bundle.declaration_facts.goods.lines:
+        if line.source_document_type not in {None, DocumentType.UNKNOWN, DocumentType.COMMERCIAL_INVOICE}:
+            continue
+        if scoped:
+            fact = line.value or line.description
+            anchors = fact.anchors if fact is not None else []
+            records = [
+                bundle._record_for_candidate_provenance(EvidenceProvenance(
+                    source_document=anchor.source_document,
+                    source_document_id=anchor.source_document_id,
+                    source_segment_id=anchor.source_segment_id,
+                ))
+                for anchor in anchors
+            ]
+            # Historical fact anchors may predate stable IDs even when packet
+            # records have since been migrated. Exact unique names are safe;
+            # an explicit but unresolved ID must never fall back to a filename.
+            for index, (anchor, record) in enumerate(zip(anchors, records)):
+                if record is None and not (anchor.source_document_id or anchor.source_segment_id):
+                    matches = [d for d in bundle.documents if d.filename == anchor.source_document]
+                    if len(matches) == 1:
+                        records[index] = matches[0]
+            if not records or any(record is None for record in records):
+                return None
+            if not any(bundle._record_source_key(record) in primary_keys for record in records):
+                continue
+        value = _number(line.value.value) if line.value is not None else None
+        if value is None:
+            return None
+        values.append(value)
+    return sum(values, Decimal("0")) if values else None
+
+
 def reconcile_fact_amounts(bundle: DocumentBundle) -> MoneyReconciliationResult:
     """Reuse exact monetary equations for both fact resolution and validation."""
     invoice = bundle.declaration_facts.invoice
@@ -273,13 +313,7 @@ def reconcile_fact_amounts(bundle: DocumentBundle) -> MoneyReconciliationResult:
     def amount(fact: DeclarationFact | None) -> Decimal | None:
         return _number(fact.value) if fact is not None else None
 
-    values = [amount(line.value) for line in bundle.declaration_facts.goods.lines]
-    # A partial row set must not be represented as a complete invoice subtotal.
-    subtotal = (
-        sum((v for v in values if v is not None), Decimal("0"))
-        if values and all(v is not None for v in values)
-        else None
-    )
+    subtotal = _invoice_line_subtotal(bundle)
     currency = bundle.declaration_facts.currencies.transaction_currency
     currency_code = _normalized_text_value(currency.value).upper() if currency else None
     total_documents = {a.source_document for a in invoice.total_amount.anchors} if invoice.total_amount else set()

@@ -186,6 +186,13 @@ async def test_set6_acceptance_guardrails_are_explicit() -> None:
         "canonical_readiness"
     ]["issue_ids"]
 
+    workflow = snapshot["workflow"]
+    assert workflow["allowed_actions"] == []
+    for action in ("confirm_classification", "confirm_origin", "confirm_valuation"):
+        assert {"approved_handoff.not_available", "approved_handoff.snapshot_not_approved"} <= set(
+            workflow["blocked_actions"][action]
+        )
+
 
 @pytest.mark.packet_regression
 @pytest.mark.asyncio
@@ -282,6 +289,21 @@ async def test_set_workflow_snapshots_are_compact_and_keep_all_decision_cells(
     snapshot = (await run_packet_regression(PACKET_FIXTURE_ROOT / packet_id)).snapshot
     workflow = snapshot["workflow"]
     rows = snapshot["decision_rows"]
+
+    # These offline packets have neither reviewed handoffs nor duty enrichment.
+    # Keep those safety contracts independent of the replaceable JSON snapshots.
+    assert snapshot["canonical_readiness"]["status"] == "blocked"
+    assert workflow["bg415a_status"] == "blocked"
+    assert workflow["allowed_actions"] == []
+    for action in ("confirm_classification", "confirm_origin", "confirm_valuation"):
+        assert {
+            "approved_handoff.not_available",
+            "approved_handoff.snapshot_not_approved",
+        } <= set(workflow["blocked_actions"][action])
+    for row in rows:
+        assert row["duty_state"] == "not_checked"
+        assert row["duty_rate_percent"] is None
+        assert row["duty_amount"] is None
 
     assert set(workflow) == {
         "visible_stage",

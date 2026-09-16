@@ -219,7 +219,7 @@ def test_set8_certificate_and_coa_facts_reach_decision_dossier() -> None:
     line = normalized.lines[0]
     evidence = line.classification_evidence
     assert line.origin_country == "CN"
-    assert line.hs_code is None
+    assert line.hs_code == "280920"  # Evidence candidate; not an approved TARIC code.
     assert evidence is not None
     assert [code.normalized_code for code in evidence.document_hs_codes] == [
         "280920"

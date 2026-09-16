@@ -713,6 +713,7 @@ async def _classify_declaration_line_group(
         from customs_assistant.batch.document_intelligence.technical_recovery import add_document_coverage
         add_linked_packet_evidence(dossier, document_bundle,
             source_document=_first_reference_source(representative),
+            source_document_id=next((ref.source_document_id for ref in representative.document_references if ref.source_document == _first_reference_source(representative) and ref.source_document_id), None),
             single_product=len(packet_lines or group.lines) == 1)
         add_document_coverage(dossier.product_profile, document_bundle)
     result = await classifier.classify(
@@ -3539,7 +3540,7 @@ def _digits(value: str) -> str:
 
 def add_linked_packet_evidence(
     dossier: ClassificationEvidenceDossier, bundle: DocumentBundle, *,
-    source_document: str, single_product: bool,
+    source_document: str, single_product: bool, source_document_id: str | None = None,
 ) -> None:
     """Carry linked typed source facts and attributed codes across the batch boundary.
 
@@ -3548,19 +3549,17 @@ def add_linked_packet_evidence(
     """
     if not single_product:
         return
-    def filename(value: str) -> str:
-        return value.split("#pages=", 1)[0]
-    target = filename(source_document)
-    linked = {filename(link.source_filename) if filename(link.target_filename) == target else filename(link.target_filename)
-              for link in bundle.document_links if link.applicability == "linked" and link.scope == "item"
-              and target in {filename(link.source_filename), filename(link.target_filename)}}
+    from customs_assistant.batch.document_intelligence.legacy_link_migration import approved_item_linked_documents
+
+    linked = approved_item_linked_documents(bundle, source_document=source_document,
+                                           source_document_id=source_document_id)
     code_keys = {"goods.document_hs_code", "goods.hs_code", "goods.taric_code", "classification.taric_code"}
     technical = {"material", "composition", "material_family", "polymer_type", "product_form", "physical_form",
                  "intended_use", "grade_or_application", "density", "density_value", "specific_gravity"}
-    for document in bundle.documents:
-        if filename(document.filename) not in linked:
-            continue
+    for document, link in linked:
         restricted = ("classification" not in document.usable_for or "review_only" in document.usable_for
+                      or "classification" not in link.usable_for or "review_only" in link.usable_for
+                      or link.shipment_linkage != "primary_current_shipment" or bool(link.exclusion_reasons)
                       or ((document.triage_disagreement_scope or document.triage_needs_human_review)
                           and not document.reviewer_confirmed))
         for fact in document.facts:

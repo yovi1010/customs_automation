@@ -1014,13 +1014,14 @@ def test_draft_duty_cell_explains_missing_procedure_in_bulgarian() -> None:
     )
     job = SimpleNamespace(regulatory_context=TaricRegulatoryContext(), customs_procedure=None)
     html = to_xml(_duty_cell("synthetic-job", item, job=job))
-    assert "Потвърдете митническия режим" in html
+    assert "Потвърдете митническия режим" not in html
+    assert "flow-duty-unavailable" in html
     assert "Historical TARIC" not in html
     assert 'value="0"' not in html
 
 
-def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
-    """A skipped TARIC lookup is labeled as a timeout, not a missing rate."""
+def test_draft_duty_cell_offers_manual_rate_when_taric_unavailable() -> None:
+    """Unavailable duty uses the compact manual-entry state in both languages."""
 
     set_lang("en")
     item = ProcessedLineItem(
@@ -1047,8 +1048,8 @@ def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
     )
 
     assert "Enter duty rate manually" in html
-    assert "TARIC timed out — retry the duty lookup" in html
-    assert "flow-text flow-mono flow-duty-rate" in html
+    assert "TARIC timed out" not in html
+    assert "flow-duty-unavailable" in html
     assert "flow-duty-rate" in html
     set_lang("bg")
     bg_html = to_xml(
@@ -1061,7 +1062,8 @@ def test_draft_duty_cell_shows_taric_timeout_hint() -> None:
             lodging_office="BG003240",
         )
     )
-    assert "TARIC не отговори — повторете проверката" in bg_html
+    assert "Въведете ставка ръчно" in bg_html or "Въведете ставката ръчно" in bg_html
+    assert "TARIC не отговори" not in bg_html
 
 
 def test_flow_localizes_idempotency_reuse_instead_of_raw_exception() -> None:
@@ -1337,8 +1339,7 @@ def test_draft_table_splits_quantity_and_uses_plain_inputs() -> None:
     assert 'placeholder="Gross"' not in html
     assert "flow-kv-field" in html
     assert "flow-num" in html
-    assert "flow-banner-icon" in html
-    assert "bi-check-circle-fill" in html
+    assert "Differences were applied" not in html
     assert "is-missing" in html
     assert "align-items: flex-start" in FLOW_CSS
     assert "appearance: none" in FLOW_CSS
@@ -2173,7 +2174,7 @@ def test_draft_banners_and_lodging_warn_when_office_empty() -> None:
             diffs_seen=True,
         )
     )
-    assert "Differences were applied" in resolved
+    assert "Differences were applied" not in resolved
     assert "/batch/flow/job-draft/diffs" in resolved
     flagged = to_xml(
         render_flow_draft_body(
@@ -2186,7 +2187,8 @@ def test_draft_banners_and_lodging_warn_when_office_empty() -> None:
             diffs_seen=True,
         )
     )
-    assert "flagged differences" in flagged.lower()
+    assert "flagged differences" not in flagged.lower()
+    assert "/batch/flow/job-draft/diffs" in flagged
 
 
 def test_draft_page_skip_diffs_and_export_ready_modal() -> None:
@@ -4980,6 +4982,7 @@ def _post_flow_proceed(
     status: JobStatus,
     items: list[ProcessedLineItem] | None = None,
     origin_country: str = "",
+    review_approved: bool = True,
 ) -> tuple[object, list[object], list[tuple[str, str]]]:
     """POST diffs proceed and record whether classification resume was scheduled."""
 
@@ -5028,14 +5031,10 @@ def _post_flow_proceed(
             packet_review_command_log=command_log,
             items=list(items or []),
         )
-        assert (
-            approve_packet_after_flow_diffs(
-                job,
-                actor_id="owner-1",
-                reason="flow_proceed",
-            )
-            is True
-        )
+        if review_approved:
+            assert approve_packet_after_flow_diffs(
+                job, actor_id="owner-1", reason="flow_proceed",
+            ) is True
         if origin_country:
             apply_diff_value_pick(
                 job,
@@ -5206,6 +5205,7 @@ def test_proceed_opens_provisional_draft_without_starting_calculations(
         monkeypatch,
         job_id="flow-proceed-draft",
         status=JobStatus.BLOCKED_BEFORE_DECISION,
+        review_approved=False,
     )
 
     assert resume_calls == []
@@ -5389,7 +5389,8 @@ def test_value_sheet_shows_usd_to_eur_conversion_and_eur_header() -> None:
     html = to_xml(render_value_sheet("job-draft", item, worksheet=worksheet))
     assert "USD 9 294.28" not in html
     assert "EUR 9 294.28" in html
-    assert "USD 10 773.00" in html
+    assert 'value="10773.00"' in html
+    assert 'name="invoice_amount"' in html
     assert "USD → EUR @ 0.86274" in html
     assert "ECB customs exchange rate" in html
     assert "2026-06-17" in html

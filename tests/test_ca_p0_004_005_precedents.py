@@ -24,6 +24,22 @@ from customs_assistant.core.models import (
 )
 
 
+
+@pytest.fixture(autouse=True)
+def isolate_precedent_policy_from_candidate_comparison(monkeypatch):
+    """Test precedent policy; official comparison has its own contract suite."""
+    async def retain_provisional_result(item, result, **kwargs):
+        return result
+
+    monkeypatch.setattr(
+        "customs_assistant.classification.evidence_comparison.compare_candidates",
+        retain_provisional_result,
+    )
+    async def validated_candidate(self, item, result):
+        return result
+
+    monkeypatch.setattr(TARICClassifier, "_apply_deterministic_candidate_pipeline", validated_candidate)
+
 def _bti(reference: str, code: str, description: str) -> BTIDecision:
     return BTIDecision(
         bti_reference=reference,
@@ -75,6 +91,7 @@ async def test_pre_classification_bti_candidates_are_injected_before_llm() -> No
     bti_engine.corpus_version.return_value = "bti-fixture-v1"
 
     ecj_engine = MagicMock()
+    ecj_engine.embedding_not_checked = False
     ecj_engine.search_pre_classification = AsyncMock(
         side_effect=lambda **_: events.append("ecj") or []
     )
@@ -124,6 +141,7 @@ async def test_ecj_candidates_are_available_before_llm_call() -> None:
     bti_engine.search_by_code.return_value = []
     bti_engine.corpus_version.return_value = "bti-fixture-v1"
     ecj_engine = MagicMock()
+    ecj_engine.embedding_not_checked = False
     ecj_engine.search_pre_classification = AsyncMock(
         return_value=[
             ECJRuling(
@@ -170,6 +188,7 @@ async def test_conflicting_persuasive_btis_create_review_warning_and_downgrade()
     bti_engine.search_by_code.return_value = []
     bti_engine.corpus_version.return_value = "bti-fixture-v2"
     ecj_engine = MagicMock()
+    ecj_engine.embedding_not_checked = False
     ecj_engine.search_pre_classification = AsyncMock(return_value=[])
     ecj_engine.search = AsyncMock(return_value=[])
     ecj_engine.corpus_version.return_value = "ecj-fixture-v1"
@@ -262,6 +281,7 @@ async def test_weak_and_distinguishable_btis_do_not_create_conflict_warning() ->
     ]
     bti_engine.corpus_version.return_value = "bti-fixture-v-noise"
     ecj_engine = MagicMock()
+    ecj_engine.embedding_not_checked = False
     ecj_engine.search_pre_classification = AsyncMock(return_value=[])
     ecj_engine.search = AsyncMock(return_value=[])
     ecj_engine.corpus_version.return_value = "ecj-fixture-v1"
@@ -303,6 +323,7 @@ async def test_llm_ignoring_stronger_bti_evidence_requires_human_review() -> Non
     bti_engine.search_by_code.return_value = []
     bti_engine.corpus_version.return_value = "bti-fixture-v3"
     ecj_engine = MagicMock()
+    ecj_engine.embedding_not_checked = False
     ecj_engine.search_pre_classification = AsyncMock(return_value=[])
     ecj_engine.search = AsyncMock(return_value=[])
     ecj_engine.corpus_version.return_value = "ecj-fixture-v1"
