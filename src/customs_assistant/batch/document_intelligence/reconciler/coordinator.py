@@ -34,6 +34,7 @@ from customs_assistant.batch.document_intelligence.models import (
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
     InvoiceLineStrategyAttempt,
+    InsuranceCoverageStatus,
     PrimaryInvoiceScope,
     ReviewTotalsMode,
     SchemaExtractionResult,
@@ -57,6 +58,11 @@ from customs_assistant.batch.document_intelligence.legal_evidence_policy import 
 from customs_assistant.batch.document_intelligence.prior_customs_outputs import (
     extract_prior_customs_output,
     is_prior_customs_output_type,
+)
+from customs_assistant.batch.document_intelligence.primary_pinning import (
+    pin_user_primary_records,
+    upload_filename,
+    user_primary_filename,
 )
 from customs_assistant.batch.document_intelligence.segment_authority import (
     segment_evidence_authority,
@@ -93,6 +99,9 @@ from customs_assistant.batch.document_intelligence.reconciler.extractors.transpo
 from customs_assistant.batch.document_intelligence.reconciler.extractors.valuation import (
     ValuationExtractorMixin,
 )
+from customs_assistant.batch.document_intelligence.measurement_promotion import (
+    promote_measurement_families,
+)
 from customs_assistant.batch.document_intelligence.reconciler.merging import (
     ReconcilerMergingMixin,
 )
@@ -123,6 +132,24 @@ if TYPE_CHECKING:
     from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 
 logger = logging.getLogger(__name__)
+
+
+def _other_label_for_reviewer_document(
+    document: DocumentInput,
+    record: DocumentRecord,
+) -> str:
+    """Return a short Other label from triage or the filename stem."""
+
+    for audit in getattr(document, "triage_audits", ()) or ():
+        final = getattr(audit, "final", None)
+        guessed = str(getattr(getattr(final, "document_type", None), "value", "") or "").strip()
+        if guessed and guessed not in {"unknown", "other"}:
+            return guessed.replace("_", " ")[:120]
+    raw_name = str(
+        document.parent_filename or document.filename or record.filename or ""
+    ).strip()
+    stem = upload_filename(raw_name).rsplit(".", 1)[0].replace("_", " ").strip()
+    return stem[:120]
 
 
 def _currency_alias_pattern(alias: str) -> str:
@@ -327,43 +354,43 @@ class DocumentReconciler(
         "VEF",
     )
     _CURRENCY_ALIAS_CODES = {
-        "€": "EUR",
-        "£": "GBP",
-        "¥": "JPY",
-        "￥": "JPY",
-        "CN¥": "CNY",
-        "JP¥": "JPY",
-        "₽": "RUB",
-        "руб": "RUB",
+        "\u20ac": "EUR",
+        "\u00a3": "GBP",
+        "\u00a5": "JPY",
+        "\uffe5": "JPY",
+        "CN\u00a5": "CNY",
+        "JP\u00a5": "JPY",
+        "\u20bd": "RUB",
+        "\u0440\u0443\u0431": "RUB",
         "ruble": "RUB",
         "rouble": "RUB",
-        "₹": "INR",
+        "\u20b9": "INR",
         "Rs": "INR",
         "Rs.": "INR",
-        "₴": "UAH",
+        "\u20b4": "UAH",
         "hryvnia": "UAH",
         "R$": "BRL",
         "S/": "PEN",
         "Bs": "BOB",
         "Bs.": "BOB",
-        "₦": "NGN",
-        "₵": "GHS",
-        "د.إ": "AED",
-        "﷼": "SAR",
-        "₩": "KRW",
-        "฿": "THB",
-        "₫": "VND",
-        "₺": "TRY",
-        "₾": "GEL",
-        "₪": "ILS",
-        "₱": "PHP",
-        "₲": "PYG",
-        "₡": "CRC",
-        "₭": "LAK",
-        "₮": "MNT",
-        "₸": "KZT",
-        "৳": "BDT",
-        "රු": "LKR",
+        "\u20a6": "NGN",
+        "\u20b5": "GHS",
+        "\u062f.\u0625": "AED",
+        "\ufdfc": "SAR",
+        "\u20a9": "KRW",
+        "\u0e3f": "THB",
+        "\u20ab": "VND",
+        "\u20ba": "TRY",
+        "\u20be": "GEL",
+        "\u20aa": "ILS",
+        "\u20b1": "PHP",
+        "\u20b2": "PYG",
+        "\u20a1": "CRC",
+        "\u20ad": "LAK",
+        "\u20ae": "MNT",
+        "\u20b8": "KZT",
+        "\u09f3": "BDT",
+        "\u0dbb\u0dd4": "LKR",
         "KSh": "KES",
         "USh": "UGX",
         "TSh": "TZS",
@@ -384,7 +411,7 @@ class DocumentReconciler(
         "$": "USD",
         "euro": "EUR",
         "euros": "EUR",
-        "евро": "EUR",
+        "\u0435\u0432\u0440\u043e": "EUR",
         "usdollar": "USD",
         "usdollars": "USD",
         "us dollar": "USD",
@@ -395,10 +422,10 @@ class DocumentReconciler(
         "renminbi": "CNY",
         "yen": "JPY",
         "indian rupee": "INR",
-        "лв": "BGN",
-        "лв.": "BGN",
-        "лев": "BGN",
-        "лева": "BGN",
+        "\u043b\u0432": "BGN",
+        "\u043b\u0432.": "BGN",
+        "\u043b\u0435\u0432": "BGN",
+        "\u043b\u0435\u0432\u0430": "BGN",
     }
     _AMBIGUOUS_UNPAIRED_CURRENCY_CODES = {
         "ALL",
@@ -430,15 +457,15 @@ class DocumentReconciler(
     )
     _HS_CODE_RE = re.compile(
         r"\b(?:"
-        r"H\.?\s*S\.?\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
-        r"|CN\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
-        r"|TARIC\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
+        r"H\.?\s*S\.?\s*(?:[-/]?\s*(?:no\.?|n�|number|code))?"
+        r"|CN\s*(?:[-/]?\s*(?:no\.?|n�|number|code))?"
+        r"|TARIC\s*(?:[-/]?\s*(?:no\.?|n�|number|code))?"
         r"|taric\s+code"
         r"|commodity\s+code"
         r"|customs\s+tariff\s+(?:no\.?|number|code)"
         r"|tariff\s+(?:no\.?|number|code)"
-        r"|G\.?\s*T\.?\s*[Iİ]\.?\s*P\.?"
-        r"|g[uü]mr[uü]k\s+tarife(?:\s+istatistik\s+pozisyonu)?"
+        r"|G\.?\s*T\.?\s*[I?]\.?\s*P\.?"
+        r"|g[u�]mr[u�]k\s+tarife(?:\s+istatistik\s+pozisyonu)?"
         r")\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b",
         re.IGNORECASE,
     )
@@ -456,20 +483,20 @@ class DocumentReconciler(
         re.IGNORECASE,
     )
     _CONTAINER_RE = re.compile(
-        r"\b(?:container|cont\.?)\b\s*(?:n|no\.?|number|#)?\s*[:#-]?\s*"
+        r"\b(?:container|cont\.?)\b\s*(?:number|no\.?|id|n|#)?\s*[:#-]?\s*"
         r"(?P<value>[A-Z]{4}\d{7}|[A-Z0-9][A-Z0-9/-]{3,})\b",
         re.IGNORECASE,
     )
     _PACKAGE_RE = re.compile(
-        r"\b(?P<count>\d+(?:[.,]\d+)?)\s*"
+        r"(?<![\w.,])(?P<count>\d+(?:[.,]\d+)?)\s*"
         r"(?P<type>cartons?|cases?|packages?|boxes?|pallets?|drums?|barrels?|"
         r"crates?|bundles?|rolls?|tins?|cans?|big\s*bags?|bigbags?|bags?|"
-        r"pcs|pieces|colli|kolli)\b",
+        r"ibcs?|pcs|pieces|colli|kolli)\b",
         re.IGNORECASE,
     )
     _WEIGHT_RE = re.compile(
-        r"\b(?P<label>gross\s+weight|net\s+weight|gewicht)\s*[:#-]?\s*"
-        rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
+        r"\b(?P<label>gross[\s-]+weight|net[\s-]+weight|brutto(?:[\s-]+(?:weight|gewicht))?|gewicht)\s*[:#-]?\s*"
+        rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<unit>kg|kgs|kgm|kilograms?|mt|mts|t|tonnes?)\b",
         re.IGNORECASE,
     )
     _TRANSPORT_MODE_RE = re.compile(
@@ -537,18 +564,18 @@ class DocumentReconciler(
         "auftragsnr",
         "von:",
         "nach:",
-        "транспорт",
-        "превоз",
-        "тегло",
-        "сума",
-        "от:",
-        "до:",
+        "?????????",
+        "??????",
+        "?????",
+        "????",
+        "??:",
+        "??:",
     )
     _PROOF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         (
             "A.TR",
             re.compile(
-                r"\bA\.?\s*T\.?\s*R\.?\b|dola[şs][iı]m\s+belgesi",
+                r"\bA\.?\s*T\.?\s*R\.?\b|dola[?s][i?]m\s+belgesi",
                 re.IGNORECASE,
             ),
         ),
@@ -698,6 +725,7 @@ class DocumentReconciler(
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
             language_codes=language_codes,
+            raw_text=text_content,
         )
         excluded_tax = self._exclude_unusable_invoice_tax(declaration_facts)
         self._sync_evidence_from_declaration_facts(
@@ -715,7 +743,11 @@ class DocumentReconciler(
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
 
-        if insurance_evidence is not None and insurance_evidence.insured_value is not None:
+        if (
+            insurance_evidence is not None
+            and insurance_evidence.insured_value is not None
+            and insurance_evidence.coverage_status is not InsuranceCoverageStatus.NOT_INSURED
+        ):
             if insurance_evidence.premium_or_cost is None:
                 missing_information.append("insurance.premium_or_cost")
                 confirmations.append(
@@ -1062,6 +1094,7 @@ class DocumentReconciler(
             fusion=candidate_layer_fusion,
         )
         bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(bundle.goods_candidates)
+        promote_measurement_families(bundle.declaration_facts)
 
     def _align_layout_candidate_source_aliases(
         self,
@@ -1531,7 +1564,7 @@ class DocumentReconciler(
         """Normalize a goods description for deterministic line matching."""
 
         normalized = re.sub(
-            r"[^0-9A-Za-zА-Яа-я]+",
+            r"[^0-9A-Za-z?-??-?]+",
             " ",
             description.casefold(),
         )
@@ -1908,6 +1941,14 @@ class DocumentReconciler(
             primary_record,
             processable_documents,
         )
+        user_primary = user_primary_filename(processable_documents)
+        if user_primary:
+            pinned_primary = pin_user_primary_records(
+                document_records,
+                user_primary,
+            )
+            if pinned_primary is not None:
+                primary_record = pinned_primary
         primary_invoice_scope = self._build_primary_invoice_scope(
             document_records,
             primary_record,
@@ -1984,6 +2025,19 @@ class DocumentReconciler(
             child_bundles,
             graph_entities=graph_entities,
             declaration_facts=declaration_facts,
+        )
+        self._scrub_non_current_shipment_declaration_facts(
+            declaration_facts,
+            document_records,
+            primary_record,
+            entity_links,
+        )
+        self._sync_evidence_from_declaration_facts(
+            declaration_facts,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+            overwrite_missing=True,
         )
         charge_entities, charge_links, charge_allocations = self._build_charge_graph(
             document_records,
@@ -2074,6 +2128,7 @@ class DocumentReconciler(
             extraction_run_traces=[
                 trace for child_bundle in child_bundles for trace in child_bundle.extraction_run_traces
             ],
+            technical_recovery_attempts=list({a.identity: a for child in child_bundles for a in child.technical_recovery_attempts}.values()),
             schema_extraction_results=self._merge_schema_extraction_results(
                 child_bundles,
             ),
@@ -2918,6 +2973,14 @@ class DocumentReconciler(
             and record.role != DocumentRole.IGNORE
         ):
             record.role = DocumentRole.SUPPORTING_ORIGIN
+        if (
+            document.reviewer_confirmed
+            and record.document_type == DocumentType.OTHER
+            and record.role != DocumentRole.IGNORE
+        ):
+            record.role = DocumentRole.SUPPORTING_GOODS_DETAIL
+            if not str(record.other_label or "").strip():
+                record.other_label = _other_label_for_reviewer_document(document, record)
         if is_prior_customs_output_type(record.document_type):
             record.role = DocumentRole.IGNORE
         legal_hard_negative_reason = legal_evidence_hard_negative_reason(document.text)
@@ -2927,6 +2990,7 @@ class DocumentReconciler(
                 document.text,
                 document_type=record.document_type,
                 role=record.role,
+                reviewer_confirmed=bool(document.reviewer_confirmed),
             )
             stale_hard_negative_was_overridden = (
                 document.reviewer_confirmed
@@ -3270,11 +3334,13 @@ class DocumentReconciler(
             batches,
             document_id=record.document_id,
             segment_id=document.segment_id or None,
+            source_text=document.text,
         )
         operational_fusion = fuse_invoice_line_candidates(
             [batch for batch in batches if batch.source_kind in {"deterministic", "layout", "reviewer"}],
             document_id=record.document_id,
             segment_id=document.segment_id or None,
+            source_text=document.text,
         )
         return candidate_layer_fusion, operational_fusion
 

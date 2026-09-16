@@ -13,9 +13,18 @@ from customs_assistant.core.duty_service import TaricDutyService
 class _FakeHttpResponse:
     """Minimal HTTP response fixture for TARIC declarability tests."""
 
-    def __init__(self, status_code: int, text: str = "") -> None:
+    def __init__(
+        self,
+        status_code: int,
+        text: str = "",
+        *,
+        headers: dict[str, str] | None = None,
+        url: str = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods",
+    ) -> None:
         self.status_code = status_code
         self.text = text
+        self.headers = headers or {}
+        self.url = url
 
     def raise_for_status(self) -> None:
         """Raise an HTTPStatusError for failing fake responses."""
@@ -142,10 +151,16 @@ async def test_check_declarable_status_success_non_declarable() -> None:
 async def test_check_declarable_status_non_200_is_degraded_not_invalid() -> None:
     service = TaricDutyService()
 
-    with patch(
-        "httpx.AsyncClient.post",
-        new_callable=AsyncMock,
-        return_value=_FakeHttpResponse(503, "service unavailable"),
+    with (
+        patch(
+            "httpx.AsyncClient.post",
+            new_callable=AsyncMock,
+            return_value=_FakeHttpResponse(503, "service unavailable"),
+        ),
+        patch(
+            "customs_assistant.core.duty_service.asyncio.sleep",
+            new_callable=AsyncMock,
+        ),
     ):
         result = await _check_declarable_status(service, "8703809000")
 
@@ -159,15 +174,137 @@ async def test_check_declarable_status_non_200_is_degraded_not_invalid() -> None
 async def test_check_declarable_status_network_error_is_degraded_not_invalid() -> None:
     service = TaricDutyService()
 
-    with patch(
-        "httpx.AsyncClient.post",
-        new_callable=AsyncMock,
-        side_effect=httpx.ConnectError("TARIC SOAP unavailable"),
+    with (
+        patch(
+            "httpx.AsyncClient.post",
+            new_callable=AsyncMock,
+            side_effect=httpx.ConnectError("TARIC SOAP unavailable"),
+        ),
+        patch(
+            "customs_assistant.core.duty_service.asyncio.sleep",
+            new_callable=AsyncMock,
+        ),
     ):
         result = await _check_declarable_status(service, "8703809000")
 
     assert getattr(result, "is_declarable") is None
     assert _has_degraded_warning(result)
+
+
+@pytest.mark.asyncio
+async def test_check_declarable_status_retries_read_timeout_then_succeeds() -> None:
+    service = TaricDutyService()
+    request = httpx.Request("POST", "https://example.test/taric")
+    posts = AsyncMock(
+        side_effect=[
+            httpx.ReadTimeout("timed out", request=request),
+            httpx.ReadTimeout("timed out", request=request),
+            _FakeHttpResponse(200, DECLARABLE_TRUE_XML),
+        ]
+    )
+
+    with (
+        patch("httpx.AsyncClient.post", posts),
+        patch(
+            "customs_assistant.core.duty_service.asyncio.sleep",
+            new_callable=AsyncMock,
+        ),
+    ):
+        result = await _check_declarable_status(service, "3901209000")
+
+    assert getattr(result, "is_declarable") is True
+    assert posts.await_count == 3
+    assert not _has_degraded_warning(result)
+
+
+@pytest.mark.asyncio
+async def test_check_declarable_status_follows_in_host_302_with_post() -> None:
+    service = TaricDutyService()
+    posts = AsyncMock(
+        side_effect=[
+            _FakeHttpResponse(
+                302,
+                headers={
+                    "location": (
+                        "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
+                    )
+                },
+            ),
+            _FakeHttpResponse(200, DECLARABLE_TRUE_XML),
+        ]
+    )
+
+    with patch("httpx.AsyncClient.post", posts):
+        result = await _check_declarable_status(service, "3901209000")
+
+    assert getattr(result, "is_declarable") is True
+    assert posts.await_count == 2
+    assert not _has_degraded_warning(result)
+
+
+@pytest.mark.asyncio
+async def test_check_declarable_status_follows_port_443_redirect() -> None:
+    service = TaricDutyService()
+    posts = AsyncMock(
+        side_effect=[
+            _FakeHttpResponse(
+                302,
+                headers={
+                    "location": (
+                        "https://ec.europa.eu:443/taxation_customs/dds2/taric/services/goods"
+                    )
+                },
+            ),
+            _FakeHttpResponse(200, DECLARABLE_TRUE_XML),
+        ]
+    )
+
+    with patch("httpx.AsyncClient.post", posts):
+        result = await _check_declarable_status(service, "8703809000")
+
+    assert getattr(result, "is_declarable") is True
+    assert posts.await_count == 2
+    assert not _has_degraded_warning(result)
+
+
+@pytest.mark.asyncio
+async def test_check_declarable_status_does_not_follow_login_gateway() -> None:
+    service = TaricDutyService()
+    posts = AsyncMock(
+        return_value=_FakeHttpResponse(
+            302,
+            "<html><title>Login</title></html>",
+            headers={"location": "https://ecas.ec.europa.eu/cas/login"},
+        )
+    )
+
+    with (
+        patch("httpx.AsyncClient.post", posts),
+        patch(
+            "customs_assistant.core.duty_service.asyncio.sleep",
+            new_callable=AsyncMock,
+        ),
+    ):
+        result = await _check_declarable_status(service, "8703809000")
+
+    assert getattr(result, "is_declarable") is None
+    assert _has_degraded_warning(result)
+    assert posts.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_check_declarable_status_html_200_is_degraded() -> None:
+    service = TaricDutyService()
+    posts = AsyncMock(
+        return_value=_FakeHttpResponse(200, "<html><title>TARIC maintenance</title></html>")
+    )
+
+    with patch("httpx.AsyncClient.post", posts):
+        result = await _check_declarable_status(service, "8703809000")
+
+    assert getattr(result, "is_declarable") is None
+    assert _has_degraded_warning(result)
+
 
 
 @pytest.mark.asyncio
@@ -190,10 +327,16 @@ async def test_check_declarable_status_malformed_xml_is_parse_error_or_degraded(
 async def test_legacy_check_declarable_fails_closed_on_non_200() -> None:
     service = TaricDutyService()
 
-    with patch(
-        "httpx.AsyncClient.post",
-        new_callable=AsyncMock,
-        return_value=_FakeHttpResponse(503, "service unavailable"),
+    with (
+        patch(
+            "httpx.AsyncClient.post",
+            new_callable=AsyncMock,
+            return_value=_FakeHttpResponse(503, "service unavailable"),
+        ),
+        patch(
+            "customs_assistant.core.duty_service.asyncio.sleep",
+            new_callable=AsyncMock,
+        ),
     ):
         result = await service.check_declarable("8703809000")
 
@@ -204,10 +347,16 @@ async def test_legacy_check_declarable_fails_closed_on_non_200() -> None:
 async def test_legacy_check_declarable_fails_closed_on_network_error() -> None:
     service = TaricDutyService()
 
-    with patch(
-        "httpx.AsyncClient.post",
-        new_callable=AsyncMock,
-        side_effect=httpx.ConnectError("TARIC SOAP unavailable"),
+    with (
+        patch(
+            "httpx.AsyncClient.post",
+            new_callable=AsyncMock,
+            side_effect=httpx.ConnectError("TARIC SOAP unavailable"),
+        ),
+        patch(
+            "customs_assistant.core.duty_service.asyncio.sleep",
+            new_callable=AsyncMock,
+        ),
     ):
         result = await service.check_declarable("8703809000")
 

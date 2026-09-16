@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
@@ -79,18 +80,28 @@ def _configure_windows_event_loop_policy() -> None:
 _configure_windows_event_loop_policy()
 
 
-def _uvicorn_loop_name() -> str:
-    """Return the supported uvicorn loop setting for this platform.
+def _uvicorn_loop_setup() -> str | Callable[[], asyncio.AbstractEventLoop]:
+    """Return the Uvicorn loop setup for this platform.
+
+    Uvicorn 0.42+ passes a custom loop constructor directly to ``asyncio.run()``,
+    bypassing the global Windows event-loop policy configured above.
 
     Returns:
-        Uvicorn loop setting. On Windows, the selector policy above makes
-        ``asyncio`` create selector-based loops.
+        A selector loop factory on Windows, otherwise Uvicorn's automatic loop
+        selection setting. Older Uvicorn releases use the configured asyncio
+        policy because they do not accept loop factories.
 
     Raises:
         None.
     """
 
-    return "asyncio" if sys.platform == "win32" else "auto"
+    if sys.platform != "win32":
+        return "auto"
+    from uvicorn import Config
+
+    if not callable(getattr(Config, "get_loop_factory", None)):
+        return "asyncio"
+    return asyncio.SelectorEventLoop
 
 
 from fasthtml.common import *
@@ -100,7 +111,6 @@ from starlette.responses import JSONResponse, PlainTextResponse, RedirectRespons
 
 import app.state as app_state
 from app.components.banner import build_footer, demo_banner
-from app.components.batch_review_surface import render_packet_review_surface
 from app.components.runtime_readiness import RuntimeEnvironmentPill
 from app.db.safe_delete import safe_delete
 from app.errors import friendly_error
@@ -108,9 +118,6 @@ from app.factory import create_app
 from app.i18n import get_lang, set_lang, t
 from app.routes.batch_review_surface import (
     append_packet_review_command,
-    build_packet_review_decision_history,
-    build_packet_review_decisions,
-    build_packet_review_surface,
 )
 from app.pages.batch.fasthtml_routes import (
     BATCH_OCR_REVIEW_RUNTIME_VERSION,
@@ -140,7 +147,6 @@ from app.pages.batch.fasthtml_routes import (
     batch_files,
     get_session_batch_files,
     normalize_ocr_review_text,
-    packet_review_has_unresolved_actions,
     result_review_packet_summary,
     review_grid_row_payload,
     render_batch_page,
@@ -187,6 +193,7 @@ from app.state import assistant, batch_processor
 from app.uploads import UploadValidationError, ValidatedUpload, validate_upload
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
+    DocumentRecord,
     DocumentInput,
     DocumentObjectExtractionAgent,
     DocumentPageSegment,  # noqa: F401 - compatibility export for tests/adapters
@@ -199,18 +206,21 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     ExtractionRunStatus,
     FieldVerificationVerdict,
+    failed_document_triage_result,
 )
-from customs_assistant.batch.document_intelligence.approval_gate import (
-    build_material_approval_gate,
+from customs_assistant.batch.document_intelligence.primary_pinning import (
+    filenames_match_upload,
+    record_upload_filename,
+)
+from customs_assistant.batch.document_intelligence.validation import (
+    _record_matches_selected_primary,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
-    ReviewCommandSourceReference,
     ReviewCommandType,
     ReviewRevisionConflict,
     ReviewedGoodsRow,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
-    HumanCorrectionEvent,
     ReviewFieldCorrection,
     append_human_correction_event,
     apply_review_corrections,
@@ -222,13 +232,10 @@ from customs_assistant.batch.document_intelligence.review_queue import (
     apply_review_queue_action,
     rebuild_review_queue_after_validation,
 )
-from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
-from customs_assistant.batch.document_intelligence.review_state import (
-    initialize_packet_review_state,
-)
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
 )
+from customs_assistant.batch.document_intelligence.triage import _ROLE_BY_TYPE
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
@@ -1859,6 +1866,8 @@ _ocr_review_draft_store = OcrReviewDraftStore(
 )
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _document_bundle_cache: dict[int, DocumentBundle] = {}
+_packet_fact_preview: dict[str, DocumentBundle] = {}
+_packet_fact_preview_lock = threading.Lock()
 _session_file_map: dict[int, str] = {}
 _ocr_task_cache: dict[int, asyncio.Future[str]] = {}
 _ocr_execution_state: dict[int, OcrFileExecutionState] = {}
@@ -1918,6 +1927,8 @@ class _ConfirmedBatchFinalizationRequest:
     language: str
     packet_input_hash: str
     retention_epoch: int = 0
+    file_type_overrides: tuple[tuple[int, str], ...] = ()
+    locked_file_type_ids: tuple[int, ...] = ()
 
 
 _confirmed_finalization_lock = threading.Lock()
@@ -1964,6 +1975,70 @@ def _clear_session_ocr_cache(session_id: str):
         if shared is not None and not shared.task.done():
             shared.task.cancel()
     _ocr_event_sequence.pop(session_id, None)
+    with _packet_fact_preview_lock:
+        for job_id in list(_packet_fact_preview):
+            _packet_fact_preview.pop(job_id, None)
+
+
+def _publish_scan_fact_preview(job_id: str, bundle: DocumentBundle) -> None:
+    """Expose in-progress declaration facts to the Scan wait poll.
+
+    Packet finalization keeps the live shipment bundle on the worker until
+    validation. The wait UI reads this preview so extracted rows can appear
+    as soon as a file has been merged or enriched.
+    """
+
+    token = str(job_id or "").strip()
+    if not token:
+        return
+    with _packet_fact_preview_lock:
+        _packet_fact_preview[token] = bundle.model_copy(deep=True)
+
+
+def cached_scan_triage_types(
+    file_ids: tuple[int, ...] | list[int],
+) -> dict[int, str]:
+    """Return majority OCR-triage types for Scan confirm, keyed by file id."""
+
+    chosen: dict[int, str] = {}
+    for raw_id in file_ids:
+        try:
+            file_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        triage = _triage_cache.get(file_id)
+        if triage is None:
+            continue
+        types = [
+            str(getattr(getattr(decision, "document_type", None), "value", "") or "")
+            for decision in (getattr(triage, "groups", None) or getattr(triage, "page_decisions", None) or ())
+        ]
+        types = [value for value in types if value]
+        if not types:
+            continue
+        majority = Counter(types).most_common(1)[0][0]
+        if majority and majority != "unknown":
+            chosen[file_id] = majority
+    return chosen
+
+
+def cached_scan_preview_bundles(
+    file_ids: tuple[int, ...] | list[int],
+    job_id: str = "",
+) -> tuple[DocumentBundle, ...]:
+    """Return in-progress and OCR-cached bundles for Scan wait fact projection."""
+
+    bundles: list[DocumentBundle] = []
+    token = str(job_id or "").strip()
+    with _packet_fact_preview_lock:
+        preview = _packet_fact_preview.get(token)
+    if preview is not None:
+        bundles.append(preview)
+    for file_id in file_ids:
+        cached = _document_bundle_cache.get(int(file_id))
+        if cached is not None:
+            bundles.append(cached)
+    return tuple(bundles)
 
 
 def _purge_runtime_retention_artifacts(
@@ -2659,6 +2734,16 @@ def _review_state_from_form(
     """Return durable corrections merged with document-scoped form fields."""
 
     state = _stored_review_state(files or [])
+    file_rows_by_id = {
+        file_id: row
+        for row in (files or [])
+        if (file_id := _batch_row_id(row)) is not None
+    }
+    _merge_flow_scan_type_overrides_into_review_state(
+        state,
+        form,
+        file_rows_by_id=file_rows_by_id,
+    )
     raw_state = _form_text(form, "field_review_state_json")
     if raw_state is None:
         return state
@@ -2683,7 +2768,98 @@ def _review_state_from_form(
             if isinstance(key, str) and isinstance(value, (str, int, float, bool))
         }
         state[file_id] = {**state.get(file_id, {}), **submitted_fields}
+    _merge_flow_scan_type_overrides_into_review_state(
+        state,
+        form,
+        file_rows_by_id=file_rows_by_id,
+    )
     return state
+
+
+def _flow_effective_document_type_for_file(
+    file_record: object | None,
+    document_type: DocumentType,
+) -> DocumentType:
+    """Return the effective Scan type that preserves one primary invoice."""
+
+    is_primary = bool(
+        _batch_row_value(file_record, "is_primary", False)
+        if file_record is not None
+        else False
+    )
+    if file_record is None:
+        return document_type
+    if document_type is DocumentType.COMMERCIAL_INVOICE and not is_primary:
+        return DocumentType.SERVICE_INVOICE
+    return document_type
+
+
+def _flow_review_role_for_type(
+    file_record: object | None,
+    document_type: DocumentType,
+) -> DocumentRole:
+    """Return the durable review role for a Scan document type."""
+
+    is_primary = bool(
+        _batch_row_value(file_record, "is_primary", False)
+        if file_record is not None
+        else False
+    )
+    if document_type is DocumentType.COMMERCIAL_INVOICE and is_primary:
+        return DocumentRole.PRIMARY_GOODS_INVOICE
+    role = _ROLE_BY_TYPE.get(document_type)
+    if role is DocumentRole.PRIMARY_GOODS_INVOICE:
+        return DocumentRole.SUPPORTING_VALUATION
+    return role or DocumentRole.UNKNOWN
+
+
+def _flow_scan_review_state_fields(
+    file_record: object | None,
+    document_type_value: str,
+) -> dict[str, str]:
+    """Return durable review fields for one confirmed Scan type selection."""
+
+    document_type = _document_type_from_review_value(document_type_value)
+    if document_type is None or document_type is DocumentType.UNKNOWN:
+        return {}
+    document_type = _flow_effective_document_type_for_file(file_record, document_type)
+    role = _flow_review_role_for_type(file_record, document_type)
+    return {
+        "field_document_type": document_type.value,
+        "field_document_role": role.value,
+    }
+
+
+def _merge_flow_scan_type_overrides_into_review_state(
+    state: dict[int, dict[str, object]],
+    form,
+    *,
+    file_rows_by_id: Mapping[int, object],
+) -> None:
+    """Merge pre-job Scan type selections into durable review-state fields."""
+
+    raw = _form_text(form, "flow_file_type_overrides")
+    if raw is None:
+        return
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        logger.warning("Ignoring malformed flow file type override JSON")
+        return
+    if not isinstance(parsed, dict):
+        return
+    for raw_file_id, raw_type in parsed.items():
+        try:
+            file_id = int(raw_file_id)
+        except (TypeError, ValueError):
+            continue
+        fields = _flow_scan_review_state_fields(
+            file_rows_by_id.get(file_id),
+            str(raw_type or ""),
+        )
+        if not fields:
+            continue
+        state[file_id] = {**state.get(file_id, {}), **fields}
 
 
 def _review_draft_revisions_from_form(
@@ -3125,7 +3301,9 @@ def _inputs_with_reviewed_goods(
     updated = list(inputs)
     updated[target_index] = target.model_copy(
         update={
-            "text": f"{target.text.rstrip()}\n\n{table}",
+            # A complete explicit reviewer row set replaces the source table;
+            # keep its text as context, not a second set of structured goods.
+            "text": f"{normalize_ocr_review_text(target.text).rstrip()}\n\n{table}",
             "reviewer_confirmed": True,
         }
     )
@@ -3615,12 +3793,16 @@ def _segment_review_fields_for_file(
     fields: dict[str, object] = {
         key: value
         for key, value in review_state.get(file_id, {}).items()
-        if key.startswith("field_segment_")
+        if key.startswith("field_segment_") or key in {
+            "field_document_type", "field_document_role", "field_document_review_confirmed",
+        }
     }
     active_file_id = _active_document_id_from_form(form)
     if active_file_id == file_id:
         for key in form.keys():
-            if str(key).startswith("field_segment_"):
+            if str(key).startswith("field_segment_") or key in {
+                "field_document_type", "field_document_role", "field_document_review_confirmed",
+            }:
                 fields[str(key)] = form[key]
     if _review_confirmation_truthy(
         review_state.get(file_id, {}).get("field_document_review_confirmed")
@@ -3678,12 +3860,25 @@ def _active_text_overrides_page_cache(
     if file_id != active_file_id or not normalized_text:
         return False
     cached_text = _cached_page_text_for_compare(page_texts, page_results)
-    return bool(cached_text and cached_text != normalized_text)
+    return bool(cached_text and not _review_text_equivalent(cached_text, normalized_text))
+
+
+def _review_text_equivalent(previous: str, submitted: str) -> bool:
+    """Compare review text without treating blank page separators as edits."""
+    def lines(text: str) -> list[str]:
+        return [line.strip() for line in normalize_ocr_review_text(text).splitlines() if line.strip()]
+
+    return lines(previous) == lines(submitted)
 
 
 def _persist_review_override_page_cache(file_id: int, text: str) -> None:
     """Persist reviewer-corrected OCR into the page-result cache."""
 
+    cached = _cached_page_text_for_compare(
+        _ocr_page_text_cache.get(file_id, []), _ocr_page_result_cache.get(file_id, [])
+    )
+    if cached and _review_text_equivalent(cached, text):
+        return
     _ocr_page_text_cache.pop(file_id, None)
     _ocr_page_result_cache[file_id] = [_review_override_page_result(text)]
     prior = _ocr_layout_artifact_cache.get(file_id)
@@ -3746,7 +3941,12 @@ def _segment_inputs_from_verified_context(
     for file_record in files:
         file_id = int(file_record["id"])
         file_review_fields = _review_fields_for_file(file_id, form, review_state)
-        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        text = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
         if not text:
             continue
         normalized_text = normalize_ocr_review_text(text)
@@ -3781,7 +3981,7 @@ def _segment_inputs_from_verified_context(
             segments = build_document_page_segments(
                 file_id=file_id,
                 filename=str(file_record["filename"]),
-                full_text=normalized_text,
+                full_text=text,
                 page_texts=page_texts,
                 page_results=page_results,
                 triage_result=triage_result,
@@ -3807,11 +4007,21 @@ def _segment_inputs_from_verified_context(
                 _inputs_with_reviewed_goods(segment_inputs, file_review_fields)
             )
             continue
+        confirmed_type = _document_type_from_review_value(str(file_review_fields.get("field_document_type") or ""))
+        confirmed_role = _document_role_from_review_value(str(file_review_fields.get("field_document_role") or ""))
+        reviewer_confirmed = (
+            _review_confirmation_truthy(file_review_fields.get("field_document_review_confirmed"))
+            and confirmed_type not in {None, DocumentType.UNKNOWN}
+        )
         document_input = DocumentInput(
             filename=str(file_record["filename"]),
-            text=normalized_text,
+            text=text,
             file_id=file_id,
-            is_primary=False,
+            is_primary=(reviewer_confirmed and confirmed_type == DocumentType.COMMERCIAL_INVOICE
+                        and confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE),
+            confirmed_document_type=confirmed_type if reviewer_confirmed else None,
+            confirmed_role=confirmed_role if reviewer_confirmed else None,
+            reviewer_confirmed=reviewer_confirmed,
             tentative_primary=bool(file_record.get("is_primary")),
             primary_selection_intent=bool(file_record.get("is_primary")),
             source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
@@ -3986,7 +4196,12 @@ def _document_inputs_from_verified_context(
     inputs: list[DocumentInput] = []
     for file_record in files:
         file_id = int(file_record["id"])
-        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        text = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
         if not text:
             continue
         normalized_text = normalize_ocr_review_text(text)
@@ -4005,7 +4220,7 @@ def _document_inputs_from_verified_context(
         )
         document_input = DocumentInput(
             filename=str(file_record["filename"]),
-            text=normalized_text,
+            text=text,
             file_id=file_id,
             is_primary=(
                 confirmed_document_type == DocumentType.COMMERCIAL_INVOICE
@@ -4039,6 +4254,24 @@ def _active_document_id_from_form(form) -> int | None:
         return int(value)
     except ValueError:
         return None
+
+
+def _resolved_ocr_text_for_file(
+    file_id: int,
+    *,
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+) -> str:
+    """Return posted OCR for the active file, otherwise cached OCR text.
+
+    Empty posted text falls back to the cache so auto-confirmed packets still
+    reconcile when the agentic flow does not resubmit the OCR panel.
+    """
+
+    if file_id == active_file_id and (active_ocr_text or "").strip():
+        return active_ocr_text
+    return ocr_cache.get(file_id, "") or ""
 
 
 def _document_type_from_review_value(value: str | None) -> DocumentType | None:
@@ -4260,7 +4493,12 @@ def _build_verified_documents_context(
     for file_record in files:
         file_id = int(file_record["id"])
         filename = str(file_record["filename"])
-        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        text = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
         if not text:
             sections.append(
                 f"--- {filename} ---\n"
@@ -4295,6 +4533,24 @@ def _build_verified_documents_context(
     return "\n\n".join(sections), active_file_id, shipment_bundle
 
 
+def _raw_ocr_text_for_file(
+    file_id: int,
+    *,
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+) -> str:
+    """Return posted OCR for the active file when present, else cached OCR.
+
+    Empty posted text does not override the cache. The verification-panel
+    overlay applies only when OCR text was actually submitted.
+    """
+
+    if file_id == active_file_id and active_ocr_text:
+        return active_ocr_text
+    return ocr_cache.get(file_id, "")
+
+
 def _verified_ocr_text_for_file(
     file_record: dict,
     *,
@@ -4305,7 +4561,12 @@ def _verified_ocr_text_for_file(
     """Return normalized verified OCR text for one uploaded file."""
 
     file_id = int(file_record["id"])
-    text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+    text = _resolved_ocr_text_for_file(
+        file_id,
+        active_file_id=active_file_id,
+        active_ocr_text=active_ocr_text,
+        ocr_cache=ocr_cache,
+    )
     return normalize_ocr_review_text(text or "")
 
 
@@ -4491,10 +4752,10 @@ def _linked_supporting_verified_text(
 def _shipment_has_confirmed_primary_invoice(bundle: DocumentBundle) -> bool:
     """Return whether a shipment bundle has a usable primary commercial invoice."""
 
-    return bool(bundle.primary_goods_document) and any(
+    return any(
         document.document_type == DocumentType.COMMERCIAL_INVOICE
-        and document.role.value == "primary_goods_invoice"
-        and document.filename == bundle.primary_goods_document
+        and document.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        and _record_matches_selected_primary(document, bundle)
         for document in bundle.documents
     )
 
@@ -4511,9 +4772,9 @@ def _resolved_primary_batch_file(
         (
             document
             for document in bundle.documents
-            if document.filename == bundle.primary_goods_document
-            and document.document_type == DocumentType.COMMERCIAL_INVOICE
+            if document.document_type == DocumentType.COMMERCIAL_INVOICE
             and document.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            and _record_matches_selected_primary(document, bundle)
         ),
         None,
     )
@@ -4530,12 +4791,15 @@ def _resolved_primary_batch_file(
         )
         if matched is not None:
             return matched
-    source_filename = primary_record.parent_filename or primary_record.filename
+    source_name = record_upload_filename(primary_record) or primary_record.filename
     return next(
         (
             row
             for row in files
-            if str(_batch_row_value(row, "filename", "")) == source_filename
+            if filenames_match_upload(
+                str(_batch_row_value(row, "filename", "")),
+                source_name,
+            )
         ),
         None,
     )
@@ -4555,6 +4819,15 @@ app, rt = create_app(
     before_hook=set_lang_hook,
     secret_key=_SESSION_SECRET,
 )
+
+# Agentic 4-screen batch flow (Upload → Scan → Diffs → Draft → BG415A).
+from app.pages.batch_flow import (  # noqa: E402
+    register_batch_flow_routes,
+    render_flow_entry_page,
+)
+
+register_batch_flow_routes(rt)
+
 _recover_pending_batch_jobs = getattr(batch_processor, "recover_pending_jobs", None)
 _retention_maintenance_task: asyncio.Task[None] | None = None
 
@@ -4606,9 +4879,25 @@ async def _startup_batch_runtime() -> None:
 
     global _retention_maintenance_task, _retention_runtime_loop, _runtime_readiness_task
     _retention_runtime_loop = asyncio.get_running_loop()
-    await asyncio.to_thread(_run_retention_maintenance_once)
+    try:
+        await asyncio.to_thread(_run_retention_maintenance_once)
+    except Exception as exc:
+        log_safe_event(
+            logger,
+            logging.ERROR,
+            "app.retention_startup_failed",
+            error=exc,
+        )
     if callable(_recover_pending_batch_jobs):
-        await asyncio.to_thread(_recover_pending_batch_jobs)
+        try:
+            await asyncio.to_thread(_recover_pending_batch_jobs)
+        except Exception as exc:
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "app.batch_recovery_startup_failed",
+                error=exc,
+            )
     cleanup_expired = getattr(batch_retention_service, "cleanup_expired", None)
     if callable(cleanup_expired) and (
         _retention_maintenance_task is None or _retention_maintenance_task.done()
@@ -4679,15 +4968,6 @@ def create_header(show_back: bool = False, show_new_session: bool = True):
                 # App navigation items
                 Div(
                     Ul(
-                        Li(
-                            A(
-                                I(cls="bi bi-kanban me-2"),
-                                t("header.operations"),
-                                href="/operations",
-                                cls="nav-link-custom nav-link-operations",
-                            ),
-                            cls="nav-item d-flex align-items-center",
-                        ),
                         # Language Switcher
                         Li(
                             A(
@@ -5581,6 +5861,7 @@ def get(session=None):
                 "model_provider": c.get("model_provider", ""),
                 "model_id": c.get("model_id", ""),
                 "prompt_sha": c.get("prompt_sha", ""),
+                "context_sha": c.get("context_sha", ""),
                 "taric_version": c.get("taric_version", ""),
                 "decided_at": c.get("decided_at", ""),
                 "correlation_id": c.get("correlation_id", ""),
@@ -5622,16 +5903,9 @@ def get(session=None):
 
 @rt("/batch")
 async def get_batch(session):
-    session_id = session.get("session_id") or ""
-    trade_direction = _validated_trade_direction(session.get("trade_direction")) or "import"
-    return layout(
-        render_batch_page(
-            session_id=session_id,
-            trade_direction=trade_direction,
-            runtime_readiness=_current_runtime_readiness(),
-        ),
-        show_demo_banner=False,
-    )
+    """Serve the agentic 4-screen packet flow as the batch entry point."""
+
+    return render_flow_entry_page(session)
 
 
 def _batch_row_value(row: object, key: str, default: object = None) -> object:
@@ -6486,36 +6760,6 @@ def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | Non
     return batch_processor.get_job(job_id, owner_id=owner_id, tenant_id="default")
 
 
-def _initialize_completed_pre_snapshot_packet_review(job: BatchJob) -> bool:
-    """Create an immutable snapshot for a fully reviewed pre-snapshot job.
-
-    Initial validation can stop a packet before its review snapshot is created.
-    Queue actions retain the human-correction audit. This recovery occurs only
-    after the reviewer explicitly requests final approval and no visible review
-    actions remain.
-    """
-
-    ledger = job.packet_snapshot_ledger
-    if ledger is not None and ledger.snapshots:
-        return True
-    if job.document_bundle is None or packet_review_has_unresolved_actions(job):
-        return False
-    ledger, command_log = initialize_packet_review_state(
-        packet_id=job.job_id,
-        owner_id=job.owner_id,
-        bundle=job.document_bundle,
-        validation_report=job.document_validation_report,
-        actor_id="pre-snapshot-review-recovery",
-    )
-    job.packet_snapshot_ledger = ledger
-    job.packet_review_command_log = command_log
-    if build_material_approval_gate(job).can_approve:
-        return True
-    job.packet_snapshot_ledger = None
-    job.packet_review_command_log = None
-    return False
-
-
 def _packet_review_fallback_document_file_id(job: BatchJob) -> int | None:
     """Return the primary linked OCR source when no packet snapshot exists."""
 
@@ -6645,6 +6889,19 @@ async def _triage_ocr_text_for_file(
         raise
     except Exception as exc:
         log_safe_event(logger, logging.WARNING, "app.document_triage_failed", error=exc)
+        failed_result = failed_document_triage_result(
+            filename=filename,
+            page_count=len(page_texts),
+        )
+        if retention_guard is not None:
+            with _confirmed_finalization_lock:
+                if not retention_guard():
+                    raise _PacketFinalizationStopped
+                _triage_cache[file_id] = failed_result
+                _session_file_map[file_id] = session_id
+        else:
+            _triage_cache[file_id] = failed_result
+            _session_file_map[file_id] = session_id
 
 
 _FinalizationResult = TypeVar("_FinalizationResult")
@@ -6717,6 +6974,8 @@ async def _run_packet_finalization_stage(
     percent: int,
     safe_message: str,
     operation: Callable[[], Awaitable[_FinalizationResult]],
+    document_bundle: DocumentBundle | None = None,
+    validation_report: DocumentValidationReport | None = None,
 ) -> _FinalizationResult:
     """Run one timed finalization operation and persist reviewable failure state."""
 
@@ -6753,6 +7012,8 @@ async def _run_packet_finalization_stage(
                 f"Packet {stage.value.replace('_', ' ')} timed out. "
                 "Review the packet and retry."
             ),
+            document_bundle=document_bundle,
+            validation_report=validation_report,
         )
         raise _PacketFinalizationStopped from None
     except _ReviewedGoodsPrimaryBindingError:
@@ -6765,17 +7026,16 @@ async def _run_packet_finalization_stage(
             stage=stage,
             status=PacketFinalizationStatus.FAILED,
             safe_message=safe_message,
+            document_bundle=document_bundle,
+            validation_report=validation_report,
         )
         raise _PacketFinalizationStopped from None
     except Exception as exc:
-        logger.warning(
-            "Packet finalization stage failed",
-            extra={
-                "event": "batch.packet_finalization.failed",
-                "job_id": request.job_id,
-                "stage": stage.value,
-                "exception_type": type(exc).__name__,
-            },
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            f"batch.packet_finalization.failed.{stage.value}",
+            error=exc,
         )
         batch_processor.mark_packet_finalization_blocked(
             request.job_id,
@@ -6785,6 +7045,8 @@ async def _run_packet_finalization_stage(
                 f"Packet {stage.value.replace('_', ' ')} could not be completed. "
                 "Review the packet and retry."
             ),
+            document_bundle=document_bundle,
+            validation_report=validation_report,
         )
         raise _PacketFinalizationStopped from None
 
@@ -6799,10 +7061,11 @@ async def _triage_confirmed_packet(
         file_id = _batch_row_id(row)
         if file_id is None:
             continue
-        text_for_file = (
-            request.ocr_text
-            if file_id == active_file_id
-            else _ocr_cache.get(file_id, "")
+        text_for_file = _resolved_ocr_text_for_file(
+            file_id,
+            active_file_id=active_file_id,
+            active_ocr_text=request.ocr_text,
+            ocr_cache=_ocr_cache,
         )
         if text_for_file:
             await _triage_ocr_text_for_file(
@@ -6831,56 +7094,354 @@ async def _start_finalized_packet_pipeline(
     return batch_processor.start_reserved_job(job_id, invoice)
 
 
+def _flow_file_type_override(
+    file_id: int | None,
+    *,
+    primary_file_id: int | None,
+    file_type_overrides: Mapping[int, str],
+    file_record: object | None = None,
+) -> DocumentType | None:
+    """Return the first-pass extraction type for one uploaded file.
+
+    Reviewer-confirmed Scan types win. Otherwise the primary goods file still
+    extracts as a commercial invoice.
+    """
+
+    if file_id is not None:
+        overlay = str(file_type_overrides.get(file_id) or "").strip()
+        if overlay:
+            parsed = _document_type_from_review_value(overlay)
+            if parsed is not None:
+                return _flow_effective_document_type_for_file(file_record, parsed)
+    if file_id is not None and file_id == primary_file_id:
+        return DocumentType.COMMERCIAL_INVOICE
+    return None
+
+
+def _logical_extraction_targets(
+    bundle: DocumentBundle, *, file_id: int | None, filename: str, text: str,
+) -> list[tuple[DocumentRecord | None, str]]:
+    """Scope extraction to retained source pages, never to neighboring documents."""
+    named_records = [record for record in bundle.documents
+                     if record.filename == filename or record.parent_filename == filename]
+    records = [record for record in bundle.documents
+               if file_id is not None and record.source_file_id == file_id]
+    if not records:
+        # Names are only a legacy fallback. Distinct uploads can have the same
+        # basename, and another upload's page cache must never supply evidence.
+        identified = {record.source_file_id for record in named_records
+                      if record.source_file_id is not None}
+        if identified and (file_id is not None or len(identified) > 1):
+            return []
+        records = named_records
+    if not records:
+        return [(None, text)]
+    pages = _ocr_page_text_cache.get(file_id, []) if file_id is not None else []
+    targets = []
+    for record in records:
+        if record.page_range and pages:
+            scoped_text = "\n\n".join(pages[number - 1] for number in record.page_range
+                                        if 0 < number <= len(pages))
+            if any(number < 1 or number > len(pages) for number in record.page_range):
+                scoped_text = ""
+        elif len(records) == 1:
+            scoped_text = text
+        else:
+            scoped_text = ""  # Missing page evidence must remain unchecked.
+        targets.append((record, scoped_text))
+    return targets
+
+
 async def _enrich_finalized_shipment_bundle(
     request: _ConfirmedBatchFinalizationRequest,
     *,
     active_file_id: int | None,
     shipment_bundle: DocumentBundle,
 ) -> DocumentBundle:
-    """Run schema extraction against the authoritative reviewed packet state."""
+    """Run schema extraction against each logical document in the packet."""
 
     files = list(request.files)
-    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
     agent = DocumentObjectExtractionAgent()
-    if resolved_primary_file is None:
-        return agent.record_unchecked_documents(shipment_bundle)
-    review_state = _review_state_from_form(request.form, files)
-    primary_extraction_text = _primary_verified_invoice_text(
-        files,
-        active_file_id=active_file_id,
-        active_ocr_text=request.ocr_text,
-        ocr_cache=_ocr_cache,
-        shipment_bundle=shipment_bundle,
-        review_state=review_state,
-        submitted_summary=_form_summary_lines(request.form),
-        ocr_page_text_cache=_ocr_page_text_cache,
-        ocr_page_result_cache=_ocr_page_result_cache,
-        triage_cache=_triage_cache,
-        form=request.form,
+    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
+    primary_file_id = (
+        _batch_row_id(resolved_primary_file) if resolved_primary_file is not None else None
     )
-    source_filename = str(
-        _batch_row_value(resolved_primary_file, "filename", "")
-    )
-    resolved_filename = str(
-        shipment_bundle.primary_goods_document
-        or source_filename
-        or "uploaded_invoice"
-    )
-    primary_file_id = _batch_row_id(resolved_primary_file)
-    enriched = await agent.enrich_bundle(
-        ocr_text=primary_extraction_text,
-        base_bundle=shipment_bundle,
-        filename=resolved_filename,
-        source_type="authoritative_llm_schema_extraction",
-        document_type_override=DocumentType.COMMERCIAL_INVOICE,
-        language=get_lang(),
-        layout_artifact=(
-            _ocr_layout_artifact_cache.get(primary_file_id)
-            if primary_file_id is not None
-            else None
+    user_primary_filename = next(
+        (
+            str(_batch_row_value(row, "filename", "") or "")
+            for row in files
+            if bool(_batch_row_value(row, "is_primary", False))
         ),
+        "",
     )
+    enriched = shipment_bundle.model_copy(deep=True)
+    _publish_scan_fact_preview(request.job_id, enriched)
+    seen_run_ids = {trace.run_id for trace in enriched.extraction_run_traces}
+    locked_file_type_ids = set(request.locked_file_type_ids)
+    for file_record in files:
+        file_id = _batch_row_id(file_record)
+        filename = str(_batch_row_value(file_record, "filename", "") or "")
+        if not filename:
+            continue
+        cached = _document_bundle_cache.get(file_id) if file_id is not None else None
+        if cached is not None:
+            for trace in cached.extraction_run_traces:
+                if trace.run_id in seen_run_ids:
+                    continue
+                enriched.extraction_run_traces.append(trace)
+                seen_run_ids.add(trace.run_id)
+            for result in cached.schema_extraction_results:
+                if any(
+                    existing.run_id == result.run_id
+                    for existing in enriched.schema_extraction_results
+                ):
+                    continue
+                enriched.schema_extraction_results.append(result)
+        file_dict = {
+            "id": file_id if file_id is not None else 0,
+            "filename": filename,
+        }
+        ocr_text = _verified_ocr_text_for_file(
+            file_dict,
+            active_file_id=active_file_id,
+            active_ocr_text=request.ocr_text,
+            ocr_cache=_ocr_cache,
+        )
+        if not ocr_text.strip():
+            continue
+        document_type_override = _flow_file_type_override(
+            file_id,
+            primary_file_id=primary_file_id,
+            file_type_overrides=dict(request.file_type_overrides),
+            file_record=file_record,
+        )
+        document_type_locked = (
+            file_id is not None
+            and file_id in locked_file_type_ids
+            and document_type_override is not None
+        )
+        layout_artifact = (
+            _ocr_layout_artifact_cache.get(file_id) if file_id is not None else None
+        )
+        for record, scoped_text in _logical_extraction_targets(
+            enriched, file_id=file_id, filename=filename, text=ocr_text,
+        ):
+            target_filename = record.filename if record else filename
+            if not scoped_text.strip() or agent.has_completed_extraction_run(enriched, filename=target_filename):
+                continue
+            scoped_layout = layout_artifact
+            if record and record.page_range and layout_artifact is not None:
+                scoped_pages = [page for page in layout_artifact.pages if page.page_number in record.page_range]
+                scoped_layout = layout_artifact.model_copy(deep=True, update={
+                    "pages": scoped_pages, "normalized_text": scoped_text, "raw_provider_payload": {},
+                }) if scoped_pages else None
+            enriched = await agent.enrich_bundle(
+                ocr_text=scoped_text,
+                base_bundle=enriched,
+                filename=target_filename,
+                source_type="authoritative_llm_schema_extraction",
+                document_type_override=record.document_type if record else document_type_override,
+                document_type_locked=(record.reviewer_confirmed if record else document_type_locked),
+                language=get_lang(),
+                layout_artifact=scoped_layout,
+                user_primary_filename=user_primary_filename,
+            )
+            _publish_scan_fact_preview(request.job_id, enriched)
+    # Repair only the extraction draft, before it is published for approval.
+    for file_record in files:
+        file_id = _batch_row_id(file_record)
+        filename = str(_batch_row_value(file_record, "filename", "") or "")
+        cached = _document_bundle_cache.get(file_id) if file_id is not None else None
+        if cached is not None:
+            seen_attempts = {a.identity for a in enriched.technical_recovery_attempts}
+            enriched.technical_recovery_attempts.extend(a for a in cached.technical_recovery_attempts if a.identity not in seen_attempts)
+        text = _verified_ocr_text_for_file(
+            {"id": file_id if file_id is not None else 0, "filename": filename},
+            active_file_id=active_file_id, active_ocr_text=request.ocr_text, ocr_cache=_ocr_cache,
+        )
+        for record, scoped_text in _logical_extraction_targets(
+            enriched, file_id=file_id, filename=filename, text=text,
+        ):
+            if scoped_text.strip():
+                enriched = await agent.recover_technical_facts(
+                    bundle=enriched, filename=record.filename if record else filename,
+                    cached_text=scoped_text, language=get_lang(),
+                )
+        if cached is not None:
+            cached.technical_recovery_attempts = list(enriched.technical_recovery_attempts)
     return agent.record_unchecked_documents(enriched)
+
+
+async def apply_flow_scan_type_overrides(
+    job: BatchJob,
+    *,
+    files: list[object],
+    session_id: str,
+    overlays: Mapping[str, str],
+    retry_document_ids: tuple[str, ...] = (),
+) -> None:
+    """Re-extract files whose Scan type overlay differs from the stored type.
+
+    Args:
+        job: Batch job with a reconciled document bundle.
+        files: Session upload rows used to rebuild packet inputs.
+        session_id: Owner session for review-state persistence.
+        overlays: Latest ``RECLASSIFY_DOCUMENT`` type choices keyed by
+            document_id.
+        retry_document_ids: Explicitly requested same-type retries. Empty during ordinary navigation.
+
+    Raises:
+        ValueError: When a reclassified file has no OCR text.
+    """
+
+    from app.routes.batch_flow_resolution import (
+        changed_scan_type_overrides,
+        replace_packet_review_snapshot_preserving_reclassify,
+        source_file_id_for_document,
+    )
+
+    bundle = job.document_bundle
+    changed = changed_scan_type_overrides(bundle, overlays, retry_document_ids=retry_document_ids)
+    if not changed or bundle is None:
+        return
+
+    changed_file_types: dict[int, str] = {}
+    for document_id, next_type in changed.items():
+        file_id = source_file_id_for_document(bundle, document_id)
+        if file_id is None:
+            continue
+        changed_file_types[file_id] = next_type
+    if not changed_file_types:
+        return
+
+    for file_id in changed_file_types:
+        ocr_text = str(_ocr_cache.get(file_id, "") or "").strip()
+        if not ocr_text:
+            raise ValueError("ocr_missing")
+
+    review_state = _stored_review_state(files)
+    records_by_file: dict[int, list[object]] = {}
+    for record in bundle.documents:
+        file_id = record.source_file_id
+        if not isinstance(file_id, int):
+            parsed = source_file_id_for_document(bundle, record.document_id)
+            if parsed is None:
+                continue
+            file_id = parsed
+        records_by_file.setdefault(file_id, []).append(record)
+
+    for file_id, records in records_by_file.items():
+        fields = dict(review_state.get(file_id, {}))
+        next_type = changed_file_types.get(file_id)
+        if next_type is None:
+            types = [
+                str(getattr(getattr(record, "document_type", None), "value", "") or "")
+                for record in records
+            ]
+            majority = Counter(types).most_common(1)[0][0] if types else ""
+            if not majority or majority == "unknown":
+                continue
+            next_type = majority
+        try:
+            document_type = DocumentType(next_type)
+        except ValueError:
+            continue
+        fields["field_document_type"] = document_type.value
+        role = _ROLE_BY_TYPE.get(document_type)
+        if role is not None:
+            fields["field_document_role"] = role.value
+        if file_id in changed_file_types:
+            fields["field_document_review_confirmed"] = "true"
+        review_state[file_id] = fields
+
+    _persist_review_state(session_id, files, review_state)
+    files = list(get_session_batch_files(session_id))
+    file_dicts = [dict(row) if isinstance(row, dict) else row for row in files]
+
+    primary = _explicit_primary_batch_file(files)
+    primary_id = _batch_row_id(primary) if primary is not None else None
+    form_snapshot: dict[str, object] = {
+        "field_review_state_json": json.dumps(
+            review_state,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    }
+    ocr_text = ""
+    if primary_id is not None:
+        form_snapshot["document_file_id"] = str(primary_id)
+        filename = str(_batch_row_value(primary, "filename", "") or "")
+        if filename:
+            form_snapshot["document_filename"] = filename
+        ocr_text = str(_ocr_cache.get(primary_id, "") or "")
+
+    _, _active_file_id, shipment_bundle = _build_verified_documents_context(
+        file_dicts,
+        form_snapshot,
+        ocr_text,
+        _ocr_cache,
+        _triage_cache,
+        _ocr_page_text_cache,
+        _ocr_page_result_cache,
+        f"batch-review:{session_id}:scan-reextract:{job.job_id}",
+        session_id,
+    )
+
+    agent = DocumentObjectExtractionAgent()
+    user_primary_filename = next(
+        (
+            str(_batch_row_value(row, "filename", "") or "")
+            for row in files
+            if bool(_batch_row_value(row, "is_primary", False))
+        ),
+        "",
+    )
+    enriched = shipment_bundle.model_copy(deep=True)
+    for file_id, next_type in changed_file_types.items():
+        filename = next(
+            (
+                str(_batch_row_value(row, "filename", "") or "")
+                for row in files
+                if _batch_row_id(row) == file_id
+            ),
+            "",
+        )
+        if not filename:
+            continue
+        _document_enrichment_complete_ids.discard(file_id)
+        _document_bundle_cache.pop(file_id, None)
+        file_ocr = str(_ocr_cache.get(file_id, "") or "")
+        layout_artifact = _ocr_layout_artifact_cache.get(file_id)
+        try:
+            document_type = DocumentType(next_type)
+        except ValueError:
+            continue
+        enriched = await agent.enrich_bundle(
+            ocr_text=file_ocr,
+            base_bundle=enriched,
+            filename=filename,
+            source_type="authoritative_llm_schema_extraction",
+            document_type_override=document_type,
+            document_type_locked=True,
+            language=get_lang(),
+            layout_artifact=layout_artifact,
+            user_primary_filename=user_primary_filename,
+        )
+    enriched = agent.record_unchecked_documents(enriched)
+    validation_report = DocumentValidationEngine().validate(enriched)
+    batch_processor.attach_packet_artifacts(
+        job.job_id,
+        document_bundle=enriched,
+        validation_report=validation_report,
+    )
+    updated = batch_processor.jobs.get(job.job_id) or job
+    replace_packet_review_snapshot_preserving_reclassify(updated)
+    batch_processor.save_authorized_job(updated)
+    job.document_bundle = updated.document_bundle
+    job.document_validation_report = updated.document_validation_report
+    job.packet_snapshot_ledger = updated.packet_snapshot_ledger
+    job.packet_review_command_log = updated.packet_review_command_log
 
 
 def _build_finalized_uploaded_invoice(
@@ -6933,9 +7494,7 @@ def _build_finalized_uploaded_invoice(
     reviewed_ocr_rows = None
     draft_reference = _ocr_review_draft_reference_from_row(resolved_primary_file)
     artifact_reference = _ocr_artifact_reference_from_row(resolved_primary_file)
-    if draft_reference is not None or artifact_reference is not None:
-        if draft_reference is None or artifact_reference is None:
-            raise ValueError("Reviewed OCR state is missing its immutable artifact binding.")
+    if draft_reference is not None and artifact_reference is not None:
         if draft_reference.base_artifact_id != artifact_reference.artifact_id:
             raise ValueError("Reviewed OCR draft and artifact bindings do not match.")
         draft = _ocr_review_draft_store.load(draft_reference.draft_id)
@@ -6945,6 +7504,11 @@ def _build_finalized_uploaded_invoice(
             artifact=artifact,
             candidates=shipment_bundle.goods_candidates,
             declaration_lines=shipment_bundle.declaration_facts.goods.lines,
+        )
+    elif draft_reference is not None or artifact_reference is not None:
+        logger.warning(
+            "Skipping reviewed OCR projection; draft/artifact pair is incomplete",
+            extra={"event": "batch.packet_finalization.ocr_projection_skipped"},
         )
     return UploadedInvoice(
         filename=resolved_filename,
@@ -7026,6 +7590,7 @@ async def _finalize_confirmed_batch_job(
             request.session_id,
         ),
     )
+    _publish_scan_fact_preview(request.job_id, shipment_bundle)
     shipment_bundle = await _run_packet_finalization_stage(
         request,
         stage=PacketFinalizationStage.RECONCILIATION,
@@ -7059,11 +7624,18 @@ async def _finalize_confirmed_batch_job(
             validation_report=validation_report,
         )
         raise _PacketFinalizationStopped
+    batch_processor.attach_packet_artifacts(
+        request.job_id,
+        document_bundle=shipment_bundle,
+        validation_report=validation_report,
+    )
     invoice = await _run_packet_finalization_stage(
         request,
         stage=PacketFinalizationStage.INVOICE_BUILD,
         percent=90,
         safe_message=t("batch.packet_stage_invoice_build"),
+        document_bundle=shipment_bundle,
+        validation_report=validation_report,
         operation=lambda: asyncio.to_thread(
             _build_finalized_uploaded_invoice,
             request,
@@ -7277,11 +7849,28 @@ def _load_persisted_ocr_artifact(row: object) -> OcrLayoutArtifact | None:
                 and artifact.schema_version == reference.schema_version
                 and artifact.provider_config_version == _ocr_provider_config_version()
             ):
-                return artifact
-    return _ocr_layout_artifact_store.find_by_source_sha256(
+                return artifact if _ocr_artifact_covers_pdf(row, artifact) else None
+    artifact = _ocr_layout_artifact_store.find_by_source_sha256(
         source_hash,
         provider_config_version=_ocr_provider_config_version(),
     )
+    return artifact if artifact is not None and _ocr_artifact_covers_pdf(row, artifact) else None
+
+
+def _ocr_artifact_covers_pdf(row: object, artifact: OcrLayoutArtifact) -> bool:
+    """Reject legacy cache entries that demonstrably omit PDF source pages."""
+    from io import BytesIO
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
+    content = _batch_file_content(row)
+    if not content.startswith(b"%PDF-"):
+        return True
+    try:
+        count = len(PdfReader(BytesIO(content)).pages)
+    except (PdfReadError, ValueError, OSError):
+        return True  # Parsing/invalid-file handling remains with the OCR router.
+    return {page.page_number for page in artifact.pages} == set(range(1, count + 1))
 
 
 def _persist_ocr_artifact_reference(
@@ -7320,10 +7909,32 @@ def _rehydrate_ocr_preview_cache(
     """Populate file-ID caches from an immutable content-addressed OCR entry."""
 
     _ocr_cache[file_id] = entry.text
-    _ocr_page_text_cache[file_id] = list(entry.page_texts)
-    _ocr_page_result_cache[file_id] = [
-        page.model_copy(deep=True) for page in entry.page_results
-    ]
+    page_texts = list(entry.page_texts)
+    page_results = [page.model_copy(deep=True) for page in entry.page_results]
+    if not page_texts and entry.layout_artifact is not None:
+        artifact = entry.layout_artifact
+        separated_text = artifact.normalized_text.split("\f")
+        layouts = sorted(artifact.pages, key=lambda page: page.page_number)
+        for page in layouts:
+            if len(separated_text) == len(layouts):
+                text = separated_text[page.page_number - 1]
+            else:
+                by_id = {block.block_id: block for block in page.blocks}
+                ordered = [by_id[key] for key in page.reading_order if key in by_id]
+                ordered.extend(block for block in page.blocks if block.block_id not in page.reading_order)
+                text = "\n".join(block.text for block in ordered if block.text)
+            while len(page_texts) < page.page_number:
+                page_texts.append("")
+            page_texts[page.page_number - 1] = text
+            if not entry.page_results:
+                page_results.append(OcrPageResult(
+                    page_number=page.page_number, text=text,
+                    source=artifact.source or page.source_provider,
+                    quality_score=page.confidence,
+                    debug_metadata={"restored_from_layout_artifact": True},
+                ))
+    _ocr_page_text_cache[file_id] = page_texts
+    _ocr_page_result_cache[file_id] = page_results
     if entry.layout_artifact is not None:
         _ocr_layout_artifact_cache[file_id] = entry.layout_artifact.model_copy(
             deep=True
@@ -7441,7 +8052,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         await _triage_ocr_text_for_file(
             row,
             cached_preview.text,
-            list(cached_preview.page_texts) or None,
+            _ocr_page_text_cache.get(file_id) or None,
             session_id,
         )
         _raise_if_ocr_file_cancelled(file_id)
@@ -8213,7 +8824,7 @@ async def post(request, session):
     if active_file_id is not None:
         previous_text = _ocr_cache.get(active_file_id)
         _ocr_cache[active_file_id] = ocr_text
-        if previous_text is not None and previous_text != ocr_text:
+        if previous_text is not None and not _review_text_equivalent(previous_text, ocr_text):
             _persist_review_override_page_cache(active_file_id, ocr_text)
         _document_bundle_cache.pop(active_file_id, None)
         _document_enrichment_complete_ids.discard(active_file_id)
@@ -8683,592 +9294,13 @@ def get(job_id: str, session=None):
 
 
 @rt("/batch/packet-review/{job_id}/surface")
-def get(
-    job_id: str,
-    row_page: int = 1,
-    document_page: int = 1,
-    candidate_page: int = 1,
-    session=None,
-):
-    """Return the owner-scoped source-grounded packet review surface."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
+def get(request, job_id: str, session=None):
+    """Send old bookmarks to the current review flow without changing job state."""
+    if not _authorized_batch_job(job_id, session):
         return PlainTextResponse("Batch job not found", status_code=404)
-    try:
-        surface = build_packet_review_surface(
-            job, artifact_loader=_ocr_layout_artifact_store.load
-        )
-    except (ValueError, PermissionError) as exc:
-        return PlainTextResponse(str(exc), status_code=404)
-    return Div(
-        WorkflowHeader("goods", job_id=job_id, job=job),
-        render_packet_review_surface(
-            surface,
-            row_page=row_page,
-            document_page=document_page,
-            candidate_page=candidate_page,
-        ),
-    )
-
-
-@rt("/batch/packet-review/{job_id}/commands")
-async def post(request, job_id: str, session=None):
-    """Append one typed owner-scoped review command with revision checking."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
-        return PlainTextResponse("Batch job not found", status_code=404)
-    form = await request.form()
-    expected_text = _form_text(form, "expected_revision") or ""
-    try:
-        expected_revision = int(expected_text)
-        command_type = ReviewCommandType(_form_text(form, "command_type") or "")
-    except (TypeError, ValueError):
-        return PlainTextResponse("Invalid review command.", status_code=400)
-    supported_commands = {
-        ReviewCommandType.ADD_GOODS_ROW,
-        ReviewCommandType.EDIT_GOODS_ROW,
-        ReviewCommandType.DELETE_GOODS_ROW,
-        ReviewCommandType.REOPEN_GOODS_ROW,
-        ReviewCommandType.CORRECT_FACT,
-        ReviewCommandType.RESOLVE_ISSUE,
-        ReviewCommandType.DISMISS_ISSUE,
-        ReviewCommandType.APPROVE_ALLOCATION,
-        ReviewCommandType.APPROVE_DOMAIN,
-        ReviewCommandType.SET_INVOICE_RELATIONSHIP,
-        ReviewCommandType.PROMOTE_CANDIDATE,
-        ReviewCommandType.REJECT_CANDIDATE,
-        ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
-        ReviewCommandType.EDIT_CANDIDATE_FIELD,
-        ReviewCommandType.SPLIT_CANDIDATE,
-        ReviewCommandType.JOIN_ROW_FRAGMENTS,
-        ReviewCommandType.MARK_NOT_FOUND,
-    }
-    if command_type not in supported_commands:
-        return PlainTextResponse("Unsupported review command.", status_code=400)
-    target_id = _form_text(form, "target_id") or ""
-    reason = _form_text(form, "reason") or ""
-    if not target_id or not reason:
-        return PlainTextResponse("Review target and reason are required.", status_code=400)
-    is_packet_approval = (
-        command_type == ReviewCommandType.APPROVE_DOMAIN and target_id == "packet"
-    )
-    if is_packet_approval and not _initialize_completed_pre_snapshot_packet_review(job):
-        return PlainTextResponse(
-            "Resolve the remaining packet review actions before approval.",
-            status_code=409,
-        )
-    field_key = _form_text(form, "field_key")
-    after_value = _form_text(form, "after_value")
-    if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD:
-        after_value = _form_text(form, "override_value") or after_value
-    related_target_ids = tuple(
-        dict.fromkeys(
-            item.strip()
-            for item in (_form_text(form, "related_target_ids") or "").split(",")
-            if item.strip()
-        )
-    )
-    observation_ids = tuple(
-        dict.fromkeys(
-            item.strip()
-            for item in (_form_text(form, "observation_ids") or "").split(",")
-            if item.strip()
-        )
-    )
-    try:
-        invalidated_domains = tuple(
-            dict.fromkeys(
-                ReviewImpactDomain(item.strip())
-                for item in (_form_text(form, "invalidated_domains") or "").split(",")
-                if item.strip()
-            )
-        )
-    except ValueError:
-        return PlainTextResponse("Invalid downstream invalidation domain.", status_code=400)
-    goods_rows: tuple[ReviewedGoodsRow, ...] = ()
-    if command_type is ReviewCommandType.SPLIT_CANDIDATE:
-        descriptions = (
-            _form_text(form, "split_description_1") or "",
-            _form_text(form, "split_description_2") or "",
-        )
-        if not all(descriptions):
-            return PlainTextResponse("Both split-row descriptions are required.", status_code=400)
-        goods_rows = tuple(
-            ReviewedGoodsRow(
-                line_id=f"{target_id}:split:{expected_revision + 1}:{index}",
-                description=description,
-            )
-            for index, description in enumerate(descriptions, start=1)
-        )
-    elif command_type is ReviewCommandType.JOIN_ROW_FRAGMENTS:
-        joined_row_id = _form_text(form, "joined_row_id") or ""
-        description = _form_text(form, "description") or ""
-        if not joined_row_id or not description or not related_target_ids:
-            return PlainTextResponse(
-                "Joined row ID, description, and related fragment IDs are required.",
-                status_code=400,
-            )
-        goods_rows = (ReviewedGoodsRow(line_id=joined_row_id, description=description),)
-    current_surface = build_packet_review_surface(
-        job, artifact_loader=_ocr_layout_artifact_store.load
-    )
-    if is_packet_approval and current_surface.is_approved:
-        if job.status in {
-            JobStatus.AWAITING_REVIEW,
-            JobStatus.BLOCKED_BEFORE_DECISION,
-            JobStatus.PROCESSING,
-        }:
-            try:
-                batch_processor.schedule_approved_job_resume(
-                    job.job_id,
-                    owner_id=job.owner_id,
-                    tenant_id=job.tenant_id,
-                )
-            except RuntimeError as exc:
-                return Response(
-                    content=to_xml(
-                        render_packet_review_surface(current_surface, error=str(exc))
-                    ),
-                    media_type="text/html",
-                    status_code=409,
-                )
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": f"/batch/review/{job_id}"},
-        )
-    if (
-        is_packet_approval
-        and not current_surface.can_approve
-    ):
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    current_surface,
-                    error="Approval is blocked until blockers and stale domains are cleared.",
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    try:
-        appended = append_packet_review_command(
-            job,
-            actor_id=_reviewer_identity(session),
-            expected_revision=expected_revision,
-            command_type=command_type,
-            target_id=target_id,
-            reason=reason,
-            after_value=after_value,
-            description=_form_text(form, "description"),
-            quantity=_form_text(form, "quantity"),
-            unit=_form_text(form, "unit"),
-            unit_price=_form_text(form, "unit_price"),
-            line_value=_form_text(form, "line_value"),
-            currency=_form_text(form, "currency"),
-            origin_country=_form_text(form, "origin_country"),
-            idempotency_key=_form_text(form, "idempotency_key"),
-            field_key=field_key,
-            related_target_ids=related_target_ids,
-            goods_rows=goods_rows,
-            manual_entry=(_form_text(form, "manual_entry") or "").lower() == "true",
-            before_value=_form_text(form, "before_value"),
-            observation_ids=observation_ids,
-            invalidated_domains=invalidated_domains,
-        )
-        if appended:
-            batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
-    except ReviewRevisionConflict as exc:
-        latest = _authorized_batch_job(job_id, session) or job
-        surface = build_packet_review_surface(
-            latest, artifact_loader=_ocr_layout_artifact_store.load
-        )
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    surface, stale_expected_revision=exc.expected_revision
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    except (ValueError, PermissionError) as exc:
-        return Response(
-            content=to_xml(render_packet_review_surface(current_surface, error=str(exc))),
-            media_type="text/html",
-            status_code=400,
-        )
-    if command_type is ReviewCommandType.APPROVE_DOMAIN and target_id == "packet":
-        try:
-            batch_processor.schedule_approved_job_resume(
-                job.job_id,
-                owner_id=job.owner_id,
-                tenant_id=job.tenant_id,
-            )
-        except RuntimeError as exc:
-            latest = _authorized_batch_job(job_id, session) or job
-            return Response(
-                content=to_xml(
-                    render_packet_review_surface(
-                        build_packet_review_surface(
-                            latest,
-                            artifact_loader=_ocr_layout_artifact_store.load,
-                        ),
-                        error=str(exc),
-                    )
-                ),
-                media_type="text/html",
-                status_code=409,
-            )
-        return Response(
-            content="",
-            media_type="text/html",
-            headers={"HX-Redirect": f"/batch/review/{job_id}"},
-        )
-    return render_packet_review_surface(
-        build_packet_review_surface(
-            job, artifact_loader=_ocr_layout_artifact_store.load
-        )
-    )
-
-
-@rt("/batch/packet-review/{job_id}/confirm-facts")
-async def post(request, job_id: str, session=None):
-    """Confirm every currently visible reviewable fact in one persistence step."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
-        return PlainTextResponse("Batch job not found", status_code=404)
-    form = await request.form()
-    try:
-        expected_revision = int(_form_text(form, "expected_revision") or "")
-    except ValueError:
-        return PlainTextResponse(
-            t("batch.packet_decision_revision_required"),
-            status_code=400,
-        )
-    current_revision = (
-        job.packet_review_command_log.revision
-        if job.packet_review_command_log is not None
-        else job.packet_snapshot_ledger.current_snapshot.command_log_position
-        if job.packet_snapshot_ledger is not None
-        and job.packet_snapshot_ledger.snapshots
-        else -1
-    )
-    if expected_revision != current_revision:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        job,
-                        artifact_loader=_ocr_layout_artifact_store.load,
-                    ),
-                    stale_expected_revision=expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    surface = build_packet_review_surface(
-        job,
-        artifact_loader=_ocr_layout_artifact_store.load,
-    )
-    confirmable = tuple(
-        fact
-        for fact in surface.header_facts
-        if fact.state != "confirmed" and bool(fact.value)
-    )
-    if not confirmable:
-        return render_packet_review_surface(surface)
-
-    reviewed_job = job.model_copy(deep=True)
-    reviewer_id = _reviewer_identity(session)
-    revision = expected_revision
-    try:
-        for fact in confirmable:
-            append_packet_review_command(
-                reviewed_job,
-                actor_id=reviewer_id,
-                expected_revision=revision,
-                command_type=ReviewCommandType.CORRECT_FACT,
-                target_id=fact.field_key,
-                field_key=fact.field_key,
-                reason="Reviewer confirmed the extracted value.",
-                after_value=fact.value,
-                idempotency_key=(
-                    f"confirm-visible-fact:{surface.snapshot_id}:{fact.field_key}"
-                ),
-            )
-            revision += 1
-        if reviewed_job.status in {
-            JobStatus.COMPLETE,
-            JobStatus.PROCESSING,
-            JobStatus.BLOCKED_BEFORE_DECISION,
-        }:
-            reviewed_job.status = JobStatus.AWAITING_REVIEW
-        batch_processor.save_reviewed_job(
-            reviewed_job,
-            expected_revision=expected_revision,
-        )
-    except ReviewRevisionConflict as exc:
-        latest = _authorized_batch_job(job_id, session) or job
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        latest,
-                        artifact_loader=_ocr_layout_artifact_store.load,
-                    ),
-                    stale_expected_revision=exc.expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    except (RuntimeError, ValueError, PermissionError) as exc:
-        return Response(
-            content=to_xml(render_packet_review_surface(surface, error=str(exc))),
-            media_type="text/html",
-            status_code=409,
-        )
-    return render_packet_review_surface(
-        build_packet_review_surface(
-            reviewed_job,
-            artifact_loader=_ocr_layout_artifact_store.load,
-        )
-    )
-
-
-@rt("/batch/packet-review/{job_id}/decision-action")
-async def post(request, job_id: str, session=None):
-    """Resolve one server-derived source-grounded packet review decision."""
-
-    job = _authorized_batch_job(job_id, session)
-    if not job:
-        return PlainTextResponse("Batch job not found", status_code=404)
-    ledger = job.packet_snapshot_ledger
-    if ledger is None or not ledger.snapshots or job.packet_review_queue is None:
-        return PlainTextResponse(t("batch.packet_decision_workspace_unavailable"), status_code=409)
-    form = await request.form()
-    try:
-        expected_revision = int(_form_text(form, "expected_revision") or "")
-    except ValueError:
-        return PlainTextResponse(t("batch.packet_decision_revision_required"), status_code=400)
-    decision_id = _form_text(form, "decision_id") or ""
-    action = _form_text(form, "action") or ""
-    decisions = build_packet_review_decisions(job)
-    decision = next((item for item in decisions if item.decision_id == decision_id), None)
-    if decision is None:
-        history = build_packet_review_decision_history(job)
-        if any(item.decision_id == decision_id for item in history):
-            return render_packet_review_surface(
-                build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
-            )
-        return PlainTextResponse(t("batch.packet_decision_not_found"), status_code=404)
-    current_revision = (
-        job.packet_review_command_log.revision
-        if job.packet_review_command_log is not None
-        else ledger.current_snapshot.command_log_position
-    )
-    if expected_revision != current_revision:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        job, artifact_loader=_ocr_layout_artifact_store.load
-                    ),
-                    stale_expected_revision=expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    selected_option = None
-    link_source = False
-    if action == "select":
-        option_id = _form_text(form, "option_id") or ""
-        option = next((item for item in decision.evidence if item.option_id == option_id), None)
-        if decision.kind != "choose_value" or option is None:
-            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
-        corrected_value = option.value
-        action_token = option.option_id
-        selected_option = option
-    elif action == "manual":
-        corrected_value = (_form_text(form, "corrected_value") or "").strip()
-        if not decision.supports_manual_correction or not corrected_value:
-            return PlainTextResponse(t("batch.packet_decision_correction_required"), status_code=400)
-        action_token = hashlib.sha256(corrected_value.encode()).hexdigest()[:16]
-    elif action == "link_source":
-        option_id = _form_text(form, "option_id") or ""
-        option = next((item for item in decision.evidence if item.option_id == option_id), None)
-        if (
-            decision.kind != "repair_provenance"
-            or option is None
-            or not option.source.observation_ids
-            or option.source.page_number is None
-            or not any(
-                (
-                    option.source.row_number is not None,
-                    option.source.line_number is not None,
-                    option.source.character_span is not None,
-                )
-            )
-        ):
-            return PlainTextResponse(t("batch.packet_decision_option_unavailable"), status_code=400)
-        corrected_value = option.value
-        action_token = option.option_id
-        selected_option = option
-        link_source = True
-    else:
-        return PlainTextResponse(t("batch.packet_decision_action_unsupported"), status_code=400)
-    if not decision.field_key:
-        return PlainTextResponse(
-            t("batch.packet_decision_document_control_required"),
-            status_code=409,
-        )
-
-    reviewer_id = _reviewer_identity(session)
-    idempotency_key = (
-        f"packet-decision:{decision.decision_id}:{action}:{action_token}:{expected_revision}"
-    )
-    updated_queue = job.packet_review_queue
-    correction_events = []
-    try:
-        if link_source:
-            source = selected_option.source
-            source_reference = ReviewCommandSourceReference(
-                document_id=source.document_id,
-                page_number=source.page_number,
-                table_id=source.table_id,
-                row_number=source.row_number,
-                line_number=source.line_number,
-                character_span=source.character_span,
-                observation_ids=source.observation_ids,
-            )
-            append_packet_review_command(
-                job,
-                actor_id=reviewer_id,
-                expected_revision=expected_revision,
-                command_type=ReviewCommandType.LINK_GOODS_ROW_SOURCE,
-                target_id=decision.target_id,
-                field_key=decision.field_key,
-                reason=t("batch.packet_decision_audit_reason"),
-                observation_ids=source.observation_ids,
-                explicit_source_references=(source_reference,),
-                idempotency_key=idempotency_key,
-            )
-            correction_events.append(
-                HumanCorrectionEvent(
-                    correction_id=idempotency_key,
-                    packet_id=job.job_id,
-                    document_id=source.document_id,
-                    filename=selected_option.document_label,
-                    source_page_number=source.page_number,
-                    field_key=decision.field_key,
-                    old_value="source link missing",
-                    new_value="source linked",
-                    correction_type="edit",
-                    issue_id=decision.issue_ids[0],
-                    source_excerpt=source.excerpt,
-                    user_id=reviewer_id,
-                )
-            )
-        else:
-            for index, issue_id in enumerate(decision.issue_ids, start=1):
-                updated_queue, event = apply_review_queue_action(
-                    updated_queue,
-                    issue_id=issue_id,
-                    action="edit",
-                    correction_id=f"{idempotency_key}:{index}",
-                    packet_id=job.job_id,
-                    corrected_value=corrected_value,
-                    user_id=reviewer_id,
-                )
-                correction_events.append(event)
-        if selected_option is not None:
-            correction_events = [
-                event.model_copy(
-                    update={
-                        "document_id": selected_option.source.document_id,
-                        "filename": selected_option.document_label,
-                        "source_page_number": selected_option.source.page_number,
-                    }
-                )
-                for event in correction_events
-            ]
-        job.packet_review_queue = updated_queue
-        if not link_source:
-            append_packet_review_command(
-                job,
-                actor_id=reviewer_id,
-                expected_revision=expected_revision,
-                command_type=ReviewCommandType.CORRECT_FACT,
-                target_id=decision.target_id or decision.field_key,
-                field_key=decision.field_key,
-                reason=t("batch.packet_decision_audit_reason"),
-                after_value=corrected_value,
-                observation_ids=(
-                    selected_option.source.observation_ids
-                    if selected_option is not None
-                    else ()
-                ),
-                idempotency_key=idempotency_key,
-            )
-    except ReviewRevisionConflict as exc:
-        latest = _authorized_batch_job(job_id, session) or job
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(
-                        latest, artifact_loader=_ocr_layout_artifact_store.load
-                    ),
-                    stale_expected_revision=exc.expected_revision,
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    except (ValueError, PermissionError) as exc:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
-                    error=str(exc),
-                )
-            ),
-            media_type="text/html",
-            status_code=400,
-        )
-
-    for event in correction_events:
-        job.human_correction_events = append_human_correction_event(
-            job.human_correction_events,
-            event,
-        )
-    if job.status in {
-        JobStatus.COMPLETE,
-        JobStatus.PROCESSING,
-        JobStatus.BLOCKED_BEFORE_DECISION,
-    }:
-        job.status = JobStatus.AWAITING_REVIEW
-    try:
-        batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
-    except RuntimeError as exc:
-        return Response(
-            content=to_xml(
-                render_packet_review_surface(
-                    build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load),
-                    error=str(exc),
-                )
-            ),
-            media_type="text/html",
-            status_code=409,
-        )
-    return render_packet_review_surface(
-        build_packet_review_surface(job, artifact_loader=_ocr_layout_artifact_store.load)
-    )
+    target = f"/batch/flow/{job_id}/diffs"
+    return Response(status_code=200 if request.headers.get("HX-Request") else 303,
+                    headers={"Location": target, "HX-Redirect": target})
 
 
 @rt("/batch/packet-review/{job_id}/queue-action")
@@ -10106,9 +10138,14 @@ def _bg415a_export_readiness_for_job(job: BatchJob):
 def _canonical_bg415a_readiness_for_job(job: BatchJob, readiness_check, *, xsd_validation=None):
     """Merge BG415A mapper/XSD checks into the one packet readiness response."""
 
-    from customs_assistant.batch.domain_readiness import adapt_bg415a, replace_readiness_states
+    from customs_assistant.batch.domain_readiness import (
+        adapt_bg415a,
+        preserve_current_snapshot_readiness,
+        replace_readiness_states,
+    )
 
-    aggregate = job.domain_readiness
+    prior_aggregate = job.domain_readiness
+    aggregate = prior_aggregate
     ledger = job.packet_snapshot_ledger
     if ledger is not None:
         snapshot = ledger.current_snapshot
@@ -10116,6 +10153,7 @@ def _canonical_bg415a_readiness_for_job(job: BatchJob, readiness_check, *, xsd_v
         # remains the same.  Always rebuild so XML gating consumes the latest
         # exact, snapshot-bound approvals instead of a cached producer state.
         aggregate = build_batch_job_readiness(job, snapshot)
+        aggregate = preserve_current_snapshot_readiness(aggregate, prior_aggregate)
         job.domain_readiness = aggregate
     if aggregate is None:
         return None
@@ -13402,6 +13440,41 @@ def _packet_review_declaration_lines(job: BatchJob) -> list[NormalizedDeclaratio
     return lines
 
 
+def _overlay_draft_item_edits(
+    job: BatchJob,
+    lines: list[NormalizedDeclarationLine],
+) -> list[NormalizedDeclarationLine]:
+    """Copy persisted Draft table edits onto packet-review workbook lines."""
+
+    items_by_line = {
+        str(item.line_id): item for item in job.items if str(item.line_id or "")
+    }
+    overlaid: list[NormalizedDeclarationLine] = []
+    for line in lines:
+        item = items_by_line.get(line.line_id)
+        if item is None:
+            overlaid.append(line)
+            continue
+        update: dict[str, object] = {}
+        if item.taric_code:
+            update["hs_code"] = item.taric_code
+        if item.origin_country:
+            update["origin_country"] = item.origin_country
+        if item.currency:
+            update["currency"] = item.currency
+        value = item.customs_value if item.customs_value is not None else item.invoice_value
+        if value is not None:
+            update["value"] = str(value)
+        if item.description:
+            update["description"] = item.description
+        if item.net_mass:
+            update["net_mass"] = item.net_mass
+        if item.gross_mass:
+            update["gross_mass"] = item.gross_mass
+        overlaid.append(line.model_copy(update=update) if update else line)
+    return overlaid
+
+
 def _packet_review_export_warnings(job: BatchJob) -> list[str]:
     """Return non-sensitive warnings for incomplete packet-review export sections."""
 
@@ -13468,7 +13541,7 @@ def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
     )
     package = build_declaration_export_package(
         declaration_id=packet_review_export.shipment_id,
-        lines=_packet_review_declaration_lines(job),
+        lines=_overlay_draft_item_edits(job, _packet_review_declaration_lines(job)),
         completeness_resolution=job.declaration_completeness_resolution,
         classifications=workbenches,
         taric_enrichments=list(job.declaration_taric_enrichments),
@@ -13574,5 +13647,5 @@ if __name__ == "__main__":
 
     port = int(os.environ.get("PORT", 5001))
     print(f"Starting FastHTML server on port {port}...")
-    loop = _uvicorn_loop_name()
+    loop = _uvicorn_loop_setup()
     uvicorn.run(app, host="0.0.0.0", port=port, loop=loop)

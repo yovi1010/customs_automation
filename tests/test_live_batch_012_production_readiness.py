@@ -466,7 +466,7 @@ def test_no_config_llm_factory_uses_typed_global_model(
 
     provider = llm_providers.get_llm_provider()
 
-    assert provider is sentinel
+    assert getattr(provider, "_inner", provider) is sentinel
     assert captured == {"model": "fixture-global-google"}
 
 
@@ -497,7 +497,7 @@ def test_global_nvidia_model_preserves_selector_fallback(
 
     assert config.global_llm.provider is LLMProvider.NVIDIA
     assert config.global_llm.model == "google/gemma-3-27b-it"
-    assert provider is sentinel
+    assert getattr(provider, "_inner", provider) is sentinel
     assert captured == {"model": "google/gemma-3-27b-it"}
 
 

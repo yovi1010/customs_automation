@@ -38,6 +38,14 @@ from tests.fixtures.ocr_table_invoice_case import (
 if TYPE_CHECKING:
     from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 
+
+@pytest.mark.parametrize("description", ["CHEMICAL 85% FOOD GRADE", "FABRIC 65% COTTON 35% POLYESTER"])
+def test_plain_table_keeps_product_percentages(description: str) -> None:
+    text = f"COMMERCIAL INVOICE\nCurrency USD\nDescription Quantity Unit Price Amount\n{description} 2 MT USD100.00 USD200.00\nInvoice total USD200.00"
+    bundle = DocumentReconciler().reconcile_text(text, filename="synthetic.pdf")
+    assert len(bundle.goods_candidates) == 1
+    assert bundle.goods_candidates[0].description == description
+
 def test_extracts_goods_line_from_structured_ocr_table_cells() -> None:
     """Structured layout cells should recover the audited HOSTALEN invoice row."""
 
@@ -446,6 +454,8 @@ def test_rowspan_commercial_invoice_keeps_description_for_split_price_rows() -> 
     invoice_date = bundle.declaration_facts.invoice.invoice_date
     assert invoice_date is not None
     assert invoice_date.value["parsed_date"] == "2020-08-10"
+    assert bundle.declaration_facts.parties.buyer is not None
+    assert str(bundle.declaration_facts.parties.buyer.value).startswith("Buyer Ltd")
 
 
 def test_net_weight_column_beats_package_count_for_customs_quantity() -> None:

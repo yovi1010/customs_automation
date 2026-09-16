@@ -480,13 +480,13 @@ def is_eu_location(place: str) -> bool:
     # (limiting to first_token prevents trailing context like city names in
     # other countries from producing hits).
     for ref in EU_PORTS:
-        if ref in first_token:
+        if re.search(r"(?<!\w)" + re.escape(ref) + r"(?!\w)", first_token):
             return True
     for ref in EU_AIRPORTS:
-        if ref in first_token:
+        if re.search(r"(?<!\w)" + re.escape(ref) + r"(?!\w)", first_token):
             return True
     for ref in EU_BORDER_CROSSINGS:
-        if ref in first_token:
+        if re.search(r"(?<!\w)" + re.escape(ref) + r"(?!\w)", first_token):
             return True
 
     return False

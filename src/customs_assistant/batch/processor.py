@@ -73,7 +73,11 @@ from customs_assistant.batch.document_intelligence.validation import (
 )
 from customs_assistant.batch.domain_failures import DomainFailureOutcome
 from customs_assistant.batch.domain_readiness import build_batch_job_readiness
-from customs_assistant.batch.line_set_integrity import LineSetIntegrityBlockedError
+from customs_assistant.batch.line_set_integrity import (
+    LineSetIntegrityBlockedError,
+    LineSetIntegrityReport,
+    LineSetIntegrityStatus,
+)
 from customs_assistant.batch.models import (
     ApprovedStageResumeRequest,
     ApprovedStageResumeResult,
@@ -259,7 +263,10 @@ _SUPPORTING_CONTEXT_LIST_FIELDS = (
 def _ensure_packet_review_state(job: BatchJob) -> None:
     """Initialize immutable review state once a reconciled bundle is available."""
 
-    if job.document_bundle is None or job.packet_snapshot_ledger is not None:
+    if job.document_bundle is None:
+        return
+    ledger = job.packet_snapshot_ledger
+    if ledger is not None and ledger.snapshots:
         return
     ledger, command_log = initialize_packet_review_state(
         packet_id=job.job_id,
@@ -1039,6 +1046,35 @@ class BatchProcessor:
                 job.packet_finalization.cache_reused = cache_reused
             self.jobs[job_id] = job
 
+    def attach_packet_artifacts(
+        self,
+        job_id: str,
+        *,
+        document_bundle: DocumentBundle,
+        validation_report: DocumentValidationReport | None = None,
+    ) -> None:
+        """Keep classified packet state on the job before invoice-build."""
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            job.document_bundle = document_bundle
+            if validation_report is not None:
+                job.document_validation_report = validation_report
+                job.packet_review_summary = build_packet_review_summary(validation_report)
+                job.packet_review_queue = _build_observed_packet_review_queue(
+                    validation_report, document_bundle=document_bundle
+                )
+                job.packet_readiness = _build_observed_packet_readiness(
+                    job.packet_review_queue,
+                    required_documents_present=validation_report.can_process,
+                    document_bundle=document_bundle,
+                    validation_report=validation_report,
+                )
+            _ensure_packet_review_state(job)
+            self.jobs[job_id] = job
+
     def mark_packet_finalization_blocked(
         self,
         job_id: str,
@@ -1110,6 +1146,8 @@ class BatchProcessor:
             job.packet_finalization.completed_at = now
             job.status = JobStatus.BLOCKED_BEFORE_DECISION
             job.error = safe_message
+            if job.document_bundle is not None:
+                _ensure_packet_review_state(job)
             self.jobs[job_id] = job
 
     def recover_pending_jobs(self) -> int:
@@ -1157,10 +1195,28 @@ class BatchProcessor:
                 )
                 if job is None:
                     continue
+                if job.status is JobStatus.COMPLETE:
+                    approval = (
+                        job.packet_snapshot_ledger.active_approval
+                        if job.packet_snapshot_ledger is not None
+                        else None
+                    )
+                    handoff = job.approved_extraction_handoff
+                    if (
+                        approval is None
+                        or (
+                            handoff is not None
+                            and handoff.approval_id == approval.approval_id
+                            and handoff.snapshot_id == approval.snapshot_id
+                            and handoff.snapshot_sha256 == approval.snapshot_sha256
+                        )
+                    ):
+                        continue
                 if job.status not in {
                     JobStatus.AWAITING_REVIEW,
                     JobStatus.BLOCKED_BEFORE_DECISION,
                     JobStatus.PROCESSING,
+                    JobStatus.COMPLETE,
                 }:
                     continue
                 self._assert_resume_approval_matches(job, request)
@@ -1422,12 +1478,16 @@ class BatchProcessor:
             and self.job_repository is not None
             and retention_service is not None
         ):
-            return retention_service.touch_job(
+            job = retention_service.touch_job(
                 owner_id=owner_id,
                 tenant_id=tenant_id,
                 job_id=job_id,
                 accessed_at=datetime.now(UTC),
             )
+            if job is not None:
+                job.ensure_decision_outputs_current()
+                job.restore_failed_draft_inputs()
+            return job
         with self._lock:
             if owner_id is not None and self.job_repository is not None:
                 job = self.job_repository.touch_scoped(
@@ -1451,6 +1511,9 @@ class BatchProcessor:
                 job_id=job_id,
                 accessed_at=job.last_accessed,
             )
+        if job is not None:
+            job.ensure_decision_outputs_current()
+            job.restore_failed_draft_inputs()
         return job
 
     async def resume_approved_job(
@@ -1498,6 +1561,7 @@ class BatchProcessor:
             request,
             stage_version=_APPROVED_DECISION_STAGE_VERSION,
         )
+        stage = self._requeue_approved_decision_if_waiting(orchestrator, stage)
         if stage.state is StageState.COMPLETED:
             persisted = repository.get_scoped(
                 job_id,
@@ -1515,6 +1579,7 @@ class BatchProcessor:
             JobStatus.AWAITING_REVIEW,
             JobStatus.BLOCKED_BEFORE_DECISION,
             JobStatus.PROCESSING,
+            JobStatus.COMPLETE,
         }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.invalid_job_status",
@@ -1579,20 +1644,6 @@ class BatchProcessor:
                     "approved_resume.document_bundle_missing",
                     "The approved packet document bundle is unavailable.",
                 )
-            decision_gate = build_material_approval_gate(current)
-            decision_blocker = next(
-                (
-                    blocker
-                    for blocker in decision_gate.blockers
-                    if blocker.blocks_stage == "decision"
-                ),
-                None,
-            )
-            if decision_blocker is not None:
-                raise ApprovedStageResumeBlockedError(
-                    decision_blocker.issue_id,
-                    "Resolve the highlighted packet inconsistency before classification.",
-                )
             current.status = JobStatus.PROCESSING
             current.error = None
             orchestrator.save_job_with_lease(attempt, current)
@@ -1655,6 +1706,7 @@ class BatchProcessor:
             self._mark_approved_resume_reviewable(
                 request,
                 "Line-set integrity requires review before decisions resume.",
+                integrity_report=exc.report,
             )
             orchestrator.wait_for_review(attempt)
             issue_id = (
@@ -1760,6 +1812,7 @@ class BatchProcessor:
             request,
             stage_version=_APPROVED_DECISION_STAGE_VERSION,
         )
+        stage = self._requeue_approved_decision_if_waiting(orchestrator, stage)
         if stage.state is StageState.COMPLETED:
             return self._approved_stage_resume_result(
                 request,
@@ -1769,7 +1822,6 @@ class BatchProcessor:
         if stage.state in {
             StageState.BLOCKED,
             StageState.CANCELLED,
-            StageState.REVIEW_WAIT,
         }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.stage_not_runnable",
@@ -1779,6 +1831,7 @@ class BatchProcessor:
             JobStatus.AWAITING_REVIEW,
             JobStatus.BLOCKED_BEFORE_DECISION,
             JobStatus.PROCESSING,
+            JobStatus.COMPLETE,
         }:
             raise ApprovedStageResumeBlockedError(
                 "approved_resume.invalid_job_status",
@@ -1816,6 +1869,17 @@ class BatchProcessor:
                 raise
         return True
 
+    @staticmethod
+    def _requeue_approved_decision_if_waiting(
+        orchestrator: DurableStageOrchestrator,
+        stage: StageAttempt,
+    ) -> StageAttempt:
+        """Move a parked approved-decision stage back onto the runnable queue."""
+
+        if stage.state is not StageState.REVIEW_WAIT:
+            return stage
+        return orchestrator.resume(stage.job_id, stage.stage, stage.input_key)
+
     def _run_approved_job_resume(self, request: ApprovedStageResumeRequest) -> None:
         """Run one approved decision resume in an isolated event loop."""
 
@@ -1845,6 +1909,8 @@ class BatchProcessor:
         self,
         request: ApprovedStageResumeRequest,
         safe_message: str,
+        *,
+        integrity_report: LineSetIntegrityReport | None = None,
     ) -> None:
         """Persist a retryable reviewer-visible error without reviving stale approval."""
 
@@ -1864,6 +1930,9 @@ class BatchProcessor:
             return
         latest.status = JobStatus.AWAITING_REVIEW
         latest.error = safe_message
+        if integrity_report is not None:
+            latest.line_set_integrity = integrity_report
+        latest.restore_failed_draft_inputs(overlay_existing=True)
         self._save_reviewable_job(repository, latest)
 
     def _mark_changed_approval_reviewable(
@@ -1881,6 +1950,12 @@ class BatchProcessor:
             tenant_id=request.tenant_id,
         )
         if latest is None:
+            return
+        ledger = latest.packet_snapshot_ledger
+        if ledger is not None and ledger.active_approval is not None:
+            # A later approved revision is already responsible for its own
+            # stage. The older worker must not replace its pending state or
+            # reviewer-visible error while it exits as stale.
             return
         latest.status = JobStatus.AWAITING_REVIEW
         latest.error = "The approved packet revision changed; review is required."
@@ -2015,25 +2090,45 @@ class BatchProcessor:
         job.provider_report = result.provider_report
         job.line_set_integrity = result.line_set_integrity
         job.approved_extraction_handoff = result.approved_snapshot_handoff
+        if result.approved_snapshot_handoff is not None:
+            job.decision_output_snapshot_id = result.approved_snapshot_handoff.snapshot_id
+            job.decision_output_snapshot_sha256 = result.approved_snapshot_handoff.snapshot_sha256
+        job.decision_outputs_stale = False
         job.derived_snapshot_artifacts = result.derived_snapshot_artifacts
         job.items = result.processed_items
         job.total_items = len(result.normalized_lines)
         job.processed_items = len(result.processed_items)
+        integrity_blocked = (
+            result.line_set_integrity is not None
+            and result.line_set_integrity.status is LineSetIntegrityStatus.BLOCKED
+        )
         if not result.normalized_lines:
             job.status = JobStatus.BLOCKED_BEFORE_DECISION
             job.error = _NO_NORMALIZED_LINES_MESSAGE
             outcome = "blocked"
             blocker_reason = _NO_NORMALIZED_LINES_MESSAGE
-        elif result.domain_failures:
+        elif result.domain_failures or integrity_blocked:
             job.status = JobStatus.AWAITING_REVIEW
-            job.error = _PARTIAL_DECISION_REVIEW_MESSAGE
+            job.error = (
+                _PARTIAL_DECISION_REVIEW_MESSAGE if result.domain_failures else None
+            )
             outcome = "partial"
-            blocker_reason = _PARTIAL_DECISION_REVIEW_MESSAGE
+            blocker_reason = job.error
         else:
             job.status = JobStatus.COMPLETE
             job.error = None
             outcome = "complete"
             blocker_reason = None
+        if result.normalized_lines:
+            if job.packet_finalization.status is PacketFinalizationStatus.FAILED:
+                job.packet_finalization_history.append(job.packet_finalization.model_copy(deep=True))
+            now = datetime.now()
+            job.packet_finalization.stage = PacketFinalizationStage.COMPLETE
+            job.packet_finalization.status = PacketFinalizationStatus.COMPLETE
+            job.packet_finalization.percent = 100
+            job.packet_finalization.safe_message = "Packet finalization completed after review."
+            job.packet_finalization.updated_at = now
+            job.packet_finalization.completed_at = now
         job.packet_decision_trace = build_packet_decision_trace(
             job_id=job.job_id,
             status=job.status.value,
@@ -2081,6 +2176,14 @@ class BatchProcessor:
         """
 
         with self._lock:
+            if isinstance(self.jobs, BatchJobRepository):
+                # Historical schemas may no longer validate. Keep the payload
+                # for recovery while allowing readable jobs onto the dashboard.
+                jobs = [self.jobs.try_get(job_id) for job_id in self.jobs]
+                unreadable_count = sum(job is None for job in jobs)
+                if unreadable_count:
+                    logger.warning("batch.operations.unreadable_jobs count=%d", unreadable_count)
+                return [job.model_copy(deep=True) for job in jobs if job is not None]
             return [job.model_copy(deep=True) for job in self.jobs.values()]
 
     def save_reviewed_job(self, job: BatchJob, *, expected_revision: int) -> None:
@@ -2106,14 +2209,60 @@ class BatchProcessor:
             else:
                 self.jobs[job.job_id] = job
 
-    def save_authorized_item(self, job: BatchJob, *, item_index: int) -> None:
-        """Persist one scoped item mutation without replacing concurrent audit state."""
+    def save_authorized_item(
+        self, job: BatchJob, *, item_index: int,
+        expected_item: ProcessedLineItem | None = None,
+    ) -> bool:
+        """Persist an item, optionally checking the lookup's original input state."""
 
         with self._lock:
+            from customs_assistant.batch.declaration_classification import synchronize_manual_classification
+            synchronize_manual_classification(job, item_index=item_index)
             if self.job_repository is not None:
-                self.job_repository.save_item(job, item_index=item_index)
+                return self.job_repository.save_item(
+                    job, item_index=item_index, expected_item=expected_item,
+                )
+            persisted = self.jobs.get(job.job_id)
+            if expected_item is not None and (
+                persisted is None
+                or item_index >= len(persisted.items)
+                or persisted.items[item_index].model_dump() != expected_item.model_dump()
+                or persisted.regulatory_context != job.regulatory_context
+                or persisted.regulatory_effective_date != job.regulatory_effective_date
+                or persisted.packet_snapshot_ledger != job.packet_snapshot_ledger
+            ):
+                return False
+            if expected_item is not None:
+                persisted.items[item_index] = job.items[item_index].model_copy(deep=True)
             else:
                 self.jobs[job.job_id] = job
+            from customs_assistant.batch.declaration_classification import synchronize_manual_classification
+            synchronize_manual_classification(self.jobs[job.job_id], item_index=item_index)
+            return True
+
+    def save_authorized_draft_values(self, job: BatchJob, *, expected_job: BatchJob) -> bool:
+        """Save a header amount allocation atomically after scoped authorization."""
+        with self._lock:
+            if self.job_repository is not None:
+                return self.job_repository.save_draft_values(job, expected_job=expected_job)
+            persisted = self.jobs.get(job.job_id)
+            if (persisted is None or persisted.items != expected_job.items
+                    or persisted.regulatory_context != expected_job.regulatory_context
+                    or persisted.regulatory_effective_date != expected_job.regulatory_effective_date
+                    or persisted.packet_snapshot_ledger != expected_job.packet_snapshot_ledger):
+                return False
+            if len(persisted.items) != len(job.items) or any(
+                (before.source_line_id, before.line_id, before.line_number) != (after.source_line_id, after.line_id, after.line_number)
+                for before, after in zip(persisted.items, job.items)
+            ):
+                raise ValueError("batch item identity changed")
+            for before, after in zip(persisted.items, job.items):
+                before.draft_valuation_state = after.draft_valuation_state.model_copy(deep=True) if after.draft_valuation_state else None
+                before.draft_valuation_override_records = list(after.draft_valuation_override_records)
+                before.customs_value = after.customs_value
+                before.duty_amount = after.duty_amount
+                before.user_edited = after.user_edited
+            return True
 
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:
         """Update a specific line item (user edit)."""
@@ -2408,6 +2557,10 @@ class BatchProcessor:
                     job.provider_report = result.provider_report
                     job.line_set_integrity = result.line_set_integrity
                     job.items = result.processed_items
+                    if result.approved_snapshot_handoff is not None:
+                        job.decision_output_snapshot_id = result.approved_snapshot_handoff.snapshot_id
+                        job.decision_output_snapshot_sha256 = result.approved_snapshot_handoff.snapshot_sha256
+                    job.decision_outputs_stale = False
                     job.total_items = len(result.normalized_lines)
                     job.processed_items = len(result.processed_items)
                     if not result.normalized_lines:

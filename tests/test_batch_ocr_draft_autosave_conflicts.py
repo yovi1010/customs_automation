@@ -39,6 +39,14 @@ def _client_session_id(client: TestClient) -> str:
     return str(json.loads(base64.b64decode(encoded))["session_id"])
 
 
+def _durable_row(row: object) -> dict[str, object]:
+    """Compare persisted file rows without volatile access timestamps."""
+
+    payload = dict(row)
+    payload.pop("last_accessed_at", None)
+    return payload
+
+
 def _configure_bound_file(
     tmp_path: Path,
     monkeypatch,
@@ -927,8 +935,8 @@ def test_multi_document_conflict_is_rejected_before_any_draft_or_cache_mutation(
         "code": "ocr_review_draft_revision_conflict",
         "current_revision": 1,
     }
-    assert primary_after == primary_before
-    assert supporting_after == supporting_before
+    assert _durable_row(primary_after) == _durable_row(primary_before)
+    assert _durable_row(supporting_after) == _durable_row(supporting_before)
     assert primary_draft_after == primary_draft_before
     assert supporting_draft_after == supporting_draft_before
     assert cached_text_after == "Synthetic commercial invoice OCR"

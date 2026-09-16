@@ -30,6 +30,7 @@ from customs_assistant.classification.decision_engine import (
 )
 from customs_assistant.classification.decision_models import ClassificationCandidate, ClassificationFactSet
 from customs_assistant.classification.ecj_search import ECJSearchEngine
+from customs_assistant.core.classification_evidence import PIPELINE_VERSION
 from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.lineage import compute_decision_id
@@ -222,7 +223,10 @@ Additional principles:
 - Always check Section and Chapter legal notes for exclusions first
 - For composite goods or retail sets, compare plausible candidate headings and reject alternatives using a multi-factor essential-character analysis.
 - When explaining why an alternative classification code was rejected, write the justification for a human Customs Broker, not a software developer.
-- Acceptable rejection examples: "Rejected: A more specific category was found for this product." or "Отхвърлен: Намерена е по-специфична категория за този продукт."
+- For each HS, CN and TARIC choice, check the full parent path before the leaf. An "Other" leaf inherits every parent condition; it is not a catch-all outside that parent.
+- Compare siblings at the same indentation level. For each plausible alternative, identify the official definition, decisive criterion, document-supported fact and source, and any missing evidence. "More specific" alone is not a justification.
+- Distinguish documentary facts, model inferences and unresolved assumptions. A trade name, packaging type or lack of evidence for one sibling does not prove another sibling fits.
+- When the physical form, composition or use required by the parent is not established, ask a targeted question and keep the code provisional; do not manufacture chemical identity or concentration from product ratios.
 - NEVER output raw logic logs such as "LLM selected a residual Other code without explaining why no more specific child applied" or "specificity score -10.00".
 - Scope boundary: Restrict your reasoning EXCLUSIVELY to WCO General Interpretative Rules (GIR),
   Section Notes, Chapter Notes, heading/subheading descriptions, CN/TARIC nomenclature text,
@@ -324,7 +328,7 @@ CHILD_DISAMBIGUATION_PROMPT = """You are classifying a product into the EU TARIC
 
 ## Valid 10-digit TARIC children under this CN code
 {children_list}
-
+{cn_notes}
 ## Instructions
 Select the single most appropriate 10-digit TARIC code from the list above for this product.
 Respond with ONLY a JSON object:
@@ -618,11 +622,12 @@ class TARICClassifier:
         self._children_cache: dict[str, list[tuple[str, str]]] = {}
         self._model_provider = config.provider.value
         self._model_id = config.model
-        if self.llm.__class__.__name__ == "MockLLMProvider":
+        llm_impl = getattr(self.llm, "_inner", self.llm)
+        if llm_impl.__class__.__name__ == "MockLLMProvider":
             self._model_provider = "mock"
-            self._model_id = str(getattr(self.llm, "model", "mock") or "mock")
+            self._model_id = str(getattr(llm_impl, "model", "mock") or "mock")
         self._taric_version = get_config().taric_version
-        self._classification_cache_version = f"{self._taric_version}|{BTI_RETRIEVAL_ALGORITHM_VERSION}"
+        self._classification_cache_version = f"{self._taric_version}|{BTI_RETRIEVAL_ALGORITHM_VERSION}|{PIPELINE_VERSION}"
         self._closed = False
         self._prompt_sha = hashlib.sha256(CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
@@ -645,7 +650,7 @@ class TARICClassifier:
             for part in (item.additional_context, fact_delta_context)
             if part
         ]
-        combined_additional_context = "\n".join(additional_context_parts)
+        combined_additional_context = "\n".join([*additional_context_parts, item.product_profile.model_dump_json(), PIPELINE_VERSION])
         cache_key = classification_cache_key(
             description=item.description,
             material=item.material,
@@ -687,6 +692,10 @@ class TARICClassifier:
         context = await self.context_engine.get_classification_context(
             item.description, item.material, item.intended_use
         )
+        # Heading-level CN notes for codes the packet already names (printed HS on
+        # invoice, dossier candidates). Targeted and capped; no extra LLM call.
+        cn_notes_block = self._candidate_heading_cn_notes(item)
+        prompt_context = f"{context}\n\n---\n\n{cn_notes_block}" if cn_notes_block else str(context)
         retrieval_response = await self._retrieve_pre_classification_evidence(item, context)
         (
             pre_classification_evidence,
@@ -694,7 +703,11 @@ class TARICClassifier:
             retrieval_corpus_version,
         ) = retrieval_response[:3]
         retrieval_diagnostics = retrieval_response[3] if len(retrieval_response) > 3 else []
-        evidence_block = self._format_pre_classification_evidence_block(pre_classification_evidence)
+        retrieval_failures = list(retrieval_response[4]) if len(retrieval_response) > 4 else []
+        evidence_block = self._format_pre_classification_evidence_block(
+            pre_classification_evidence,
+            retrieval_failures=retrieval_failures,
+        )
 
         # Build prompt
         supporting_document_evidence = (
@@ -708,7 +721,7 @@ class TARICClassifier:
                 material_line=f"Material: {item.material}" if item.material else "",
                 use_line=f"Intended use: {item.intended_use}" if item.intended_use else "",
                 origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
-                context=context,
+                context=prompt_context,
                 pre_classification_evidence=evidence_block,
                 supporting_document_evidence=supporting_document_evidence,
             )
@@ -717,6 +730,7 @@ class TARICClassifier:
         # Format system prompt with language
         output_language = language_name(item.language)
         system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=output_language)
+        context_sha = hashlib.sha256(f"{system_prompt}\n{prompt}".encode("utf-8")).hexdigest()[:12]
 
         logger.debug(
             f"Classifier input: desc='{item.description[:100]}', "
@@ -761,44 +775,50 @@ class TARICClassifier:
         result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
         if retrieval_diagnostics:
             result.debug_metadata["bti_retrieval_diagnostics"] = retrieval_diagnostics
+        if retrieval_failures:
+            result.debug_metadata["precedent_retrieval_failures"] = list(retrieval_failures)
+            self._apply_precedent_not_checked_warnings(result, retrieval_failures)
         fact_delta_metadata = self._fact_delta_debug_metadata(item.classification_fact_delta)
         if fact_delta_metadata:
             result.debug_metadata["classification_fact_delta"] = fact_delta_metadata
+        result.context_sha = context_sha
+        self._record_context_diagnostics(result, context, cn_notes_block)
         self._apply_precedent_conflict_warnings(result, language=item.language)
         if result.needs_clarification:
             self._apply_fact_aware_clarification_cleanup(item, result)
 
-        # Validate and refine incomplete or defaulted codes before accepting them.
-        if result.taric_code and not result.needs_clarification:
-            clean_code = self._digits(result.taric_code)
-            if len(clean_code) < 8:
-                refinement_triggered = True
-                result = await self._validate_and_refine(item, result, context)
-            elif len(clean_code) < 10 or clean_code.endswith("00"):
-                refinement_triggered = True
-                result = await self._resolve_additional_digits(item, result)
-
-        if result.taric_code and not result.needs_clarification:
-            # Check if declarable
-            is_valid = await self.duty_service.check_declarable(result.taric_code)
-
-            if not is_valid:
-                log_safe_event(
-                    logger,
-                    logging.WARNING,
-                    "classification.initial_code_not_declarable",
-                    content=result.taric_code,
-                )
-                refinement_triggered = True
-                result = await self._validate_and_refine(item, result, context)
-
-        if result.taric_code and not result.needs_clarification:
-            result = await self._rerank_candidate_for_fact_consistency(item, result)
-
-        if result.taric_code and not result.needs_clarification:
+        # The initial model result is provisional until official siblings are compared.
+        if result.taric_code:
+            from customs_assistant.classification.evidence_comparison import compare_candidates
+            result = await compare_candidates(
+                item, result, retrieve=self._get_cached_children,
+                generate=self.llm.generate, legal_notes=self._candidate_heading_cn_notes(
+                    item.model_copy(update={"candidate_codes": list(dict.fromkeys([*item.candidate_codes, result.taric_code, *[a.code for a in result.alternatives]]))})
+                ),
+                limit=get_config().classification_max_candidate_children,
+            )
+            if result.evidence_comparison is not None and result.evidence_comparison.status == "ready":
+                try:
+                    if self._uses_structured_declarability():
+                        status = await self.duty_service.check_declarable_status(result.taric_code)
+                        exact_valid = status.is_declarable is True and not self._is_declarability_degraded(status)
+                    else:
+                        exact_valid = await self.duty_service.check_declarable(result.taric_code) is True
+                except Exception:
+                    exact_valid = False
+                if not exact_valid:
+                    result.evidence_comparison.status = "needs_review"
+                    result.evidence_comparison.failures.append("selected_code_not_verified_leaf")
+                    result.needs_clarification = True
+                    result.requires_final_confirmation = True
+                    result.confidence = ConfidenceLevel.MEDIUM
+                    result.final_confirmation_reason = "Exact TARIC declarability could not be confirmed."
+            # Deterministic contradictions remain binding even on review-required output.
             result = await self._apply_deterministic_candidate_pipeline(item, result)
 
         self._apply_precedent_selection_warning(result, language=item.language)
+        result.context_sha = context_sha
+        self._apply_chapter_identification_cap(result, context)
 
         # Search for relevant BTI/ECJ references after decision only for display enrichment.
         if result.taric_code and not result.needs_clarification:
@@ -950,6 +970,96 @@ class TARICClassifier:
         )
         decision_cache.set_classification(cache_key, result.model_copy(deep=True))
         return result
+
+    def _candidate_heading_cn_notes(self, item: Item) -> str:
+        """Return capped heading-level CN notes for codes the packet already names.
+
+        Args:
+            item: Item carrying ``taric_code`` and/or dossier ``candidate_codes``.
+
+        Returns:
+            Rendered CN-notes block, or ``""`` when no candidate heading is known
+            or no notes exist. Never triggers an LLM call.
+        """
+
+        headings: list[str] = []
+        for raw in [item.taric_code or "", *item.candidate_codes]:
+            digits = self._digits(str(raw))
+            if len(digits) >= 4 and digits[:4] not in headings:
+                headings.append(digits[:4])
+        if not headings:
+            return ""
+        try:
+            return self.context_engine.get_cn_notes_for_headings(headings)
+        except Exception as exc:  # pragma: no cover - defensive; notes are optional
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.cn_notes_lookup_failed",
+                error=exc,
+            )
+            return ""
+
+    def _heading_cn_notes_for_code(self, code: str) -> str:
+        """Return heading-level CN notes for one code (post-LLM refinement prompts)."""
+
+        digits = self._digits(code or "")
+        if len(digits) < 4:
+            return ""
+        try:
+            return self.context_engine.get_cn_notes_for_headings([digits[:4]], max_headings=1)
+        except Exception:  # pragma: no cover - defensive; notes are optional
+            return ""
+
+    @staticmethod
+    def _record_context_diagnostics(
+        result: ClassificationResult,
+        context: str,
+        cn_notes_block: str,
+    ) -> None:
+        """Record how the legal context was assembled in ``debug_metadata``.
+
+        Args:
+            result: Result being annotated.
+            context: Legal context text (may carry chapter diagnostics).
+            cn_notes_block: Rendered CN-notes block, if any.
+        """
+
+        chapter_source = getattr(context, "chapter_source", None)
+        diagnostics: dict[str, object] = {
+            "chapter_identification": (
+                "not_checked" if chapter_source == "none" else (chapter_source or "unknown")
+            ),
+            "chapters_requested": list(getattr(context, "chapters", []) or []),
+            "chapters_included": list(getattr(context, "included_chapters", []) or []),
+            "cn_notes_included": bool(cn_notes_block),
+        }
+        omitted = list(getattr(context, "omitted_chapters", []) or [])
+        if omitted:
+            diagnostics["chapter_context_truncated"] = omitted
+        result.debug_metadata["legal_context"] = diagnostics
+
+    @staticmethod
+    def _apply_chapter_identification_cap(result: ClassificationResult, context: str) -> None:
+        """Cap HIGH confidence to MEDIUM when no chapter could be identified pre-LLM.
+
+        Args:
+            result: Final classification result.
+            context: Legal context text (may carry chapter diagnostics).
+        """
+
+        if getattr(context, "chapter_source", None) != "none":
+            return
+        if result.confidence is ConfidenceLevel.HIGH:
+            result.confidence = ConfidenceLevel.MEDIUM
+        result.fact_validation_notes.append(
+            "Confidence capped at medium: no HS chapter could be identified before classification, "
+            "so chapter legal notes were not checked."
+        )
+        result.debug_metadata.setdefault(
+            "classification_confidence_cap",
+            {"reason": "chapter_identification_not_checked", "confidence_cap": "medium"},
+        )
 
     @staticmethod
     def _image_fingerprint(image_base64: str | None) -> str | None:
@@ -1257,14 +1367,14 @@ class TARICClassifier:
         try:
             children = await self.duty_service.get_valid_children(
                 prefix,
-                max_results=30,
+                max_results=get_config().classification_max_candidate_children + 1,
                 language=language,
                 include_ancestor_descriptions=True,
             )
         except TypeError:
             children = await self.duty_service.get_valid_children(
                 prefix,
-                max_results=30,
+                max_results=get_config().classification_max_candidate_children + 1,
                 language=language,
             )
         self._children_cache[cache_key] = children
@@ -1554,8 +1664,68 @@ class TARICClassifier:
             candidates,
             selected_code=result.taric_code,
         )
+        comparison = result.evidence_comparison
+        if (comparison is not None and comparison.status == "ready"
+                and decision.clarification_need is not None
+                and decision.clarification_need.reason.startswith("No candidate has supporting product facts")
+                and not decision.schema_missing_attributes
+                and all(v.passed for v in decision.validation_results)):
+            # Valid referenced evidence can support a distinction the legacy token
+            # parser does not recognize. This never overrides a contradiction.
+            decision = decision.model_copy(update={"needs_clarification": False, "clarification_need": None, "selected_code": result.taric_code, "confidence_cap": "medium"}, deep=True)
         decision_selected_code = self._digits(decision.selected_code or "")
         current_selected_code = self._digits(result.taric_code)
+        if result.evidence_comparison is not None and decision_selected_code != current_selected_code:
+            decision = decision.model_copy(update={
+                "selected_code": current_selected_code, "needs_clarification": True,
+                "confidence_cap": "medium", "high_confidence_allowed": False,
+                "rule_notes": [*decision.rule_notes, "Deterministic safeguard disagrees with the compared candidate; reviewer resolution required."],
+            }, deep=True)
+            decision_selected_code = current_selected_code
+            result.evidence_comparison.status = "needs_review"
+            result.evidence_comparison.failures.append("deterministic_selection_conflict")
+        decision.original_code = current_selected_code
+        decision.proposed_code = decision_selected_code or None
+        rejected_codes = {
+            self._digits(alternative.code)
+            for alternative in result.alternatives
+            if alternative.reason_rejected
+        }
+        # Only the explicit primary-form guardrail supplies a cross-heading
+        # correction rule. Token scores and rejected alternatives are not rules.
+        explicit_rule = decision.decision_source == "chapter39_primary_form_guardrail"
+        validation = next((entry for entry in decision.validation_results if entry.taric_code == decision_selected_code), None)
+        supported_sibling = bool(
+            validation and validation.passed
+            and (validation.numeric_matches > 0 or (validation.fact_matches > 0 and validation.attribute_matches))
+            and decision_selected_code[:4] == current_selected_code[:4]
+        )
+        same_branch = bool(
+            decision_selected_code and current_selected_code
+            and (decision_selected_code.startswith(current_selected_code) or current_selected_code.startswith(decision_selected_code))
+        )
+        if (
+            decision_selected_code
+            and decision_selected_code != current_selected_code
+            and not explicit_rule
+            and (
+                decision_selected_code[:4] != current_selected_code[:4]
+                or decision_selected_code in rejected_codes
+                or (not same_branch and not supported_sibling)
+            )
+        ):
+            note = (
+                "Candidate validation proposed an unsupported classification replacement; "
+                "the original recommendation is retained provisionally pending evidence review."
+            )
+            decision = decision.model_copy(update={
+                "selected_code": current_selected_code,
+                "needs_clarification": True,
+                "confidence_cap": "medium",
+                "high_confidence_allowed": False,
+                "decision_source": "classification_replacement_requires_review",
+                "rule_notes": [*decision.rule_notes, note],
+            }, deep=True)
         if (
             len(current_selected_code) == 10
             and decision_selected_code
@@ -1584,6 +1754,8 @@ class TARICClassifier:
         result.candidate_validation_summary = candidate_validation_summary(decision)
         result.selection_decision_source = decision.decision_source
         result.clarification_blockers = decision.clarification_blockers
+        if decision.decision_source == "classification_replacement_requires_review":
+            result.clarification_blockers = ["classification evidence disagreement"]
         result.debug_metadata["deterministic_candidate_pipeline"] = {
             "decision": "clarification_required" if decision.needs_clarification else "selected",
             "candidate_count": len(candidates),
@@ -1614,6 +1786,9 @@ class TARICClassifier:
         )
 
         if decision.needs_clarification:
+            if result.evidence_comparison is not None:
+                result.evidence_comparison.status = "needs_review"
+                result.evidence_comparison.failures.append("deterministic_review_required")
             result.needs_clarification = True
             result.confidence = ConfidenceLevel.MEDIUM
             result.missing_classification_attributes = self._unique_strings(
@@ -1623,10 +1798,12 @@ class TARICClassifier:
                     *decision.schema_missing_attributes,
                 ]
             )
-            result.clarification_question = self._deterministic_clarification_question(
-                decision.clarification_blockers,
-                item.language,
+            deterministic_question = self._deterministic_clarification_question(
+                result.clarification_blockers, item.language,
             )
+            result.clarification_question = " ".join(dict.fromkeys(
+                question for question in (result.clarification_question, deterministic_question) if question
+            ))
             result.requires_final_confirmation = True
             result.final_confirmation_reason = (
                 "Deterministic candidate validation requires additional product facts."
@@ -1652,6 +1829,7 @@ class TARICClassifier:
                 None,
             )
             if selected_candidate is not None:
+                original_reasoning = result.reasoning
                 self._apply_child_resolution(
                     result,
                     item,
@@ -1668,6 +1846,9 @@ class TARICClassifier:
                 result.fact_validation_notes.append(
                     "Deterministic candidate validation changed the selected official child."
                 )
+                if selected_code[:4] != resolved_code[:4]:
+                    result.debug_metadata["original_classification_reasoning"] = original_reasoning
+                    result.reasoning = "\n".join(decision.rule_notes)
                 if decision.decision_source == "chapter39_primary_form_guardrail" and decision.rule_notes:
                     for alternative in result.alternatives:
                         if self._digits(alternative.code).startswith("3917"):
@@ -2170,7 +2351,7 @@ class TARICClassifier:
             structured retrieval diagnostics.
 
         Raises:
-            None. Retrieval failures are logged and treated as no evidence.
+            None. Retrieval failures are logged and returned as not-checked sources.
         """
 
         chapter_hints = self._extract_chapter_hints(context)
@@ -2192,6 +2373,7 @@ class TARICClassifier:
 
         bti_candidates: list[BTIRetrievalResult] = []
         bti_decisions: list[BTIDecision] = []
+        failed_sources: list[str] = []
         try:
             async_candidate_method = getattr(
                 self.bti_search,
@@ -2263,6 +2445,7 @@ class TARICClassifier:
                 "classification.preclassification_bti_failed",
                 error=exc,
             )
+            failed_sources.append("bti")
 
         if bti_candidates:
             bti_decisions = [candidate.decision for candidate in bti_candidates]
@@ -2282,6 +2465,10 @@ class TARICClassifier:
                 "classification.preclassification_ecj_failed",
                 error=exc,
             )
+            failed_sources.append("ecj")
+        else:
+            if getattr(self.ecj_search, "embedding_not_checked", False):
+                failed_sources.append("ecj")
 
         if bti_candidates:
             evidence = [
@@ -2312,11 +2499,20 @@ class TARICClassifier:
             if version
         )
         diagnostics = list(getattr(self.bti_search, "vector_diagnostics", []) or [])
-        return evidence, retrieval_query_hash, corpus_version, diagnostics
+        if failed_sources:
+            diagnostics.append(
+                {
+                    "status": "not_checked",
+                    "sources": list(failed_sources),
+                }
+            )
+        return evidence, retrieval_query_hash, corpus_version, diagnostics, failed_sources
 
     def _format_pre_classification_evidence_block(
         self,
         evidence: list[PreClassificationEvidence],
+        *,
+        retrieval_failures: list[str] | None = None,
     ) -> str:
         """Format precedent evidence for injection into the classification prompt.
 
@@ -2331,6 +2527,12 @@ class TARICClassifier:
         """
 
         if not evidence:
+            if retrieval_failures:
+                failed = ", ".join(retrieval_failures)
+                return (
+                    f"BTI/ECJ precedent retrieval was not checked ({failed}). "
+                    "Do not treat missing precedent as evidence that none exists."
+                )
             return "No BTI or ECJ precedent evidence found before code selection."
 
         lines = [
@@ -2506,6 +2708,39 @@ class TARICClassifier:
             f"{codes}. "
             "Please select the correct one."
         )
+
+    @staticmethod
+    def _apply_precedent_not_checked_warnings(
+        result: ClassificationResult,
+        failed_sources: list[str],
+    ) -> None:
+        """Mark retrieval failures as review-required, not as empty precedent.
+
+        Args:
+            result: Classification result to mutate.
+            failed_sources: Retrieval sources that raised instead of returning.
+
+        Returns:
+            None.
+        """
+
+        if not failed_sources:
+            return
+        failed = ", ".join(failed_sources)
+        if not any(
+            warning.warning_type == "precedent_evidence_not_checked"
+            for warning in result.classification_warnings
+        ):
+            result.classification_warnings.append(
+                ClassificationWarning(
+                    warning_type="precedent_evidence_not_checked",
+                    severity="review_required",
+                    message=(
+                        f"Precedent retrieval failed for {failed}; BTI/ECJ evidence was not checked."
+                    ),
+                )
+            )
+        result.requires_final_confirmation = True
 
     def _apply_precedent_conflict_warnings(self, result: ClassificationResult, *, language: str | None = None) -> None:
         """Downgrade confidence and require review for conflicting BTI precedents.
@@ -3417,6 +3652,14 @@ class TARICClassifier:
         raw_value = getattr(value, "value", value)
         return str(raw_value)
 
+    def _uses_structured_declarability(self) -> bool:
+        """Return whether the duty service exposes structured declarability status."""
+
+        return (
+            hasattr(type(self.duty_service), "check_declarable_status")
+            or "check_declarable_status" in getattr(self.duty_service, "__dict__", {})
+        )
+
     @classmethod
     def _is_declarability_degraded(cls, result: object | None) -> bool:
         """Return whether a declarability result needs degraded-mode review."""
@@ -3427,6 +3670,94 @@ class TARICClassifier:
             return True
         status = cls._metadata_text(getattr(result, "status", None)).lower()
         return status in {"degraded", "parse_error", "taric_degraded"}
+
+    def _stamp_declarability_degraded_review(
+        self,
+        result: ClassificationResult,
+        *,
+        candidate_code: str,
+        declarability_result: object | None,
+    ) -> None:
+        """Keep a TARIC candidate and mark it for review after a TARIC outage."""
+
+        status_value = self._metadata_text(
+            getattr(declarability_result, "status", None),
+            default="degraded",
+        )
+        warning_code = self._metadata_text(
+            getattr(declarability_result, "warning_code", None),
+            default="taric_degraded",
+        )
+        result.taric_code = candidate_code
+        result.taric_code_formatted = self._format_code(candidate_code)
+        result.requires_final_confirmation = True
+        result.final_confirmation_reason = (
+            "TARIC declarability could not be confirmed because the "
+            "official service is temporarily unavailable."
+        )
+        result.debug_metadata.update(
+            {
+                "fallback_reason": "taric_declarability_degraded",
+                "candidate_code": candidate_code,
+                "declarability_status": status_value,
+                "declarability_warning_code": warning_code,
+            }
+        )
+
+    async def _confirm_or_refine_initial_declarable_code(
+        self,
+        item: Item,
+        result: ClassificationResult,
+        context: str,
+    ) -> tuple[ClassificationResult, bool]:
+        """Keep a leaf code when TARIC is down; refine only when it is not a leaf.
+
+        Args:
+            item: Item being classified.
+            result: Current classification candidate.
+            context: Classification context passed to refinement.
+
+        Returns:
+            The possibly refined result, and whether refinement ran.
+        """
+
+        if not result.taric_code or result.needs_clarification:
+            return result, False
+
+        declarability_result: object | None = None
+        if self._uses_structured_declarability():
+            status_checker = cast(
+                Callable[[str], Awaitable[object]],
+                getattr(self.duty_service, "check_declarable_status"),
+            )
+            declarability_result = await status_checker(result.taric_code)
+            if self._is_declarability_degraded(declarability_result):
+                logger.warning(
+                    "TARIC declarability check degraded for initial code %s; "
+                    "retaining code for final review",
+                    result.taric_code,
+                )
+                self._stamp_declarability_degraded_review(
+                    result,
+                    candidate_code=result.taric_code,
+                    declarability_result=declarability_result,
+                )
+                return result, False
+            is_valid = getattr(declarability_result, "is_declarable", None) is True
+        else:
+            is_valid = await self.duty_service.check_declarable(result.taric_code)
+
+        if is_valid:
+            return result, False
+
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            "classification.initial_code_not_declarable",
+            content=result.taric_code,
+        )
+        refined = await self._validate_and_refine(item, result, context)
+        return refined, True
 
     def _stamp_result(self, result: ClassificationResult, item: Item) -> None:
         """Stamp classification lineage fields on a completed result.
@@ -3477,6 +3808,7 @@ class TARICClassifier:
                 for part in (
                     result.taric_version,
                     result.pre_classification_retrieval_corpus_version,
+                    f"ctx:{result.context_sha}" if result.context_sha else "",
                 )
                 if part
             ),
@@ -3752,14 +4084,28 @@ Respond with JSON:
             self._children_cache[children_cache_key] = children
             logger.info(f"SOAP lookup for 8-digit prefix {code_8}: {len(children)} children found")
 
+        outside_branch = [child for child in children if not self._digits(child[0]).startswith(code_8)]
+        if outside_branch:
+            result.needs_clarification = True
+            result.requires_final_confirmation = True
+            result.confidence = ConfidenceLevel.MEDIUM
+            result.fact_validation_notes.append("Additional-digit lookup returned a code outside the selected branch; review the disagreement.")
+            result.debug_metadata["additional_digit_disagreement"] = {
+                "original_code": code, "proposed_codes": [child[0] for child in outside_branch],
+                "reason": "Lookup candidates are not descendants of the selected CN code.",
+            }
+            result.selection_decision_source = "classification_replacement_requires_review"
+            result.candidate_validation_summary = {
+                "original_code": code, "proposed_code": outside_branch[0][0],
+                "rule_notes": [result.fact_validation_notes[-1]],
+            }
+            return result
+
         if len(children) == 0:
             # No children: only keep the conventional 00 suffix if the exact
             # 10-digit candidate is declarable.
             candidate_code = code if len(code) == 10 else f"{code_8}00"
-            use_structured_declarability = (
-                hasattr(type(self.duty_service), "check_declarable_status")
-                or "check_declarable_status" in getattr(self.duty_service, "__dict__", {})
-            )
+            use_structured_declarability = self._uses_structured_declarability()
             declarability_result: object | None = None
             if use_structured_declarability:
                 status_checker = cast(
@@ -3788,33 +4134,15 @@ Respond with JSON:
                     }
                 )
             elif self._is_declarability_degraded(declarability_result):
-                status_value = self._metadata_text(
-                    getattr(declarability_result, "status", None),
-                    default="degraded",
-                )
-                warning_code = self._metadata_text(
-                    getattr(declarability_result, "warning_code", None),
-                    default="taric_degraded",
-                )
                 logger.warning(
                     "TARIC declarability check degraded for candidate %s; "
                     "retaining code for final review",
                     candidate_code,
                 )
-                result.taric_code = candidate_code
-                result.taric_code_formatted = self._format_code(candidate_code)
-                result.requires_final_confirmation = True
-                result.final_confirmation_reason = (
-                    "TARIC declarability could not be confirmed because the "
-                    "official service is temporarily unavailable."
-                )
-                result.debug_metadata.update(
-                    {
-                        "fallback_reason": "taric_declarability_degraded",
-                        "candidate_code": candidate_code,
-                        "declarability_status": status_value,
-                        "declarability_warning_code": warning_code,
-                    }
+                self._stamp_declarability_degraded_review(
+                    result,
+                    candidate_code=candidate_code,
+                    declarability_result=declarability_result,
                 )
             else:
                 logger.warning(
@@ -3902,10 +4230,12 @@ Respond with JSON:
 
         # Multiple children → disambiguate with LLM
         children_list = "\n".join(f"- {code_10}: {desc}" for code_10, desc in children)
+        heading_cn_notes = self._heading_cn_notes_for_code(code_8)
         prompt = CHILD_DISAMBIGUATION_PROMPT.format(
             description=item.description,
             code_8=code_8,
             children_list=children_list,
+            cn_notes=f"\n{heading_cn_notes}\n" if heading_cn_notes else "",
         )
         try:
             response = await self.llm.generate(
@@ -4617,6 +4947,8 @@ Respond with JSON:
 
         # Step 2: Ask LLM to rank the valid codes using descriptions
         codes_list = "\n".join([f"- {code}: {desc}" for code, desc in valid_codes])
+        heading_cn_notes = self._heading_cn_notes_for_code(prefix)
+        cn_notes_section = f"\n{heading_cn_notes}\n" if heading_cn_notes else ""
         prompt = f"""Given this product description:
 "{description}"
 
@@ -4624,7 +4956,7 @@ Which of these valid TARIC codes is most appropriate? Rank them by likelihood.
 
 Valid codes with descriptions:
 {codes_list}
-
+{cn_notes_section}
 Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevance (most relevant first):
 """
         try:

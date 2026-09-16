@@ -35,8 +35,10 @@ from customs_assistant.batch.document_intelligence.review_corrections import (
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
     project_reviewed_packet,
+    project_reviewed_packet_with_outcomes,
 )
 from customs_assistant.batch.models import BatchJob
+from customs_assistant.batch.document_intelligence.snapshots import ReviewedPacketSnapshot
 
 
 def _record() -> DocumentRecord:
@@ -180,6 +182,34 @@ def test_reviewed_snapshot_projection_does_not_run_nested_validation() -> None:
     assert validate.call_count == 0
     assert projected.declaration_facts.invoice.invoice_number is not None
     assert projected.declaration_facts.invoice.invoice_number.value == "INV-106"
+
+
+def test_reviewed_snapshot_projection_exposes_rejected_corrections() -> None:
+    """Unsupported snapshot values remain reviewable instead of disappearing."""
+
+    bundle = _bundle_missing_review_fields()
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="projection-rejection",
+        packet_id="synthetic-corrections",
+        owner_id="owner-1",
+        revision=1,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=1,
+        reviewed_values={
+            "reference.shipment_reference": "SYN-REF-1",
+            "flow.procedure": "IM 40 + 000",
+        },
+        actor_id="reviewer-1",
+        created_at=datetime(2026, 9, 9),
+    )
+
+    projection = project_reviewed_packet_with_outcomes(bundle, snapshot)
+
+    assert projection.effective_bundle.model_dump(mode="json") == bundle.model_dump(mode="json")
+    assert [item.field_key for item in projection.rejected_corrections] == [
+        "reference.shipment_reference"
+    ]
+    assert projection.nonprojected_value_keys == ("flow.procedure",)
 
 
 def _event(
@@ -402,13 +432,13 @@ def test_unsupported_corrections_are_rejected_with_reason() -> None:
 
     result = apply_review_corrections(
         bundle,
-        [_correction("currency.transaction_currency", "EUR")],
+        [_correction("reference.shipment_reference", "SHIP-9")],
     )
 
     assert result.applied_corrections == []
     assert len(result.rejected_corrections) == 1
     rejection = result.rejected_corrections[0]
-    assert rejection.field_key == "currency.transaction_currency"
+    assert rejection.field_key == "reference.shipment_reference"
     assert "Unsupported" in rejection.reason
     assert result.updated_bundle.model_dump(mode="json") == bundle.model_dump(mode="json")
 

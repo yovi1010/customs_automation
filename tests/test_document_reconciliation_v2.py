@@ -404,6 +404,104 @@ def test_reconciler_replaces_amount_like_buyer_and_trims_same_line_date():
     assert "HD 485.68" not in str(parties.buyer.value)
 
 
+def test_reconciler_extracts_invoice_to_and_from_party_lines():
+    """Commercial invoices often address the buyer with TO: rather than Buyer:."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        # COMMERCIAL INVOICE
+        INVOICE NO.: 200702-CY-B124
+        DATE: AUG.10,2020
+        FROM: Tomriz Kimya San. Ve Tic. A.S.
+        TO: Buyer Ltd.
+        DESCRIPTION OF GOODS QUANTITY UNIT PRICE AMOUNT
+        PHOSPHORIC ACID 85% FOOD GRADE 13.3 MT
+        """,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert str(parties.buyer.value).startswith("Buyer Ltd")
+
+
+def test_reconciler_extracts_two_column_packing_list_shipper_consignee():
+    """Packing-list OCR often puts shipper and consignee in a two-column header table."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        PACKING LIST
+        <table>
+          <tr><td>SHIPPER</td><td>BUYER / CONSIGNEE</td></tr>
+          <tr>
+            <td>Tomriz Kimya San. Ve Tic. A.S. Istanbul Turkey</td>
+            <td>Balkan Trade EOOD Varna Bulgaria</td>
+          </tr>
+        </table>
+        COMMODITY DESCRIPTION NET WEIGHT GROSS WEIGHT
+        PHOSPHORIC ACID 85% FOOD GRADE 52900 KGS 54838 KGS
+        """,
+        filename="PACKING LIST.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert "Balkan Trade" not in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert "Balkan Trade EOOD" in str(parties.buyer.value)
+    assert "Tomriz" not in str(parties.buyer.value)
+
+
+def test_reconciler_extracts_space_aligned_seller_buyer_header():
+    """Some invoices print SELLER and BUYER on one line with the names below."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        SELLER                          BUYER / CONSIGNEE
+        Tomriz Kimya San. Ve Tic. A.S.  Balkan Trade EOOD
+        Istanbul, Turkey                Varna, Bulgaria
+        INVOICE NO.: 200702-CY-B124
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert "Balkan Trade" not in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert "Balkan Trade EOOD" in str(parties.buyer.value)
+    assert "Tomriz" not in str(parties.buyer.value)
+
+
+def test_reconciler_extracts_messrs_as_invoice_buyer():
+    """Older invoices address the buyer as MESSRS instead of Buyer."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        SELLER: Tomriz Kimya San. Ve Tic. A.S.
+        MESSRS: Balkan Trade EOOD
+        INVOICE NO.: CI-1
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert "Tomriz Kimya" in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert "Balkan Trade EOOD" in str(parties.buyer.value)
+
+
 def test_reconciler_extracts_turkish_efatura_seller_and_buyer_blocks():
     """Turkish e-fatura OCR usually exposes seller above SAYIN and buyer below it."""
 
@@ -551,6 +649,41 @@ def test_reconciler_ignores_cmr_footer_when_rechnung_has_freight_signals():
 
     assert bundle.documents[0].document_type == DocumentType.FREIGHT_INVOICE
     assert bundle.documents[0].role == DocumentRole.SUPPORTING_TRANSPORT
+
+
+def test_reconciler_classifies_bill_of_landing_filename_as_bill_of_lading():
+    """The common Bill_of_Landing filename must not fall through to freight invoice."""
+
+    text = """
+    OCEAN VESSEL: MSC OSCAR
+    VOYAGE NUMBER: 024W
+    PORT OF LOADING: SHANGHAI
+    PORT OF DISCHARGE: VARNA
+    FREIGHT PREPAID USD 1,250.00
+    SHIPPER: ACME LTD
+    CONSIGNEE: BALKAN POLYMERS AD
+    CONTAINER NO: ABCD1234567
+    """
+    freight_named = DocumentReconciler().reconcile_text(
+        text,
+        filename="ocean_freight.pdf",
+        source_type="synthetic_ocr",
+    )
+    landing_named = DocumentReconciler().reconcile_text(
+        text,
+        filename="Bill_of_Landing.pdf",
+        source_type="synthetic_ocr",
+    )
+
+    assert freight_named.documents[0].document_type == DocumentType.FREIGHT_INVOICE
+    assert landing_named.documents[0].document_type == DocumentType.BILL_OF_LADING
+    assert landing_named.documents[0].role == DocumentRole.SUPPORTING_TRANSPORT
+    assert landing_named.declaration_facts.transport.port_of_loading is not None
+    assert landing_named.declaration_facts.transport.port_of_loading.value == "SHANGHAI"
+    assert landing_named.declaration_facts.transport.port_of_discharge is not None
+    assert landing_named.declaration_facts.transport.port_of_discharge.value == "VARNA"
+    assert landing_named.declaration_facts.transport.voyage is not None
+    assert landing_named.declaration_facts.transport.voyage.value == "024W"
 
 
 def test_reconciler_extracts_invoice_header_table_number_and_date():
@@ -1430,7 +1563,7 @@ def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
     roles_by_filename = {record.filename: record.role for record in bundle.documents}
     assert roles_by_filename == {
         "selected_invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
-        "auto_detected_invoice.pdf": DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "auto_detected_invoice.pdf": DocumentRole.SUPPORTING_VALUATION,
     }
     report = DocumentValidationEngine().validate(bundle)
     assert report.status is not DocumentValidationStatus.BLOCKED
@@ -1711,6 +1844,21 @@ def test_reconcile_documents_marks_unrelated_support_documents_review_only():
             ),
             DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT, file_id=22),
             DocumentInput(filename="orange_invoice.pdf", text=BG_INVOICE_TEXT, file_id=23),
+            DocumentInput(
+                filename="unrelated_bl.pdf",
+                file_id=24,
+                text=(
+                    "BILL OF LADING\n"
+                    "Shipper: OTHER SUPPLIER GMBH\n"
+                    "Ocean vessel MSC ANYWHERE\n"
+                    "NET WEIGHT : 24750.0000 KGS\n"
+                    "GROSS WEIGHT : 25330.500 KGS\n"
+                    "990 BAGS\n"
+                ),
+                confirmed_document_type=DocumentType.BILL_OF_LADING,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+                reviewer_confirmed=True,
+            ),
         ]
     )
 
@@ -1725,6 +1873,18 @@ def test_reconcile_documents_marks_unrelated_support_documents_review_only():
         "upload:23": "rejected",
     }
     assert all(link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,) for link in support_links.values())
+
+    bl_link = next(link for link in bundle.entity_graph.links if link.source_entity_id == "upload:24")
+    assert bl_link.decision.value == "rejected"
+    assert bl_link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,)
+    net = bundle.declaration_facts.packages.net_weight
+    if net is not None:
+        assert "24750" not in str(net.value).replace(" ", "")
+        assert "unrelated_bl.pdf" not in {anchor.source_document for anchor in net.anchors}
+    vessel = bundle.declaration_facts.transport.vessel_or_vehicle
+    if vessel is not None:
+        assert "MSC" not in str(vessel.value).upper()
+        assert "unrelated_bl.pdf" not in {anchor.source_document for anchor in vessel.anchors}
 
     scoped_context = bundle.origin_supporting_context_for_primary()
     assert scoped_context.get("country_of_dispatch") is None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -41,3 +42,5 @@ class DomainFailureOutcome(BaseModel):
     source_snapshot_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     group_id: str | None = None
     affected_line_ids: list[str] = Field(default_factory=list)
+    provider: Literal["google", "openai", "anthropic", "mistral", "http"] | None = None
+    http_status: int | None = Field(default=None, ge=400, le=599)

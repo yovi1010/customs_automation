@@ -368,13 +368,22 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _env_log_content_mode() -> LogContentMode:
-    """Read the configured log-content mode with a safe fallback."""
+    """Read the configured log-content mode with a safe fallback.
 
-    raw = (os.getenv("CUSTOMS_LOG_CONTENT_MODE") or LogContentMode.DEFAULT.value).strip().lower()
-    try:
-        return LogContentMode(raw)
-    except ValueError:
-        return LogContentMode.DEFAULT
+    Local development defaults to forensic prompt logging so LLM traces are
+    visible in the log file. Production stays fail-closed unless both forensic
+    flags are set explicitly.
+    """
+
+    raw = os.getenv("CUSTOMS_LOG_CONTENT_MODE")
+    if raw:
+        try:
+            return LogContentMode(raw.strip().lower())
+        except ValueError:
+            return LogContentMode.DEFAULT
+    if resolve_deployment_environment() is DeploymentEnvironment.DEVELOPMENT:
+        return LogContentMode.LOCAL_FORENSIC_DEBUG
+    return LogContentMode.DEFAULT
 
 
 def _env_optional_int(name: str) -> int | None:
@@ -599,6 +608,22 @@ class CustomsConfig(BaseModel):
         ge=1000,
         description="Maximum total classification legal-context characters.",
     )
+    classification_heading_note_max_chars: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_HEADING_NOTE_MAX_CHARS",
+            1200,
+        ),
+        ge=100,
+        description="Maximum characters of explanatory notes rendered per 4-digit heading.",
+    )
+    classification_cn_notes_max_chars: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_CN_NOTES_MAX_CHARS",
+            6000,
+        ),
+        ge=500,
+        description="Maximum characters of heading-level CN explanatory notes added to the one-shot prompt.",
+    )
     classification_deterministic_candidate_pipeline_enabled: bool = Field(
         default_factory=lambda: _env_bool(
             "CUSTOMS_CLASSIFICATION_DETERMINISTIC_CANDIDATE_PIPELINE_ENABLED",
@@ -675,6 +700,17 @@ class CustomsConfig(BaseModel):
             default_model="gpt-5-mini",
             temperature=0.0,
             max_tokens=8192,
+        )
+    )
+
+    # Document triage (page/document family classification)
+    triage: ModelConfig = Field(
+        default_factory=lambda: _model_config_from_env(
+            prefix="TRIAGE",
+            default_provider="openai",
+            default_model="gpt-5-mini",
+            temperature=0.0,
+            max_tokens=1200,
         )
     )
 
@@ -804,7 +840,10 @@ class CustomsConfig(BaseModel):
     )
     log_content_mode: LogContentMode = Field(default_factory=_env_log_content_mode)
     local_forensic_debug_enabled: bool = Field(
-        default_factory=lambda: _env_bool("CUSTOMS_LOCAL_FORENSIC_DEBUG", False)
+        default_factory=lambda: _env_bool(
+            "CUSTOMS_LOCAL_FORENSIC_DEBUG",
+            resolve_deployment_environment() is DeploymentEnvironment.DEVELOPMENT,
+        )
     )
     safe_debug_snippet_chars: int = Field(
         default_factory=lambda: _env_int("CUSTOMS_SAFE_DEBUG_SNIPPET_CHARS", 160),
@@ -1056,6 +1095,21 @@ class CustomsConfig(BaseModel):
         ge=0.0,
         le=1.0,
     )
+    origin_preference_max_concurrency: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_ORIGIN_PREFERENCE_MAX_CONCURRENCY",
+            5,
+        ),
+        ge=1,
+        le=32,
+        description="Maximum concurrent declaration origin preference lookups.",
+    )
+    triage_page_max_concurrency: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_TRIAGE_PAGE_MAX_CONCURRENCY", 4),
+        ge=1,
+        le=16,
+        description="Maximum concurrent per-page document triage LLM/classifier calls.",
+    )
     ocr_queue_max_concurrency: int = Field(
         default_factory=lambda: _env_int("CUSTOMS_OCR_QUEUE_MAX_CONCURRENCY", 3),
         ge=1,
@@ -1262,6 +1316,15 @@ def get_origin_config() -> ModelConfig:
 def get_valuation_config() -> ModelConfig:
     """Get valuation model config."""
     return get_config().valuation
+
+
+def get_triage_config() -> ModelConfig:
+    """Get document-triage model config.
+
+    Task-specific ``CUSTOMS_TRIAGE_*`` overrides win; otherwise the accessor
+    falls back to the general ``CUSTOMS_LLM_*`` model configuration.
+    """
+    return get_config().triage
 
 
 def get_ecb_config() -> ECBConfig:

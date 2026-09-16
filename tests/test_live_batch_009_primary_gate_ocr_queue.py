@@ -29,7 +29,7 @@ from customs_assistant.batch.document_intelligence import (
 )
 from customs_assistant.batch.ocr import OcrResult
 from customs_assistant.batch.ocr_quality import OcrPageResult
-from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
+from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest, OcrTerminalFailureError
 from customs_assistant.batch.sse_events import (
     OcrExecutionStatus,
     OcrFileExecutionState,
@@ -214,7 +214,9 @@ def test_bounded_queue_exposes_retry_and_timeout_terminal_state() -> None:
             ]
         )
         assert await futures[1] == "recovered"
-        assert await futures[2] == ""
+        with pytest.raises(OcrTerminalFailureError) as timed_out:
+            await futures[2]
+        assert timed_out.value.timed_out is True
         assert (1, OcrExecutionStatus.RETRYING, 1) in transitions
         assert transitions[-1] == (2, OcrExecutionStatus.TIMED_OUT, 2)
         await queue.shutdown()
@@ -534,7 +536,9 @@ def test_queue_timeout_cancels_shared_provider_and_retry_starts_fresh_call(
                 )
             ]
         )[file_id]
-        assert await future == ""
+        with pytest.raises(OcrTerminalFailureError) as timed_out:
+            await future
+        assert timed_out.value.timed_out is True
         await asyncio.sleep(0)
         assert not app_main._ocr_content_inflight
         await queue.shutdown()
@@ -543,6 +547,27 @@ def test_queue_timeout_cancels_shared_provider_and_retry_starts_fresh_call(
     assert calls == 2
     assert cancellations == 2
     assert states[-1].status == OcrExecutionStatus.TIMED_OUT
+
+
+def test_ocr_terminal_failure_caches_review_text_not_empty_document() -> None:
+    """Queue exceptions must populate the OCR failure cache, not empty OCR text."""
+
+    import app.main as app_main
+
+    file_id = 88051
+    row = _row(file_id, primary=True)
+    app_main._ocr_cache.pop(file_id, None)
+    app_main._ocr_failure_text_cache.pop(file_id, None)
+
+    async def scenario() -> None:
+        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        future.set_exception(OcrTerminalFailureError("timeout", timed_out=True))
+        app_main._finalize_ocr_batch_file_task(file_id, row, "ticket-009", future)
+
+    asyncio.run(scenario())
+    assert file_id not in app_main._ocr_cache
+    assert file_id in app_main._ocr_failure_text_cache
+    assert app_main._ocr_failure_text_cache[file_id].strip()
 
 
 def test_ocr_loader_uses_one_event_channel_without_periodic_polling() -> None:

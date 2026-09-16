@@ -12,6 +12,7 @@ from customs_assistant.batch.trade_dates import (
     TradeDocumentDateStatus,
     parse_trade_document_date,
 )
+from customs_assistant.core.countries import normalize_country_code as canonical_country_code
 
 if TYPE_CHECKING:
     from customs_assistant.core.models import CustomsMetadataValue
@@ -355,8 +356,9 @@ _COUNTRY_ALIASES: dict[str, str] = {
     "slovakia": "SK",
     "tr": "TR",
     "tur": "TR",
-    "turkey": "TR",
-    "türkiye": "TR",
+        "turkey": "TR",
+        "türkiye": "TR",
+        "turkiye": "TR",
     "us": "US",
     "usa": "US",
     "united states": "US",
@@ -507,7 +509,7 @@ def normalize_country_code(value: str) -> str | None:
     """
 
     normalized = re.sub(r"[\s._/-]+", " ", value).strip(" ,.;:()").casefold()
-    return _COUNTRY_ALIASES.get(normalized)
+    return canonical_country_code(value) or _COUNTRY_ALIASES.get(normalized)
 
 
 def normalize_currency_code(value: str) -> str | None:
@@ -557,6 +559,9 @@ _PARTY_ROLE_WORDS = {
     "seller",
     "shipper",
     "supplier",
+    "alacak",
+    "alici",
+    "gonderen",
     "доставчик",
     "износител",
     "купувач",
@@ -564,6 +569,7 @@ _PARTY_ROLE_WORDS = {
     "продавач",
 }
 _PARTY_SUFFIX_WORDS = {
+    "anonim",
     "as",
     "co",
     "company",
@@ -581,6 +587,9 @@ _PARTY_SUFFIX_WORDS = {
     "plc",
     "sa",
     "san",
+    "sanayi",
+    "sirket",
+    "sirketi",
     "sti",
     "tic",
     "ticaret",
@@ -589,28 +598,51 @@ _PARTY_SUFFIX_WORDS = {
 _PARTY_ADDRESS_WORDS = {
     "address",
     "bagcilar",
+    "blok",
     "blvd",
     "bul",
     "bulgaria",
+    "buyukdere",
     "cad",
+    "cadde",
+    "center",
     "city",
     "country",
     "fl",
+    "fulya",
     "haskovo",
+    "ic",
     "istanbul",
     "kapi",
     "mah",
     "mahm",
     "mh",
     "no",
+    "plaza",
     "road",
+    "sisli",
     "sofia",
     "str",
     "street",
     "tasocagi",
+    "torun",
     "turkey",
+    "turkiye",
     "yolu",
 }
+_PARTY_FORM_TITLE_WORDS = {
+    "cmr",
+    "consignment",
+    "hamule",
+    "note",
+    "senedi",
+    "uluslararasi",
+}
+_PARTY_FORM_TAIL_RE = re.compile(
+    r"\b(?:uluslararas[ıi]\s+hamule\s+senedi|international\s+consignment\s+note|"
+    r"lettre\s+de\s+voiture)\b.*$",
+    re.IGNORECASE,
+)
 
 
 def normalize_party_identity(value: CustomsMetadataValue) -> str:
@@ -638,13 +670,19 @@ def normalize_party_identity(value: CustomsMetadataValue) -> str:
             }
         )
     )
+    folded = _PARTY_FORM_TAIL_RE.sub("", folded)
     lowered = folded.casefold()
+    raw_tokens = re.findall(r"[a-zа-я0-9]{2,}", lowered)
+    # Strip leading role labels ("Seller Plasmar") but keep role words inside a
+    # legal name ("Synthetic Seller Ltd" must not collapse to "SYNTHETIC").
+    while raw_tokens and raw_tokens[0] in _PARTY_ROLE_WORDS:
+        raw_tokens = raw_tokens[1:]
     tokens = [
         token
-        for token in re.findall(r"[a-zа-я0-9]{2,}", lowered)
-        if token not in _PARTY_ROLE_WORDS
-        and token not in _PARTY_SUFFIX_WORDS
+        for token in raw_tokens
+        if token not in _PARTY_SUFFIX_WORDS
         and token not in _PARTY_ADDRESS_WORDS
+        and token not in _PARTY_FORM_TITLE_WORDS
         and not token.isdigit()
     ]
     if tokens:
@@ -687,7 +725,13 @@ def party_identities_match(
     larger = right_tokens if smaller is left_tokens else left_tokens
     if not smaller.issubset(larger):
         return False
-    return len(smaller) >= 2
+    if len(smaller) >= 2:
+        return True
+    token = next(iter(smaller))
+    if len(token) < 5:
+        return False
+    larger_name = left_name if larger is left_tokens else right_name
+    return token == larger_name.split()[0]
 
 
 def _party_identifier(value: CustomsMetadataValue) -> str:
@@ -866,7 +910,7 @@ def _is_date_field(field_key: str) -> bool:
 def _is_country_field(field_key: str) -> bool:
     """Return whether a field should use country-code normalization."""
 
-    return "country" in field_key
+    return "country" in field_key or field_key == "origin.claimed_origin"
 
 
 def _is_currency_field(field_key: str) -> bool:

@@ -304,3 +304,96 @@ def test_normalize_declaration_lines_attaches_classification_evidence_profile() 
         "pipe grade",
     }
     assert profile.finished_article_indicators == []
+
+
+def test_single_eligible_document_hs_code_promotes_to_line_source_code() -> None:
+    invoice = "commercial_invoice.pdf"
+    certificate = "certificat_origin.pdf"
+    fact_bundle = DeclarationFactBundle(
+        goods=GoodsDeclarationFacts(
+            lines=[
+                DeclarationGoodsLine(
+                    line_id="goods-001",
+                    description=_fact("goods.description", "HDPE resin", document=invoice),
+                    quantity=_fact("goods.quantity", "23.375", document=invoice),
+                    unit=_fact("goods.unit", "MT", document=invoice),
+                    value=_fact("goods.value", "25712.50", document=invoice),
+                    currency=_fact("goods.currency", "EUR", document=invoice),
+                    source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                )
+            ]
+        ),
+        alternatives=[
+            _fact(
+                "goods.document_hs_code",
+                "39012090",
+                document=certificate,
+                excerpt="HS-No 39012090",
+            )
+        ],
+    )
+
+    result = normalize_declaration_lines(
+        fact_bundle,
+        source_document_types={
+            invoice: DocumentType.COMMERCIAL_INVOICE,
+            certificate: DocumentType.CERTIFICATE_OF_ORIGIN,
+        },
+    )
+
+    line = result.lines[0]
+    assert line.hs_code == "39012090"
+    assert line.classification_evidence is not None
+    assert {
+        code.normalized_code
+        for code in line.classification_evidence.document_hs_codes
+    } == {"39012090"}
+
+
+def test_review_only_or_conflicting_document_codes_do_not_promote_to_line_code() -> None:
+    invoice = "commercial_invoice.pdf"
+    bill_of_lading = "Bill_of_Landing.pdf"
+    certificate = "certificat_origin.pdf"
+    base_line = DeclarationGoodsLine(
+        line_id="goods-001",
+        description=_fact("goods.description", "HDPE resin", document=invoice),
+        quantity=_fact("goods.quantity", "23.375", document=invoice),
+        unit=_fact("goods.unit", "MT", document=invoice),
+        value=_fact("goods.value", "25712.50", document=invoice),
+        currency=_fact("goods.currency", "EUR", document=invoice),
+        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    review_only = normalize_declaration_lines(
+        DeclarationFactBundle(
+            goods=GoodsDeclarationFacts(lines=[base_line.model_copy(deep=True)]),
+            alternatives=[
+                _fact(
+                    "goods.document_hs_code",
+                    "39012090",
+                    document=bill_of_lading,
+                    excerpt="HS-No 39012090",
+                )
+            ],
+        ),
+        source_document_types={
+            invoice: DocumentType.COMMERCIAL_INVOICE,
+            bill_of_lading: DocumentType.BILL_OF_LADING,
+        },
+    )
+    conflicting = normalize_declaration_lines(
+        DeclarationFactBundle(
+            goods=GoodsDeclarationFacts(lines=[base_line.model_copy(deep=True)]),
+            alternatives=[
+                _fact("goods.document_hs_code", "39012090", document=certificate),
+                _fact("goods.document_hs_code", "39172190", document=certificate),
+            ],
+        ),
+        source_document_types={
+            invoice: DocumentType.COMMERCIAL_INVOICE,
+            certificate: DocumentType.CERTIFICATE_OF_ORIGIN,
+        },
+    )
+
+    assert review_only.lines[0].hs_code is None
+    assert conflicting.lines[0].hs_code is None

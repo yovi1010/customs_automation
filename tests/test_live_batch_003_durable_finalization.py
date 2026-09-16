@@ -97,6 +97,74 @@ def test_finalization_timeout_becomes_reviewable_blocker() -> None:
     assert issue.field_key == "packet.finalization.triage"
 
 
+def test_finalization_validation_block_with_bundle_initializes_snapshot() -> None:
+    """Validation blockers that keep a bundle must still create a review snapshot."""
+
+    from tests.fixtures.golden_packet_fixtures import build_blocked_golden_packet
+
+    processor = BatchProcessor()
+    reservation = processor.reserve_job(
+        owner_id="owner-1",
+        intake_idempotency_key="validation-block-key",
+        packet_input_hash="packet-hash",
+    )
+    fixture = build_blocked_golden_packet()
+
+    processor.mark_packet_finalization_blocked(
+        reservation.job_id,
+        stage=PacketFinalizationStage.VALIDATION,
+        status=PacketFinalizationStatus.FAILED,
+        safe_message=(
+            "Packet validation needs reviewer confirmation before customs "
+            "decisions can start."
+        ),
+        document_bundle=fixture.document_bundle,
+        validation_report=fixture.validation_report,
+    )
+
+    job = processor.get_job(reservation.job_id, owner_id="owner-1")
+    assert job is not None
+    assert job.status == JobStatus.BLOCKED_BEFORE_DECISION
+    assert job.document_bundle is not None
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.snapshots
+    assert job.packet_review_command_log is not None
+
+
+def test_attach_packet_artifacts_keeps_classified_bundle_before_invoice_build() -> None:
+    """Validation success must leave the classified packet on the job."""
+
+    from tests.fixtures.golden_packet_fixtures import build_blocked_golden_packet
+
+    processor = BatchProcessor()
+    reservation = processor.reserve_job(
+        owner_id="owner-1",
+        intake_idempotency_key="attach-artifacts-key",
+        packet_input_hash="packet-hash",
+    )
+    fixture = build_blocked_golden_packet()
+    assert fixture.document_bundle is not None
+
+    processor.attach_packet_artifacts(
+        reservation.job_id,
+        document_bundle=fixture.document_bundle,
+        validation_report=fixture.validation_report,
+    )
+    processor.mark_packet_finalization_blocked(
+        reservation.job_id,
+        stage=PacketFinalizationStage.INVOICE_BUILD,
+        status=PacketFinalizationStatus.FAILED,
+        safe_message="Packet invoice build could not be completed. Review the packet and retry.",
+    )
+
+    job = processor.get_job(reservation.job_id, owner_id="owner-1")
+    assert job is not None
+    assert job.document_bundle is fixture.document_bundle
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.snapshots
+    assert job.packet_finalization.stage == PacketFinalizationStage.INVOICE_BUILD
+
+
 def test_authoritative_finalization_trace_reaches_persisted_batch_job(
     monkeypatch,
     tmp_path,
@@ -529,6 +597,6 @@ def test_finalization_timeout_is_visible_on_status_route(
     assert 'data-packet-queue-issue-id="packet-finalization-timeout-triage"' in response.text
     assert 'data-packet-queue-field="packet.finalization.triage"' in response.text
     assert "vibe-empty-state-card" not in response.text
-    assert f"/batch/packet-review/{job.job_id}/surface" not in response.text
+    assert f"/batch/flow/{job.job_id}/diffs" not in response.text
     assert "Open the source-grounded review workspace" not in response.text
     assert 'hx-get="/batch/ocr/run"' not in response.text

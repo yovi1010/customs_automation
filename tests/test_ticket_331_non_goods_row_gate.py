@@ -129,7 +129,7 @@ def test_non_goods_rows_are_suppressed_and_rerouted(
     )
 
     assert [line.description for line in result.lines] == ["PVC INOVYN 267RC"]
-    assert result.lines[0].net_mass == "22.500 KGS"
+    assert result.lines[0].net_mass == "22.5 kg"
     assert result.lines[0].gross_mass == "22.840 KGS"
     assert result.lines[0].package_count == "20"
     assert result.lines[0].package_type == "BIGBAGS"

@@ -66,6 +66,8 @@ class DocumentLanguageContext(BaseModel):
     detected_languages: list[LanguageScore] = Field(default_factory=list)
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[SupportedLanguageCode] = Field(default_factory=lambda: ["en"])
+    detected_script: str = "latin"
+    unsupported_language: bool = False
 
 
 def detect_document_languages(text: str) -> DocumentLanguageContext:
@@ -89,10 +91,13 @@ def detect_document_languages(text: str) -> DocumentLanguageContext:
     threshold = config.document_language_confidence_threshold
     if len(cleaned) < 24:
         packs = normalize_language_codes([default_locale, "en"])
+        script = detect_document_script(text)
         return DocumentLanguageContext(
             detected_languages=[],
             language_confidence=0.0,
             applied_language_packs=packs,
+            detected_script=script,
+            unsupported_language=_is_unsupported_language(script, packs),
         )
 
     scores = _lingua_scores(cleaned) if HAS_LINGUA else []
@@ -134,16 +139,85 @@ def detect_document_languages(text: str) -> DocumentLanguageContext:
 
     packs.append("en")
     applied = normalize_language_codes(packs)
+    script = detect_document_script(text)
+    unsupported = _is_unsupported_language(script, applied)
     logger.debug(
-        "Document language detection applied packs=%s top_confidence=%.3f",
+        "Document language detection applied packs=%s top_confidence=%.3f script=%s unsupported=%s",
         applied,
         top_confidence,
+        script,
+        unsupported,
     )
     return DocumentLanguageContext(
         detected_languages=scores[:3],
         language_confidence=top_confidence,
         applied_language_packs=applied,
+        detected_script=script,
+        unsupported_language=unsupported,
     )
+
+
+_SCRIPT_LETTER_PATTERNS: dict[str, re.Pattern[str]] = {
+    "latin": re.compile(r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]"),
+    "cyrillic": re.compile(r"[\u0400-\u04FF]"),
+    "greek": re.compile(r"[\u0370-\u03FF]"),
+    "arabic": re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]"),
+    "cjk": re.compile(r"[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]"),
+}
+_ANY_LETTER_RE = re.compile(r"[^\W\d_]", flags=re.UNICODE)
+_SCRIPT_LANGUAGE_PACKS: dict[str, set[str]] = {
+    "latin": {"en", "de", "fr", "it", "es", "pt", "ro", "pl", "hr", "cs", "hu", "tr"},
+    "cyrillic": {"bg", "ru"},
+    "greek": {"el"},
+}
+
+
+def detect_document_script(text: str) -> str:
+    """Return the dominant writing system of OCR text.
+
+    Args:
+        text: Normalized or raw OCR text.
+
+    Returns:
+        One of ``latin``, ``cyrillic``, ``greek``, ``arabic``, ``cjk``,
+        ``mixed``, or ``other``.
+    """
+
+    counts = {name: len(pattern.findall(text)) for name, pattern in _SCRIPT_LETTER_PATTERNS.items()}
+    known_total = sum(counts.values())
+    letter_total = len(_ANY_LETTER_RE.findall(text))
+    other_count = max(0, letter_total - known_total)
+    if other_count:
+        counts["other"] = other_count
+    total = sum(counts.values())
+    if total == 0:
+        return "latin"
+    ranked = sorted(counts.items(), key=lambda item: item[1], reverse=True)
+    dominant_name, dominant_count = ranked[0]
+    significant = [name for name, count in ranked if count / total >= 0.18]
+    if any(name in {"arabic", "cjk", "other"} for name in significant):
+        if dominant_name in {"arabic", "cjk", "other"}:
+            return dominant_name
+        return "other"
+    if len(significant) >= 2 and dominant_count / total < 0.72:
+        return "mixed"
+    return dominant_name
+
+
+def _is_unsupported_language(script: str, applied_packs: list[str]) -> bool:
+    """Return whether script/packs cannot support deterministic family matching."""
+
+    packs = set(applied_packs)
+    if script in {"arabic", "cjk", "other"}:
+        return True
+    supported_for_script = _SCRIPT_LANGUAGE_PACKS.get(script, set())
+    if script == "mixed":
+        known_packs = set().union(*_SCRIPT_LANGUAGE_PACKS.values())
+        return not (packs & known_packs)
+    if supported_for_script and not (packs & supported_for_script):
+        return True
+    non_english = packs - {"en"}
+    return script != "latin" and not non_english
 
 
 def _should_apply_language_hint(

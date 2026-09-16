@@ -4,67 +4,69 @@
       {
         "line_id": "decl-line-001",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
           "decl-line-001:cascade_blocker:1",
-          "taric_duty"
+          "taric.applicability"
         ],
         "status": "requires_input"
       },
       {
         "line_id": "decl-line-002",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
           "decl-line-002:cascade_blocker:1",
-          "taric_duty"
+          "taric.applicability"
         ],
         "status": "requires_input"
       },
       {
         "line_id": "decl-line-003",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
           "decl-line-003:cascade_blocker:1",
-          "taric_duty"
+          "taric.applicability"
         ],
         "status": "requires_input"
       },
       {
         "line_id": "decl-line-004",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
           "decl-line-004:cascade_blocker:1",
-          "taric_duty"
+          "taric.applicability"
         ],
         "status": "requires_input"
       },
       {
         "line_id": "decl-line-005",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
           "decl-line-005:cascade_blocker:1",
-          "taric_duty"
+          "taric.applicability"
         ],
         "status": "requires_input"
       }
     ],
-    "validation": []
+    "validation": [
+      {
+        "document": "SET_7_synthetic_packet.pdf#pages=1",
+        "field_key": "package.net_weight",
+        "issue_id": "packet_consistency:single_source:package.net_weight",
+        "severity": "info"
+      }
+    ]
   },
   "canonical_readiness": {
     "dimensions": {
       "bg415a_mapping": "not_checked",
       "classification": "needs_review",
       "declaration_lines": "blocked",
-      "duty": "ready",
+      "duty": "blocked",
       "external_business_rules": "not_checked",
       "extraction": "ready",
       "origin": "needs_review",
@@ -112,12 +114,19 @@
       "completeness.decl-line-005.valuation.action.decl-line-005:cascade_blocker:1",
       "completeness.decl-line-005.valuation.approval",
       "completeness.shipment.shipment.valuation",
+      "duty.decl-line-001.manual_required",
+      "duty.decl-line-002.manual_required",
+      "duty.decl-line-003.manual_required",
+      "duty.decl-line-004.manual_required",
+      "duty.decl-line-005.manual_required",
       "filing.origin.decl-line-001.0",
       "filing.origin.decl-line-002.0",
       "filing.origin.decl-line-003.0",
       "filing.origin.decl-line-004.0",
       "filing.origin.decl-line-005.0",
+      "packet_consistency:single_source:package.net_weight",
       "document_checklist_ambiguous:technical_sheet",
+      "packet_consistency:single_source:package.net_weight",
       "filing.taric_ntm.decl-line-001.0",
       "filing.taric_ntm.decl-line-002.0",
       "filing.taric_ntm.decl-line-003.0",
@@ -130,19 +139,14 @@
       "taric_enrichment:missing:effective_date:decl-line-005",
       "filing.valuation.decl-line-001.0",
       "filing.valuation.decl-line-001.1",
-      "filing.valuation.decl-line-001.2",
       "filing.valuation.decl-line-002.0",
       "filing.valuation.decl-line-002.1",
-      "filing.valuation.decl-line-002.2",
       "filing.valuation.decl-line-003.0",
       "filing.valuation.decl-line-003.1",
-      "filing.valuation.decl-line-003.2",
       "filing.valuation.decl-line-004.0",
       "filing.valuation.decl-line-004.1",
-      "filing.valuation.decl-line-004.2",
       "filing.valuation.decl-line-005.0",
-      "filing.valuation.decl-line-005.1",
-      "filing.valuation.decl-line-005.2"
+      "filing.valuation.decl-line-005.1"
     ],
     "status": "blocked"
   },
@@ -265,10 +269,10 @@
       "customs_value_currency": "USD",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "0.00",
+      "duty_amount": null,
       "duty_currency": "USD",
-      "duty_rate_percent": "0",
-      "duty_state": "confirmed",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-001",
       "origin_country_code": "MX",
       "origin_state": "requires_input",
@@ -280,10 +284,10 @@
       "customs_value_currency": "USD",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "0.00",
+      "duty_amount": null,
       "duty_currency": "USD",
-      "duty_rate_percent": "0",
-      "duty_state": "confirmed",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-002",
       "origin_country_code": "MX",
       "origin_state": "requires_input",
@@ -295,10 +299,10 @@
       "customs_value_currency": "USD",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "0.00",
+      "duty_amount": null,
       "duty_currency": "USD",
-      "duty_rate_percent": "0",
-      "duty_state": "confirmed",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-003",
       "origin_country_code": "MX",
       "origin_state": "requires_input",
@@ -310,10 +314,10 @@
       "customs_value_currency": "USD",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "0.00",
+      "duty_amount": null,
       "duty_currency": "USD",
-      "duty_rate_percent": "0",
-      "duty_state": "confirmed",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-004",
       "origin_country_code": "MX",
       "origin_state": "requires_input",
@@ -325,10 +329,10 @@
       "customs_value_currency": "USD",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "0.00",
+      "duty_amount": null,
       "duty_currency": "USD",
-      "duty_rate_percent": "0",
-      "duty_state": "confirmed",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-005",
       "origin_country_code": "MX",
       "origin_state": "requires_input",
@@ -625,7 +629,7 @@
   "job_status": "complete",
   "normalized_declaration_lines": [
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "USD",
       "description": "EPS grade A",
       "hs_code": "3903110000",
@@ -634,10 +638,10 @@
       "quantity": 10000.0,
       "source_line_id": "goods-001",
       "unit": "KG",
-      "value": "10048.0 USD"
+      "value": "10048.0"
     },
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "USD",
       "description": "EPS grade B",
       "hs_code": "3903110000",
@@ -646,10 +650,10 @@
       "quantity": 10000.0,
       "source_line_id": "goods-002",
       "unit": "KG",
-      "value": "10048.0 USD"
+      "value": "10048.0"
     },
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "USD",
       "description": "EPS grade C",
       "hs_code": "3903110000",
@@ -658,10 +662,10 @@
       "quantity": 10000.0,
       "source_line_id": "goods-003",
       "unit": "KG",
-      "value": "10048.0 USD"
+      "value": "10048.0"
     },
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "USD",
       "description": "EPS grade D",
       "hs_code": "3903110000",
@@ -670,10 +674,10 @@
       "quantity": 10000.0,
       "source_line_id": "goods-004",
       "unit": "KG",
-      "value": "10048.0 USD"
+      "value": "10048.0"
     },
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "USD",
       "description": "EPS grade E",
       "hs_code": "3903110000",
@@ -682,7 +686,7 @@
       "quantity": 10000.0,
       "source_line_id": "goods-005",
       "unit": "KG",
-      "value": "10048.0 USD"
+      "value": "10048.0"
     }
   ],
   "origin_result": [
@@ -1144,19 +1148,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "19652.18",
-          "duty_amount": "0.00",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "19652.18"
+          "total_landed_cost": null
         },
         "description": "EPS grade A",
-        "duty_amount": "0.00",
+        "duty_amount": null,
         "duty_rate": "0",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": null,
         "finality": "final",
         "line_id": "decl-line-001",
@@ -1185,19 +1189,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "19652.18",
-          "duty_amount": "0.00",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "19652.18"
+          "total_landed_cost": null
         },
         "description": "EPS grade B",
-        "duty_amount": "0.00",
+        "duty_amount": null,
         "duty_rate": "0",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": null,
         "finality": "final",
         "line_id": "decl-line-002",
@@ -1226,19 +1230,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "19652.18",
-          "duty_amount": "0.00",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "19652.18"
+          "total_landed_cost": null
         },
         "description": "EPS grade C",
-        "duty_amount": "0.00",
+        "duty_amount": null,
         "duty_rate": "0",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": null,
         "finality": "final",
         "line_id": "decl-line-003",
@@ -1267,19 +1271,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "19652.18",
-          "duty_amount": "0.00",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "19652.18"
+          "total_landed_cost": null
         },
         "description": "EPS grade D",
-        "duty_amount": "0.00",
+        "duty_amount": null,
         "duty_rate": "0",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": null,
         "finality": "final",
         "line_id": "decl-line-004",
@@ -1308,19 +1312,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "19652.18",
-          "duty_amount": "0.00",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "19652.18"
+          "total_landed_cost": null
         },
         "description": "EPS grade E",
-        "duty_amount": "0.00",
+        "duty_amount": null,
         "duty_rate": "0",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": null,
         "finality": "final",
         "line_id": "decl-line-005",
@@ -1404,10 +1408,10 @@
     "shipment_id": "docbundle-85dc9aca9271",
     "total_customs_value_declaration_currency": "98260.90",
     "total_customs_value_eur": "50240.00",
-    "total_duty_amount_declaration_currency": "0.00",
-    "total_duty_amount_eur": "0.00",
-    "total_landed_cost_declaration_currency": "98260.90",
-    "total_landed_cost_eur": "50240.00"
+    "total_duty_amount_declaration_currency": null,
+    "total_duty_amount_eur": null,
+    "total_landed_cost_declaration_currency": null,
+    "total_landed_cost_eur": null
   },
   "workflow": {
     "allowed_actions": [],
@@ -1436,8 +1440,7 @@
       "confirm_origin": [
         "approved_handoff.line_not_in_snapshot",
         "approved_handoff.not_available",
-        "approved_handoff.snapshot_not_approved",
-        "origin.not_ready"
+        "approved_handoff.snapshot_not_approved"
       ],
       "confirm_valuation": [
         "approved_handoff.line_not_in_snapshot",

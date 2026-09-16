@@ -227,7 +227,7 @@ def test_certificate_hs_is_corroborating_candidate_not_approved_classification()
         document_links=bundle.document_links,
     )
 
-    assert result.lines[0].hs_code is None
+    assert result.lines[0].hs_code == "280920"  # Preserve the document candidate, not filing approval.
     evidence = result.lines[0].classification_evidence
     assert evidence is not None
     assert [(code.normalized_code, code.evidence_strength) for code in evidence.document_hs_codes] == [

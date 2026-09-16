@@ -23,6 +23,7 @@ _ISSUE_CATEGORY_BY_CODE: dict[str, str] = {
     "missing_primary_goods_invoice": "missing_primary",
     "multiple_primary_goods_invoices": "multiple_primary",
     "invalid_primary_type": "invalid_primary",
+    "invalid_primary_selection": "primary_selection",
     "invoice_line_coverage_incomplete": "line_extraction",
     "invoice_line_extraction_failed": "line_extraction",
     "invoice_line_extraction_not_checked": "line_extraction",

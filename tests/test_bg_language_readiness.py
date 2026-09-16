@@ -9,6 +9,7 @@ import json
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -221,9 +222,15 @@ def test_classifier_replaces_english_json_clarification_in_bulgarian_mode() -> N
 
 
 @pytest.mark.asyncio
-async def test_classifier_regulatory_warning_lookup_receives_bulgarian_language() -> None:
+async def test_classifier_regulatory_warning_lookup_receives_bulgarian_language(monkeypatch) -> None:
     """Classification enrichment should pass item.language into TARIC warnings."""
 
+    async def compared_result(item, result, **kwargs):
+        return result
+
+    monkeypatch.setattr(
+        "customs_assistant.classification.evidence_comparison.compare_candidates", compared_result,
+    )
     provider = MagicMock()
     provider.generate = AsyncMock(
         return_value=json.dumps(
@@ -240,13 +247,22 @@ async def test_classifier_regulatory_warning_lookup_receives_bulgarian_language(
     )
     classifier = _classifier()
     classifier.llm = provider
+    classifier._apply_deterministic_candidate_pipeline = AsyncMock(side_effect=compared_result)
     classifier.context_engine.get_classification_context = AsyncMock(return_value="")
     classifier.bti_search.search_by_code = MagicMock(return_value=[])
     classifier.ecj_search.search = AsyncMock(return_value=[])
     classifier.duty_service.check_declarable = AsyncMock(return_value=True)
+    classifier.duty_service.check_declarable_status = AsyncMock(
+        return_value=SimpleNamespace(
+            is_declarable=True,
+            degraded=False,
+            status="available",
+            warning_code=None,
+        )
+    )
     classifier.duty_service.get_regulatory_warnings = MagicMock(return_value=[])
 
-    await classifier.classify(
+    result = await classifier.classify(
         Item(
             description="Дървена маса за трапезария",
             country_of_origin="CN",
@@ -254,6 +270,7 @@ async def test_classifier_regulatory_warning_lookup_receives_bulgarian_language(
         )
     )
 
+    assert not result.needs_clarification
     classifier.duty_service.get_regulatory_warnings.assert_called_once_with(
         "9403601090",
         "CN",

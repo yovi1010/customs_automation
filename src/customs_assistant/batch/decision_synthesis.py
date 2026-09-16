@@ -1015,11 +1015,19 @@ def _regulatory_summary(
     item: ProcessedLineItem | None,
     taric: DeclarationTaricEnrichment | None,
 ) -> str:
-    if taric and taric.regulatory_summary:
+    if taric is None:
+        return "TARIC/NTM checks not run."
+    if taric.regulatory_summary:
         return taric.regulatory_summary
+    not_checked = (
+        taric.discovery_status == "not_checked"
+        or taric.applicability_status == "not_checked"
+    )
+    if not_checked and not taric.review_actions:
+        return "TARIC/NTM checks not run."
     if item and item.regulatory_warnings:
         return " ".join(item.regulatory_warnings)
-    if taric and taric.review_actions:
+    if taric.review_actions:
         return "TARIC regulatory review actions are open."
     return "No regulatory blockers identified."
 

@@ -325,6 +325,16 @@ class ClassificationDecisionEngine:
             for numeric_fact in _numeric_facts(text, source=source):
                 numeric_facts.append(numeric_fact)
 
+        for fact in item.product_profile.facts:
+            if fact.admissibility != "included":
+                continue
+            facts.setdefault(fact.field, fact.value.casefold())
+            fact_sources.setdefault(fact.field, fact.reference)
+            for key, value in _facts_from_text(fact.value).items():
+                facts.setdefault(key, value)
+                fact_sources.setdefault(key, fact.reference)
+            numeric_facts.extend(_numeric_facts(fact.value, source=fact.reference))
+
         if item.material:
             facts.setdefault("material", item.material.casefold())
             fact_sources.setdefault("material", "material")
@@ -418,6 +428,27 @@ class ClassificationDecisionEngine:
                 high_confidence_allowed=chapter39_outcome.high_confidence_allowed,
             )
 
+        if fact_set.facts.get("soap_presentation") == "noodles" and _digits(selected_code or "").startswith("34011"):
+            reason = (
+                "The selected 34011 branch requires its parent presentation conditions. "
+                "A noodles description does not establish bars, cakes, moulded pieces or impregnated supports."
+            )
+            return CandidateSelectionDecision(
+                selected_code=selected_code,
+                needs_clarification=True,
+                clarification_need=ClarificationNeed(
+                    missing_attributes=["physical presentation of soap"],
+                    question=("Please confirm the physical form: flakes, wafers, granules, powder or another form, "
+                              "and provide a specification or photograph to compare the 340120 subheadings."),
+                    reason=reason,
+                ),
+                confidence_cap="medium",
+                validation_results=validation_results,
+                blocking_rule_reasons=[reason],
+                rule_notes=[reason],
+                high_confidence_allowed=False,
+            )
+
         schema_missing = self._schema_missing_attributes(fact_set, effective_candidates) if len(effective_candidates) > 1 else []
         blockers = _missing_decisive_attributes(fact_set, effective_candidates)
         if blockers:
@@ -428,6 +459,22 @@ class ClassificationDecisionEngine:
                     missing_attributes=blockers,
                     question=_clarification_question(blockers),
                     reason="Official sibling candidates require additional decisive product facts.",
+                ),
+                confidence_cap="medium",
+                validation_results=validation_results,
+                schema_missing_attributes=schema_missing,
+                high_confidence_allowed=False,
+            )
+
+        if validation_results and all(result.fact_matches == 0 and result.numeric_matches == 0 for result in validation_results):
+            missing = schema_missing or ["decisive product characteristics"]
+            return CandidateSelectionDecision(
+                selected_code=selected_code,
+                needs_clarification=True,
+                clarification_need=ClarificationNeed(
+                    missing_attributes=missing,
+                    question=_clarification_question(missing),
+                    reason="No candidate has supporting product facts; an Other code is not evidence of fit.",
                 ),
                 confidence_cap="medium",
                 validation_results=validation_results,
@@ -579,6 +626,8 @@ def candidate_validation_summary(
 
     return {
         "selected_code": decision.selected_code,
+        "original_code": decision.original_code,
+        "proposed_code": decision.proposed_code,
         "decision": "clarification_required" if decision.needs_clarification else "selected",
         "confidence_cap": decision.confidence_cap,
         "high_confidence_allowed": decision.high_confidence_allowed,
@@ -635,6 +684,9 @@ def _facts_from_text(text: str) -> dict[str, str]:
     normalized = _normalize_text(text)
     tokens = _canonical_tokens(normalized)
     facts: dict[str, str] = {}
+
+    if re.search(r"\bsoap\s+noodles?\b", normalized):
+        facts["soap_presentation"] = "noodles"
 
     if "used" in tokens:
         facts["condition"] = "used"

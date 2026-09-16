@@ -14,6 +14,7 @@ from customs_assistant.batch.document_intelligence import (
     GoodsDeclarationFacts,
     IncotermDeclarationFacts,
     InvoiceDeclarationFacts,
+    PackageDeclarationFacts,
 )
 
 
@@ -58,6 +59,7 @@ def _line(
     unit: str | None = "MT",
     value: str | None = "100.00 EUR",
     currency: str | None = "EUR",
+    package_count: str | None = None,
 ) -> DeclarationGoodsLine:
     """Build one synthetic goods row."""
 
@@ -97,6 +99,17 @@ def _line(
                 row_number=row_number,
             )
             if currency is not None
+            else None
+        ),
+        package_count=(
+            _fact(
+                "goods.package_count",
+                package_count,
+                source_document=source_document,
+                row_number=row_number,
+                category=DeclarationFactCategory.PACKAGE,
+            )
+            if package_count is not None
             else None
         ),
         source_document_type=document_type,
@@ -759,3 +772,68 @@ def test_single_document_level_hs_code_propagates_to_all_invoice_rows() -> None:
         assert {
             code.normalized_code for code in line.classification_evidence.document_hs_codes
         } == {"3903110000"}
+
+
+def test_multi_line_invoice_does_not_copy_packing_list_shipment_totals() -> None:
+    """Packing-list consignment totals stay off distinct invoice goods rows."""
+
+    packing = "packing_list.pdf"
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "invoice-line-001",
+                        "PHOSPHORIC ACID 85% FOOD GRADE 13.3MT/380DRUMS",
+                        quantity="13.3",
+                        unit="MT",
+                        value="10773.00 USD",
+                        currency="USD",
+                        package_count="380",
+                    ),
+                    _line(
+                        "invoice-line-002",
+                        "PHOSPHORIC ACID 85% FOOD GRADE 39.6MT/24 IBC DRUMS",
+                        row_number=2,
+                        quantity="39.6",
+                        unit="MT",
+                        value="31086.00 USD",
+                        currency="USD",
+                        package_count="24",
+                    ),
+                ]
+            ),
+            packages=PackageDeclarationFacts(
+                package_count=_fact(
+                    "package.package_count",
+                    "404",
+                    source_document=packing,
+                    category=DeclarationFactCategory.PACKAGE,
+                ),
+                net_weight=_fact(
+                    "package.net_weight",
+                    "52900.00 KGS",
+                    source_document=packing,
+                    category=DeclarationFactCategory.PACKAGE,
+                ),
+                gross_weight=_fact(
+                    "package.gross_weight",
+                    "54838.00 KGS",
+                    source_document=packing,
+                    category=DeclarationFactCategory.PACKAGE,
+                ),
+            ),
+        ),
+        source_document_types={
+            "commercial_invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+            packing: DocumentType.PACKING_LIST,
+        },
+        primary_goods_document="commercial_invoice.pdf",
+    )
+
+    assert [line.package_count for line in result.lines] == ["380", "24"]
+    assert [line.net_mass for line in result.lines] == ["13300 kg", "39600 kg"]
+    assert [line.gross_mass for line in result.lines] == [None, None]
+    assert all(line.package_count != "404" for line in result.lines)
+    assert all("52900" not in (line.net_mass or "") for line in result.lines)
+    assert all("54838" not in (line.gross_mass or "") for line in result.lines)

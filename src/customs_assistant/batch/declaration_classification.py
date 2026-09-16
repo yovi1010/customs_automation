@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import unicodedata
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
@@ -15,28 +16,41 @@ from pydantic import BaseModel, Field, model_validator
 from customs_assistant.batch.declaration_lines import (
     classification_eligible_line_hs_code,
     document_code_may_support_classification,
+    goods_identity_requires_review,
 )
 from customs_assistant.classification.attribute_schema import (
     AttributeRequirement,
     AttributeSchemaRegistry,
 )
 from customs_assistant.classification.classifier import TARICClassifier
+from customs_assistant.classification.decision_models import CandidateValidationResult
+from customs_assistant.classification.evidence_comparison import identity
+from customs_assistant.core.classification_evidence import (
+    DocumentCode,
+    DocumentCoverage,
+    EvidenceComparison,
+    ProductFact,
+    ProductProfile,
+)
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, EvidenceProvenance, Item
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from customs_assistant.batch.declaration_line_grouping import DeclarationClassificationCandidateGroup
     from customs_assistant.batch.declaration_lines import (
         ClassificationEvidenceProfile,
         NormalizedDeclarationLine,
     )
+    from customs_assistant.batch.document_intelligence.models import DocumentBundle
+    from customs_assistant.batch.models import BatchJob
 
 
 logger = logging.getLogger(__name__)
+
+SIBLING_CONTEXT_MAX_LINES = 12
+SIBLING_CONTEXT_MAX_DESCRIPTION_CHARS = 80
 
 
 class DeclarationClassificationDecisionStatus(StrEnum):
@@ -46,6 +60,48 @@ class DeclarationClassificationDecisionStatus(StrEnum):
     APPROVED = "approved"
     NEEDS_INFO = "needs_info"
     REJECTED = "rejected"
+
+
+def synchronize_manual_classification(job: "BatchJob", *, item_index: int) -> None:
+    """Synchronize an audited manual selection without granting legal approval.
+
+    Called inside the existing item-save transaction. Original model comparisons
+    remain historical evidence, never explanations for a different manual code.
+    """
+    item = job.items[item_index]
+    override = next((record for record in reversed(item.valuation_override_records)
+                     if record.field_path == "taric_code"), None)
+    if override is None or override.new_value != item.taric_code:
+        return
+    explanation = f"Reviewer selected {item.taric_code}. The earlier model comparison does not validate this manual selection."
+    item.classification_reasoning = explanation
+    item.confidence_reasoning = explanation
+    item.taric_description = None
+    item.reviewer_candidate_code = item.taric_code
+    item.reviewer_candidate_reasoning = explanation
+    for workbench in job.declaration_classification_workbenches:
+        if not item.line_id or workbench.line_id != item.line_id:
+            continue
+        evidence = workbench.candidate_comparison.evidence_comparison
+        if evidence is not None:
+            item.taric_description = next((candidate.description for candidate in evidence.official_candidates
+                                           if candidate.code == item.taric_code), None)
+        if (workbench.decision.selected_taric_code == item.taric_code
+                and workbench.decision.status == DeclarationClassificationDecisionStatus.APPROVED):
+            continue
+        workbench.decision = DeclarationClassificationDecision(
+            status=DeclarationClassificationDecisionStatus.NEEDS_INFO,
+            selected_taric_code=item.taric_code, reviewer=override.reviewer_identity,
+            notes=explanation,
+        )
+        workbench.candidate_comparison.selected_code = item.taric_code
+        workbench.candidate_comparison.selected_reasoning = explanation
+        workbench.candidate_comparison.selection_decision_source = "reviewer_manual_override"
+        workbench.gir_reasoning = ""
+        workbench.confidence_reasoning = explanation
+        workbench.can_advance_to_taric_enrichment = False
+        for candidate in workbench.candidates:
+            candidate.selected = candidate.taric_code == item.taric_code
 
 
 class DeclarationClassificationCandidateSource(StrEnum):
@@ -87,6 +143,9 @@ class DocumentCodeCandidateExpansion(BaseModel):
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
 
 
+
+
+
 class ClassificationEvidenceDossierFact(BaseModel):
     """Sanitized classification fact passed to the classifier.
 
@@ -106,6 +165,7 @@ class ClassificationEvidenceDossierFact(BaseModel):
     value: str
     source_document: str = ""
     field_path: str = ""
+    page_number: int | None = None
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     shipment_match_status: str = "linked"
     source_reliability_for_field: str = "medium"
@@ -170,6 +230,15 @@ class ClassificationEvidenceDossier(BaseModel):
     candidate_codes: list[ClassificationEvidenceDossierCandidate] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
     rendered_context: str = ""
+    product_profile: ProductProfile = Field(default_factory=ProductProfile)
+
+    @model_validator(mode="after")
+    def build_product_profile(self) -> ClassificationEvidenceDossier:
+        """Keep a compact typed view alongside the legacy dossier."""
+        if not self.product_profile.facts and not self.product_profile.coverage:
+            self.product_profile = _product_profile(self)
+        return self
+
 
 
 class DeclarationDocumentCodeExpansionProvider(Protocol):
@@ -324,7 +393,14 @@ class DeclarationClassificationReviewAction(BaseModel):
 class DeclarationClassificationComparison(BaseModel):
     """Persisted explanation of selected and rejected classification candidates."""
 
+    evidence_comparison: EvidenceComparison | None = None
+
     selected_code: str | None = None
+    original_code: str | None = None
+    proposed_code: str | None = None
+    selection_decision_source: str | None = None
+    validation_notes: list[str] = Field(default_factory=list)
+    validation_evidence: list[CandidateValidationResult] = Field(default_factory=list)
     selected_reasoning: str = ""
     accepted_facts: list[str] = Field(default_factory=list)
     rejected_facts: list[str] = Field(default_factory=list)
@@ -375,6 +451,10 @@ class DeclarationClassificationWorkbench(BaseModel):
         classification_representative_line_id: Line used as the classifier item.
         classification_group_review_reasons: Reasons the product grouping needs review.
         classification_failure_code: Stable safe code for a failed group-local call.
+        classification_decision_id: Audit decision identifier of the classifier result.
+        classification_prompt_sha: SHA-256[:12] of the classifier system prompt.
+        classification_context_sha: SHA-256[:12] of the full system + user prompt
+            (legal context, dossier, item facts) sent to the model.
         source_snapshot_id: Reviewed packet snapshot used for this workbench.
         source_snapshot_sha256: Immutable hash of the reviewed packet snapshot.
         chapter_attribute_prompts: Chapter attributes reviewers should verify.
@@ -404,6 +484,9 @@ class DeclarationClassificationWorkbench(BaseModel):
     classification_representative_line_id: str | None = None
     classification_group_review_reasons: list[str] = Field(default_factory=list)
     classification_failure_code: str | None = None
+    classification_decision_id: str | None = None
+    classification_prompt_sha: str | None = None
+    classification_context_sha: str | None = None
     source_snapshot_id: str | None = None
     source_snapshot_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
@@ -432,6 +515,20 @@ class DeclarationClassificationProvider(Protocol):
         """
 
 
+def _identity_review_workbench(line: NormalizedDeclarationLine) -> DeclarationClassificationWorkbench:
+    reason = "Confirm the merchandise description from source evidence; packaging alone does not identify its contents."
+    return DeclarationClassificationWorkbench(
+        line_id=line.line_id, source_line_id=line.source_line_id,
+        description=line.description, clarification_required=True,
+        clarification_question=reason,
+        missing_classification_attributes=["goods.description"],
+        review_actions=[DeclarationClassificationReviewAction(
+            action_id="goods.identity_requires_review", label="Review product identity", reason=reason,
+        )],
+        can_advance_to_taric_enrichment=False,
+    )
+
+
 async def classify_declaration_line(
     line: NormalizedDeclarationLine,
     *,
@@ -453,6 +550,8 @@ async def classify_declaration_line(
         Declaration classification workbench state.
     """
 
+    if goods_identity_requires_review(line.description):
+        return _identity_review_workbench(line)
     provider = classifier or TARICClassifier()
     line_regulatory_context = _line_regulatory_context(line, regulatory_context)
     source_codes = _source_codes_for_line(line)
@@ -524,6 +623,8 @@ async def classify_declaration_line_groups(
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
     regulatory_context: TaricRegulatoryContext | None = None,
     language: str = "en",
+    packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
+    document_bundle: DocumentBundle | None = None,
 ) -> list[DeclarationClassificationWorkbench]:
     """Classify each product-candidate group once and distribute its result.
 
@@ -533,6 +634,9 @@ async def classify_declaration_line_groups(
         document_code_expansion_provider: Optional document-code expansion provider.
         regulatory_context: Shared date-bound legal context for product groups.
         language: Output language for classification.
+        packet_lines: All normalized lines of the packet; when supplied, a
+            capped "other goods lines" block is added to each group's dossier
+            context so the classifier sees the consignment around the line.
 
     Returns:
         Per-line workbenches in deterministic group/member order. Every member
@@ -548,6 +652,8 @@ async def classify_declaration_line_groups(
                 document_code_expansion_provider=document_code_expansion_provider,
                 regulatory_context=regulatory_context,
                 language=language,
+                packet_lines=packet_lines,
+                document_bundle=document_bundle,
             )
             for group in groups
         )
@@ -562,10 +668,14 @@ async def _classify_declaration_line_group(
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None,
     regulatory_context: TaricRegulatoryContext | None,
     language: str,
+    packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
+    document_bundle: DocumentBundle | None = None,
 ) -> list[DeclarationClassificationWorkbench]:
     representative = next(
         line for line in group.lines if line.line_id == group.representative_line_id
     )
+    if any(goods_identity_requires_review(line.description) for line in group.lines):
+        return [_identity_review_workbench(line) for line in group.lines]
     source_codes = list(
         dict.fromkeys(
             digits
@@ -597,7 +707,15 @@ async def _classify_declaration_line_group(
     dossier = build_group_classification_evidence_dossier(
         group,
         document_code_expansions=expansions,
+        packet_lines=packet_lines,
     )
+    if document_bundle is not None:
+        from customs_assistant.batch.document_intelligence.technical_recovery import add_document_coverage
+        add_linked_packet_evidence(dossier, document_bundle,
+            source_document=_first_reference_source(representative),
+            source_document_id=next((ref.source_document_id for ref in representative.document_references if ref.source_document == _first_reference_source(representative) and ref.source_document_id), None),
+            single_product=len(packet_lines or group.lines) == 1)
+        add_document_coverage(dossier.product_profile, document_bundle)
     result = await classifier.classify(
         _item_from_line(representative, language=language, dossier=dossier)
     )
@@ -706,7 +824,14 @@ def build_declaration_classification_workbench(
             )
         )
     comparison = comparison.model_copy(
-        update={"review_requirements": [action.reason for action in review_actions]},
+        update={
+            "review_requirements": [action.reason for action in review_actions],
+            "original_code": result.candidate_validation_summary.get("original_code"),
+            "proposed_code": result.candidate_validation_summary.get("proposed_code"),
+            "selection_decision_source": result.selection_decision_source,
+            "validation_notes": list(result.candidate_validation_summary.get("rule_notes", [])),
+            "validation_evidence": [CandidateValidationResult.model_validate(value) for value in result.candidate_validation_summary.get("candidates", [])],
+        },
         deep=True,
     )
     return DeclarationClassificationWorkbench(
@@ -724,6 +849,9 @@ def build_declaration_classification_workbench(
         bti_references=_bti_references(result),
         ecj_references=_ecj_references(result),
         classification_evidence_dossier=classification_evidence_dossier,
+        classification_decision_id=result.decision_id or None,
+        classification_prompt_sha=result.prompt_sha or None,
+        classification_context_sha=result.context_sha or None,
         regulatory_context=context,
         candidate_comparison=comparison,
         chapter_attribute_prompts=_chapter_attribute_prompts(selected_code),
@@ -752,11 +880,8 @@ def _candidate_comparison(
         for candidate in candidates
         if _digits(candidate.taric_code) != selected_digits
     ]
-    rejected_facts = [
-        alternative
-        for alternative in alternatives
-        if ":" in alternative and alternative.split(":", 1)[1].strip()
-    ]
+    # Candidate rejection explanations are judgments, not rejected source facts.
+    rejected_facts: list[str] = []
     selected_candidate = next(
         (candidate for candidate in candidates if _digits(candidate.taric_code) == selected_digits),
         None,
@@ -764,9 +889,8 @@ def _candidate_comparison(
     selected_reasoning = (
         selected_candidate.reasoning.strip() if selected_candidate is not None else result.reasoning.strip()
     )
-    if selected_code and selected_reasoning:
-        accepted_facts.append(f"{_digits(selected_code)}: {selected_reasoning}")
     return DeclarationClassificationComparison(
+        evidence_comparison=result.evidence_comparison,
         selected_code=selected_digits or None,
         selected_reasoning=selected_reasoning,
         accepted_facts=list(dict.fromkeys(accepted_facts)),
@@ -802,8 +926,6 @@ def _reselect_candidate_comparison(
     accepted_facts = [
         fact for fact in comparison.accepted_facts if not fact.startswith(candidate_prefixes)
     ]
-    if selected.reasoning.strip():
-        accepted_facts.append(f"{selected_digits}: {selected.reasoning.strip()}")
     alternatives = [
         f"{candidate.taric_code}: {candidate.reasoning}".rstrip(": ")
         for candidate in candidates
@@ -816,9 +938,7 @@ def _reselect_candidate_comparison(
             "accepted_facts": list(dict.fromkeys(accepted_facts)),
             "alternatives_considered": list(dict.fromkeys(alternatives)),
             "rejected_facts": [
-                alternative
-                for alternative in alternatives
-                if ":" in alternative and alternative.split(":", 1)[1].strip()
+                fact for fact in comparison.rejected_facts if not fact.startswith(candidate_prefixes)
             ],
         },
         deep=True,
@@ -921,6 +1041,14 @@ def build_classification_evidence_dossier(
     )
     if line.sku:
         _append_dossier_fact(facts, fact_seen, fact_type="sku", value=line.sku)
+    if line.supplier:
+        _append_dossier_fact(
+            facts,
+            fact_seen,
+            fact_type="supplier",
+            value=line.supplier,
+            field_path="parties.seller",
+        )
     if line.quantity is not None or line.unit:
         _append_dossier_fact(
             facts,
@@ -1044,8 +1172,19 @@ def build_group_classification_evidence_dossier(
     group: DeclarationClassificationCandidateGroup,
     *,
     document_code_expansions: list[DocumentCodeCandidateExpansion] | None = None,
+    packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
 ) -> ClassificationEvidenceDossier:
-    """Merge every member line's evidence into one group classifier dossier."""
+    """Merge every member line's evidence into one group classifier dossier.
+
+    Args:
+        group: Product-candidate group being classified.
+        document_code_expansions: Expanded candidates from document codes.
+        packet_lines: All packet lines; when supplied, a capped sibling-lines
+            block (excluding group members) is appended to the rendered context.
+
+    Returns:
+        Group dossier with deterministic rendered prompt context.
+    """
 
     facts: list[ClassificationEvidenceDossierFact] = []
     fact_seen: set[tuple[str, str, str, str]] = set()
@@ -1113,8 +1252,16 @@ def build_group_classification_evidence_dossier(
         candidate_codes=candidates,
         conflicts=list(dict.fromkeys(conflicts)),
     )
+    rendered_context = render_classification_evidence_dossier(dossier)
+    if packet_lines:
+        sibling_block = render_sibling_lines_context(
+            packet_lines,
+            exclude_line_ids=group.line_ids,
+        )
+        if sibling_block:
+            rendered_context = f"{rendered_context}\n{sibling_block}"
     return dossier.model_copy(
-        update={"rendered_context": render_classification_evidence_dossier(dossier)},
+        update={"rendered_context": rendered_context},
         deep=True,
     )
 
@@ -1134,7 +1281,11 @@ def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossie
     if source_code:
         lines.append(f"Source code: {source_code}")
 
-    fact_values = _fact_values_by_type(dossier.facts)
+    fact_values = _fact_values_by_type([f for f in dossier.facts if "classification" in f.usable_for and f.shipment_match_status == "linked"])
+    if fact_values.get("sku"):
+        lines.append("SKU / article number: " + ", ".join(dict.fromkeys(fact_values["sku"][:6])))
+    if fact_values.get("quantity"):
+        lines.append("Quantity: " + "; ".join(dict.fromkeys(fact_values["quantity"][:6])))
     if fact_values.get("summary"):
         lines.append("Classification evidence: " + "; ".join(fact_values["summary"]))
     technical = []
@@ -1175,7 +1326,6 @@ def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossie
         lines.append("Finished-article indicators: " + ", ".join(dict.fromkeys(fact_values["finished_article"][:6])))
     elif fact_values.get("primary_form"):
         lines.append("Finished-article indicators: none evidenced")
-
     document_codes = [
         _render_dossier_candidate(candidate)
         for candidate in dossier.candidate_codes
@@ -1203,17 +1353,122 @@ def _item_from_line(
     language: str,
     dossier: ClassificationEvidenceDossier | None = None,
 ) -> Item:
+    """Build the classifier ``Item`` for a declaration line.
+
+    ``material`` and ``intended_use`` are populated from the line's
+    classification evidence so the chapter pre-pass and BTI term extraction
+    (which read those fields) see the same facts as the rendered dossier.
+
+    Args:
+        line: Representative normalized declaration line.
+        language: Output language.
+        dossier: Pre-built (group) dossier; built per line when omitted. Its
+            ``rendered_context`` (including any sibling-lines block) becomes
+            ``Item.additional_context``.
+
+    Returns:
+        Item ready for ``TARICClassifier.classify``.
+    """
+
     evidence_dossier = dossier or build_classification_evidence_dossier(line)
+    rendered = evidence_dossier.rendered_context or render_classification_evidence_dossier(evidence_dossier)
+    profile = _product_profile(evidence_dossier)
+    represented = {c.source_document for c in profile.coverage}
+    profile.coverage.extend(c for c in evidence_dossier.product_profile.coverage if c.source_document not in represented)
+    evidence_dossier.product_profile = profile
+    material, intended_use = _material_and_use_from_evidence(line.classification_evidence)
+    if line.classification_evidence is not None and line.classification_evidence.shipment_match_status != "linked":
+        material, intended_use = None, None
+    candidate_codes = list(
+        dict.fromkeys(
+            digits
+            for candidate in evidence_dossier.candidate_codes
+            if "classification" in set(candidate.usable_for)
+            and len(digits := _digits(candidate.code)) >= 4
+        )
+    )
     return Item(
         description=line.description,
+        material=material,
+        intended_use=intended_use,
         country_of_origin=line.origin_country,
         taric_code=classification_eligible_line_hs_code(line),
         language=language,
-        additional_context=(
-            evidence_dossier.rendered_context
-            or render_classification_evidence_dossier(evidence_dossier)
-        ),
+        additional_context=rendered,
+        product_profile=profile,
+        candidate_codes=candidate_codes,
     )
+
+
+def _material_and_use_from_evidence(
+    evidence: ClassificationEvidenceProfile | None,
+) -> tuple[str | None, str | None]:
+    """Derive ``Item.material`` / ``Item.intended_use`` from the evidence profile."""
+
+    if evidence is None:
+        return None, None
+    material: str | None = None
+    if evidence.composition:
+        material = evidence.composition
+    elif evidence.material_family:
+        material = evidence.material_family
+        if evidence.polymer_type and evidence.polymer_type.lower() not in material.lower():
+            material = f"{material} ({evidence.polymer_type})"
+    elif evidence.polymer_type:
+        material = evidence.polymer_type
+    intended_use: str | None = None
+    if evidence.grade_or_application:
+        intended_use = evidence.grade_or_application
+    else:
+        for indicator in evidence.intended_use_indicators:
+            if indicator.value and "classification" in set(indicator.usable_for):
+                intended_use = indicator.value
+                break
+    return material, intended_use
+
+
+def render_sibling_lines_context(
+    packet_lines: Sequence[NormalizedDeclarationLine],
+    *,
+    exclude_line_ids: Iterable[str],
+    max_lines: int = SIBLING_CONTEXT_MAX_LINES,
+    max_description_chars: int = SIBLING_CONTEXT_MAX_DESCRIPTION_CHARS,
+) -> str:
+    """Render a capped, deterministic block of other goods lines on the same packet.
+
+    Sibling lines help the classifier read an ambiguous description in the
+    context of the consignment (for example spare parts next to the machine
+    they belong to). Values and prices are deliberately excluded.
+
+    Args:
+        packet_lines: All normalized lines in the packet.
+        exclude_line_ids: Line IDs of the group being classified.
+        max_lines: Maximum sibling lines rendered.
+        max_description_chars: Per-line description cap.
+
+    Returns:
+        Rendered block, or ``""`` when there are no siblings.
+    """
+
+    excluded = set(exclude_line_ids)
+    siblings = [line for line in packet_lines if line.line_id not in excluded]
+    if not siblings:
+        return ""
+    siblings.sort(key=lambda line: line.line_id)
+    rendered: list[str] = []
+    for line in siblings[:max_lines]:
+        description = " ".join(line.description.split())
+        if len(description) > max_description_chars:
+            description = description[: max_description_chars - 1].rstrip() + "…"
+        entry = f"- {description}"
+        printed_code = classification_eligible_line_hs_code(line)
+        if printed_code:
+            entry += f" (printed HS/CN: {printed_code})"
+        rendered.append(entry)
+    header = "Other goods lines on the same invoice"
+    if len(siblings) > max_lines:
+        header += f" (showing {max_lines} of {len(siblings)})"
+    return "\n".join([f"{header}:", *rendered])
 
 
 def _line_context(line: NormalizedDeclarationLine) -> str:
@@ -1233,6 +1488,15 @@ def _append_profile_facts(
             value=evidence.summary,
             shipment_match_status=evidence.shipment_match_status,
         )
+    for note in evidence.other_document_notes:
+        _append_dossier_fact(
+            facts,
+            seen,
+            fact_type="other_document",
+            value=note,
+            evidence_strength="corroborating",
+            usable_for=["classification"],
+        )
     for fact_type, value in (
         ("trade_name", evidence.trade_name),
         ("material_family", evidence.material_family),
@@ -1249,7 +1513,15 @@ def _append_profile_facts(
         ("net_weight", evidence.net_weight),
         ("gross_weight", evidence.gross_weight),
     ):
-        _append_dossier_fact(facts, seen, fact_type=fact_type, value=value)
+        references = [ref for ref in evidence.evidence_refs if fact_type in (ref.field_path or "")]
+        if not references and len({ref.source_document for ref in evidence.evidence_refs}) == 1:
+            references = evidence.evidence_refs[:1]
+        reference = references[0] if references else None
+        _append_dossier_fact(facts, seen, fact_type=fact_type, value=value,
+            source_document=reference.source_document if reference else "",
+            field_path=reference.field_path if reference else fact_type,
+            page_number=getattr(reference, "page_number", None),
+            shipment_match_status=evidence.shipment_match_status)
     if evidence.density_value is not None:
         unit = f" {evidence.density_unit}" if evidence.density_unit else ""
         _append_dossier_fact(
@@ -1290,6 +1562,7 @@ def _append_profile_facts(
                 if provenance is not None
                 else ""
             ),
+            page_number=getattr(provenance, "page_number", None),
             confidence=row.confidence,
             evidence_strength="corroborating",
             usable_for=["classification"],
@@ -1300,6 +1573,11 @@ def _append_profile_facts(
         _append_indicator_fact(facts, seen, indicator, fact_type="intended_use")
     for indicator in evidence.finished_article_indicators:
         _append_indicator_fact(facts, seen, indicator, fact_type="finished_article")
+    if evidence.shipment_match_status != "linked":
+        for fact in facts:
+            if fact.fact_type not in {"product_description", "quantity", "net_weight", "gross_weight", "packaging", "sku", "supplier"}:
+                fact.shipment_match_status = evidence.shipment_match_status
+
 
 
 def _append_indicator_fact(
@@ -1332,6 +1610,7 @@ def _append_dossier_fact(
     value: object,
     source_document: str = "",
     field_path: str = "",
+    page_number: int | None = None,
     confidence: float = 0.75,
     shipment_match_status: str = "linked",
     source_reliability_for_field: str = "medium",
@@ -1351,6 +1630,7 @@ def _append_dossier_fact(
             value=text,
             source_document=source_document,
             field_path=field_path,
+            page_number=page_number,
             confidence=confidence,
             shipment_match_status=shipment_match_status,
             source_reliability_for_field=source_reliability_for_field,
@@ -1734,6 +2014,18 @@ def _candidates_for_result(
     promoted = _promote_pvc_3904_document_guardrail(promoted, line)
     promoted = _apply_taric_child_evidence_gates(promoted, line)
     selected_after = _selected_candidate(promoted)
+    if result.evidence_comparison is not None and selected_after != selected_before:
+        # A downstream safeguard can block the reviewed recommendation, but must
+        # not attach the model's explanation to a different silently promoted code.
+        result.evidence_comparison.status = "needs_review"
+        result.evidence_comparison.failures = list(dict.fromkeys([
+            *result.evidence_comparison.failures, "deterministic_review_required",
+        ]))
+        result.needs_clarification = True
+        result.requires_final_confirmation = True
+        result.confidence = ConfidenceLevel.MEDIUM
+        result.clarification_question = "Review the candidate flagged by the deterministic classification safeguard."
+        return candidates
     logger.info(
         "classification.selected_candidate_after_promotion line_id=%s code=%s",
         line.line_id,
@@ -3244,3 +3536,124 @@ def _format_decimal(value: object) -> str:
 
 def _digits(value: str) -> str:
     return "".join(character for character in value if character.isdigit())
+
+
+def add_linked_packet_evidence(
+    dossier: ClassificationEvidenceDossier, bundle: DocumentBundle, *,
+    source_document: str, single_product: bool, source_document_id: str | None = None,
+) -> None:
+    """Carry linked typed source facts and attributed codes across the batch boundary.
+
+    A shipment-level connection is insufficient to assign technical facts to one
+    product in a multi-product packet. Review-only evidence is never promoted.
+    """
+    if not single_product:
+        return
+    from customs_assistant.batch.document_intelligence.legacy_link_migration import approved_item_linked_documents
+
+    linked = approved_item_linked_documents(bundle, source_document=source_document,
+                                           source_document_id=source_document_id)
+    code_keys = {"goods.document_hs_code", "goods.hs_code", "goods.taric_code", "classification.taric_code"}
+    technical = {"material", "composition", "material_family", "polymer_type", "product_form", "physical_form",
+                 "intended_use", "grade_or_application", "density", "density_value", "specific_gravity"}
+    for document, link in linked:
+        restricted = ("classification" not in document.usable_for or "review_only" in document.usable_for
+                      or "classification" not in link.usable_for or "review_only" in link.usable_for
+                      or link.shipment_linkage != "primary_current_shipment" or bool(link.exclusion_reasons)
+                      or ((document.triage_disagreement_scope or document.triage_needs_human_review)
+                          and not document.reviewer_confirmed))
+        for fact in document.facts:
+            if not isinstance(fact.value, (str, int, float)) or not str(fact.value).strip():
+                continue
+            if fact.key in code_keys:
+                code = _digits(str(fact.value))
+                if len(code) in {4, 6, 8, 10} and not any(c.code == code and c.source_document == document.filename for c in dossier.candidate_codes):
+                    dossier.candidate_codes.append(ClassificationEvidenceDossierCandidate(
+                        code=code, source="document_supplied", source_document=document.filename,
+                        usable_for=["review_only"] if restricted else ["classification"],
+                        note="Attributed document proposal; not an authoritative classification.",
+                        evidence_refs=fact.provenance,
+                    ))
+            field = fact.key.rsplit(".", 1)[-1]
+            if field not in technical or restricted or fact.requires_confirmation:
+                continue
+            dossier.facts.append(ClassificationEvidenceDossierFact(
+                fact_type=field, value=str(fact.value), source_document=document.filename,
+                field_path=fact.key, confidence=fact.confidence,
+                page_number=next((p.page_number for p in fact.provenance if p.page_number), None),
+                usable_for=["classification"],
+            ))
+    dossier.product_profile = _product_profile(dossier)
+    dossier.rendered_context = render_classification_evidence_dossier(dossier)
+
+
+def _product_profile(dossier: ClassificationEvidenceDossier) -> ProductProfile:
+    """Build deduplicated evidence without administrative narrative noise."""
+    profile = ProductProfile()
+    seen: set[str] = set()
+    for fact in dossier.facts:
+        if fact.fact_type in {
+            "supplier",
+            "sku",
+            "other_document_reference",
+            "document_reference",
+            "other_document",
+            "manufacturer",
+            "reviewer_other",
+            "reviewer_other_document",
+        }:
+            continue
+        category = (
+            "material_composition"
+            if fact.fact_type
+            in {"composition", "material", "material_family", "polymer", "polymer_type", "technical_analysis"}
+            else "physical_form"
+            if fact.fact_type in {"physical_form", "product_form", "processing_state", "primary_form", "finished_article"}
+            else "function"
+            if fact.fact_type in {"intended_use", "grade_or_application"}
+            else "packaging"
+            if fact.fact_type in {"packaging", "packaging_summary", "package_count", "package_type"}
+            else "measurements"
+            if fact.fact_type
+            in {"quantity", "net_weight", "gross_weight", "density", "melt_flow", "melt_flow_rate", "specific_gravity"}
+            else "product_description"
+        )
+        reference = identity([fact.fact_type, fact.value.casefold().strip(), fact.source_document, fact.field_path])[
+            :20
+        ]
+        if reference in seen:
+            continue
+        seen.add(reference)
+        admissibility = (
+            "included"
+            if "classification" in fact.usable_for and fact.shipment_match_status == "linked"
+            else "review_required"
+        )
+        profile.facts.append(
+            ProductFact(
+                reference=reference,
+                category=category,
+                field=fact.fact_type,
+                value=fact.value,
+                source_document=fact.source_document,
+                source_field=fact.field_path,
+                page=fact.page_number,
+                admissibility=admissibility,
+            )
+        )
+    profile.document_codes = [
+        DocumentCode(code=c.code, source_document=c.source_document, source=c.source) for c in dossier.candidate_codes
+    ]
+    for source in dict.fromkeys(f.source_document for f in profile.facts):
+        facts = [f for f in profile.facts if f.source_document == source]
+        included = [f.reference for f in facts if f.admissibility == "included"]
+        profile.coverage.append(
+            DocumentCoverage(
+                source_document=source,
+                status="included" if included else "awaiting_review",
+                fact_refs=included,
+                reason="" if included else "unresolved_source_authority_or_product_linkage",
+                review_action="" if included else "Confirm source authority and product/lot linkage.",
+            )
+        )
+    return profile

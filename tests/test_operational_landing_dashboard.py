@@ -53,8 +53,8 @@ def test_landing_offers_a_secondary_operations_board_path() -> None:
     assert 'href="/operations"' not in html
 
 
-def test_global_nav_exposes_operations_and_landing_hides_new_session(monkeypatch) -> None:
-    """The header should expose operations globally and hide new-session on landing only."""
+def test_global_nav_hides_operations_and_shows_new_session_in_workflows(monkeypatch) -> None:
+    """Global chrome omits Operations and exposes New Session in both workflows."""
 
     monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
 
@@ -63,14 +63,17 @@ def test_global_nav_exposes_operations_and_landing_hides_new_session(monkeypatch
     with TestClient(app) as client:
         landing = client.get("/")
         chat = client.get("/chat")
+        batch = client.get("/batch")
 
     assert landing.status_code == 200
     assert chat.status_code == 200
-    assert 'href="/operations"' in landing.text
-    assert 'href="/operations"' in chat.text
-    assert ("Operations" in landing.text) or ("Операции" in landing.text)
+    assert batch.status_code == 200
+    assert 'href="/operations"' not in landing.text
+    assert 'href="/operations"' not in chat.text
+    assert 'href="/operations"' not in batch.text
     assert 'id="session-stage"' not in landing.text
     assert "btn-origin-badge" not in landing.text
     assert "Нова Сесия" not in landing.text
     assert "New Session" not in landing.text
     assert ("Нова Сесия" in chat.text) or ("New Session" in chat.text)
+    assert ("Нова Сесия" in batch.text) or ("New Session" in batch.text)

@@ -443,8 +443,10 @@ async def test_layout_repair_adds_missing_row_and_remains_reviewable() -> None:
     assert provider.repair_calls == 1
     repair_prompt = next(prompt for prompt in provider.prompts if "Targeted extraction repair schema version" in prompt)
     repair_regions = _repair_prompt_regions(repair_prompt)
-    assert len(repair_regions) == 1
-    assert "Widget Beta" in str(repair_regions[0]["text"])
+    goods_regions = [region for region in repair_regions if region["kind"] == "table_row"]
+    assert len(goods_regions) == 1
+    assert "Widget Beta" in str(goods_regions[0]["text"])
+    assert {region["kind"] for region in repair_regions} == {"table_row", "table_header", "total"}
     assert "Widget Alpha" not in repair_prompt
     assert "source_row_unresolved" in repair_prompt
     assert "invoice_total_unreconciled" not in repair_prompt

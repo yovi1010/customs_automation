@@ -269,6 +269,18 @@ class ReviewCorrectionResult(BaseModel):
     validation_report: DocumentValidationReport
 
 
+class ReviewCorrectionProjection(BaseModel):
+    """Typed outcome of projecting corrections without validation.
+
+    This contract lets callers retain rejected corrections for packet review
+    instead of treating an unchanged source bundle as a successful projection.
+    """
+
+    updated_bundle: DocumentBundle
+    applied_corrections: list[ReviewCorrectionAuditRecord] = Field(default_factory=list)
+    rejected_corrections: list[ReviewCorrectionRejection] = Field(default_factory=list)
+
+
 _SUPPORTED_TARGETS: dict[str, _CorrectionTarget] = {
     "invoice.invoice_number": _CorrectionTarget(
         group_name="invoice",
@@ -355,6 +367,169 @@ _SUPPORTED_TARGETS: dict[str, _CorrectionTarget] = {
             "invoice_total_amount",
             "total_amount",
             "total amount",
+        ),
+    ),
+    "incoterm.code": _CorrectionTarget(
+        group_name="incoterms",
+        attribute_name="incoterm",
+        category=DeclarationFactCategory.INCOTERM,
+        label="Incoterm",
+        missing_aliases=(
+            "incoterm.code",
+            "incoterm",
+            "incoterms",
+            "delivery_terms",
+            "delivery terms",
+        ),
+    ),
+    "incoterm.named_place": _CorrectionTarget(
+        group_name="incoterms",
+        attribute_name="named_place",
+        category=DeclarationFactCategory.INCOTERM,
+        label="Incoterm named place",
+        missing_aliases=(
+            "incoterm.named_place",
+            "named_place",
+            "named place",
+        ),
+    ),
+    "package.gross_weight": _CorrectionTarget(
+        group_name="packages",
+        attribute_name="gross_weight",
+        category=DeclarationFactCategory.PACKAGE,
+        label="Gross weight",
+        missing_aliases=(
+            "package.gross_weight",
+            "gross_weight",
+            "gross weight",
+            "gross_mass",
+            "gross mass",
+        ),
+    ),
+    "package.net_weight": _CorrectionTarget(
+        group_name="packages",
+        attribute_name="net_weight",
+        category=DeclarationFactCategory.PACKAGE,
+        label="Net weight",
+        missing_aliases=(
+            "package.net_weight",
+            "net_weight",
+            "net weight",
+            "net_mass",
+            "net mass",
+        ),
+    ),
+    "package.package_count": _CorrectionTarget(
+        group_name="packages",
+        attribute_name="package_count",
+        category=DeclarationFactCategory.PACKAGE,
+        label="Package count",
+        missing_aliases=(
+            "package.package_count",
+            "package_count",
+            "package count",
+            "packages",
+        ),
+    ),
+    "package.package_type": _CorrectionTarget(
+        group_name="packages",
+        attribute_name="package_type",
+        category=DeclarationFactCategory.PACKAGE,
+        label="Package type",
+        missing_aliases=(
+            "package.package_type",
+            "package_type",
+            "package type",
+        ),
+    ),
+    "transport.mode": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="mode",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Transport mode",
+        missing_aliases=(
+            "transport.mode",
+            "transport_mode",
+            "transport mode",
+        ),
+    ),
+    "transport.vessel_or_vehicle": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="vessel_or_vehicle",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Vehicle or vessel",
+        missing_aliases=(
+            "transport.vessel_or_vehicle",
+            "vessel_or_vehicle",
+            "vehicle",
+            "vessel",
+        ),
+    ),
+    "transport.bl_number": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="bl_number",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="B/L number",
+        missing_aliases=(
+            "transport.bl_number",
+            "bl_number",
+            "b/l number",
+            "bill of lading number",
+        ),
+    ),
+    "transport.voyage": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="voyage",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Voyage",
+        missing_aliases=("transport.voyage", "voyage", "voyage number"),
+    ),
+    "transport.port_of_loading": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="port_of_loading",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Port of loading",
+        missing_aliases=("transport.port_of_loading", "port_of_loading", "port of loading"),
+    ),
+    "transport.port_of_discharge": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="port_of_discharge",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Port of discharge",
+        missing_aliases=(
+            "transport.port_of_discharge",
+            "port_of_discharge",
+            "port of discharge",
+        ),
+    ),
+    "transport.place_of_receipt": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="place_of_receipt",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Place of receipt",
+        missing_aliases=("transport.place_of_receipt", "place_of_receipt", "place of receipt"),
+    ),
+    "transport.place_of_delivery": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="place_of_delivery",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Place of delivery",
+        missing_aliases=(
+            "transport.place_of_delivery",
+            "place_of_delivery",
+            "place of delivery",
+        ),
+    ),
+    "currency.transaction_currency": _CorrectionTarget(
+        group_name="currencies",
+        attribute_name="transaction_currency",
+        category=DeclarationFactCategory.CURRENCY,
+        label="Transaction currency",
+        missing_aliases=(
+            "currency.transaction_currency",
+            "transaction_currency",
+            "transaction currency",
+            "currency",
         ),
     ),
 }
@@ -524,6 +699,28 @@ def project_review_corrections(
     return updated_bundle
 
 
+def project_review_corrections_with_outcomes(
+    bundle: DocumentBundle,
+    corrections: Sequence[ReviewFieldCorrection | Mapping[str, object]],
+) -> ReviewCorrectionProjection:
+    """Project corrections and retain any explicit rejection outcomes.
+
+    Args:
+        bundle: Immutable source packet facts to copy before projection.
+        corrections: Reviewer correction values to apply to the copied bundle.
+
+    Returns:
+        The projected bundle plus deterministic applied and rejected outcomes.
+    """
+
+    updated_bundle, applied, rejected = _project_correction_results(bundle, corrections)
+    return ReviewCorrectionProjection(
+        updated_bundle=updated_bundle,
+        applied_corrections=applied,
+        rejected_corrections=rejected,
+    )
+
+
 def _project_correction_results(
     bundle: DocumentBundle,
     corrections: Sequence[ReviewFieldCorrection | Mapping[str, object]],
@@ -550,6 +747,16 @@ def _project_correction_results(
                 applied.append(row_audit)
             if row_rejection is not None:
                 rejected.append(row_rejection)
+            continue
+        handled, evidence_audit, evidence_rejection = _apply_valuation_evidence_correction(
+            updated_bundle,
+            correction,
+        )
+        if handled:
+            if evidence_audit is not None:
+                applied.append(evidence_audit)
+            if evidence_rejection is not None:
+                rejected.append(evidence_rejection)
             continue
         target = _SUPPORTED_TARGETS.get(field_key)
         if target is None:
@@ -764,6 +971,64 @@ def _apply_package_row_correction(
     )
 
 
+_VALUATION_EVIDENCE_FIELDS = {
+    "valuation.freight_amount": ("freight_amounts", "Freight amount"),
+    "valuation.insurance_amount": ("insurance_amounts", "Insurance amount"),
+}
+
+
+def _apply_valuation_evidence_correction(
+    bundle: DocumentBundle,
+    correction: ReviewFieldCorrection,
+) -> tuple[
+    bool,
+    ReviewCorrectionAuditRecord | None,
+    ReviewCorrectionRejection | None,
+]:
+    """Apply a reviewer value to freight/insurance valuation evidence."""
+
+    field_key = correction.field_key.strip()
+    target = _VALUATION_EVIDENCE_FIELDS.get(field_key)
+    if target is None:
+        return False, None, None
+    if not _has_corrected_value(correction.corrected_value):
+        return True, None, _row_correction_rejection(
+            correction,
+            "Correction value is empty.",
+        )
+    attribute_name, label = target
+    existing = getattr(bundle.valuation_evidence, attribute_name)
+    previous_value: CustomsMetadataValue = (
+        existing[0].value if existing else None
+    )
+    source_document = correction.source_document or bundle.primary_goods_document or ""
+    fact = _build_corrected_fact(
+        field_key=field_key,
+        target=_CorrectionTarget(
+            group_name="valuation_evidence",
+            attribute_name=attribute_name,
+            category=DeclarationFactCategory.INVOICE,
+            label=label,
+        ),
+        correction=correction,
+        source_document=source_document,
+    )
+    setattr(bundle.valuation_evidence, attribute_name, [fact.to_evidence_fact()])
+    return (
+        True,
+        ReviewCorrectionAuditRecord(
+            field_key=field_key,
+            previous_value=previous_value,
+            corrected_value=correction.corrected_value,
+            reviewer_id=correction.reviewer_id,
+            source_document=source_document,
+            page_range=list(correction.page_range),
+            correction_id=correction.correction_id,
+        ),
+        None,
+    )
+
+
 def _sync_legacy_evidence(
     bundle: DocumentBundle,
     field_key: str,
@@ -775,6 +1040,10 @@ def _sync_legacy_evidence(
         bundle.valuation_evidence.goods_value = fact.to_evidence_fact()
     elif field_key == "country.origin_country":
         bundle.origin_evidence.claimed_origin = fact.to_evidence_fact()
+    elif field_key == "incoterm.code":
+        bundle.valuation_evidence.incoterm = fact.to_evidence_fact()
+    elif field_key == "incoterm.named_place":
+        bundle.valuation_evidence.named_place = fact.to_evidence_fact()
 
 
 def _remove_matching_missing_entries(

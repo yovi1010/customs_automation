@@ -159,7 +159,7 @@ def _approved_set8_job() -> tuple[BatchJob, DocumentBundle]:
 
 @pytest.mark.asyncio
 async def test_approved_set8_rows_reach_dated_taric_without_fabricating_duty() -> None:
-    """Pending classification never invokes the official TARIC duty lookup."""
+    """Pending classification looks up TARIC as a reviewable candidate, not a filing rate."""
 
     job, bundle = _approved_set8_job()
     provider = _Set8TaricProvider()
@@ -185,18 +185,27 @@ async def test_approved_set8_rows_reach_dated_taric_without_fabricating_duty() -
 
     assert len(result.normalized_lines) == 2
     assert len(result.classification_workbenches) == 2
-    assert result.taric_enrichments == []
+    assert len(result.taric_enrichments) == 2
+    assert {enrichment.status for enrichment in result.taric_enrichments} == {
+        "provisional_not_approved"
+    }
     assert {line.source_line_id for line in result.normalized_lines} == {"set8-row-1", "set8-row-2"}
     assert all(
         line.approved_snapshot_id == result.approved_snapshot_handoff.snapshot_id for line in result.normalized_lines
     )
-    assert provider.calls == []
-    assert all(item.duty_rate is None and item.duty_amount is None for item in result.processed_items)
+    assert {call[:2] for call in provider.calls} == {("2809200010", "CN")}
+    assert all(call[2] == date(2020, 10, 2) for call in provider.calls)
+    assert len(provider.calls) == 1
+    assert all(item.duty_rate is None for item in result.processed_items)
+    assert all(item.candidate_duty_rate == 5.5 for item in result.processed_items)
+    assert all(item.duty_amount is None for item in result.processed_items)
+    assert all(item.duty_treatment_review_required is True for item in result.processed_items)
+    assert all("classification.approval" in item.missing_information for item in result.processed_items)
 
 
 @pytest.mark.asyncio
 async def test_explicit_classification_approval_triggers_dated_duty_refresh() -> None:
-    """The official duty lookup runs only after a reviewer approves classification."""
+    """Approval re-runs TARIC lookup and promotes the candidate rate to checked."""
 
     job, bundle = _approved_set8_job()
     provider = _Set8TaricProvider()
@@ -218,7 +227,8 @@ async def test_explicit_classification_approval_triggers_dated_duty_refresh() ->
         classifier=classifier,
         taric_risk_provider=provider,
     )
-    assert provider.calls == []
+    assert len(provider.calls) == 1
+    assert all(enrichment.status == "provisional_not_approved" for enrichment in job.declaration_taric_enrichments)
 
     approved = []
     for workbench in job.declaration_classification_workbenches:
@@ -244,8 +254,10 @@ async def test_explicit_classification_approval_triggers_dated_duty_refresh() ->
         assert enrichment.measure_source == "synthetic_taric_fixture / set8-2020-10-02"
         assert item.duty_rate == 5.5
         assert item.duty_amount == 55.0
+        assert "classification.approval" not in item.missing_information
 
     assert provider.calls == [
+        ("2809200010", "CN", date(2020, 10, 2)),
         ("2809200010", "CN", date(2020, 10, 2)),
         ("2809200010", "CN", date(2020, 10, 2)),
     ]

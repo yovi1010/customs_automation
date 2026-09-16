@@ -70,10 +70,11 @@ def test_recorded_media_rejects_llm_unrecorded_child_selection() -> None:
         )
     )
 
-    assert result.taric_code == "8523809000"
-    assert result.description == "Other"
-    assert result.debug_metadata["fallback_reason"] == "recording_state_candidate_override"
-    assert any(alternative.code == "8523801000" for alternative in result.alternatives)
+    # The supplied leaves are outside CN 85238000: retain the provisional
+    # parent for review rather than inventing a hierarchy or choosing unrecorded.
+    assert result.taric_code == "8523800000"
+    assert result.needs_clarification
+    assert result.debug_metadata["additional_digit_disagreement"]["original_code"] == "8523800000"
 
 
 def test_recorded_media_backtracks_from_single_unrecorded_child() -> None:

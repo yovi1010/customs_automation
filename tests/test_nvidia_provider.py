@@ -43,7 +43,7 @@ async def test_get_llm_provider_returns_nvidia_provider(nvidia_env: None) -> Non
         )
     )
 
-    assert isinstance(provider, NvidiaProvider)
+    assert isinstance(getattr(provider, "_inner", provider), NvidiaProvider)
     assert provider.profile_selector == "qwen3-coder"
     assert provider.model == "qwen/qwen3-coder-480b-a35b-instruct"
 

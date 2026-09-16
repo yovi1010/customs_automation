@@ -232,6 +232,30 @@ def test_validation_blocks_when_no_confirmed_primary_invoice_exists() -> None:
     assert any(issue.issue_id == "missing_primary_goods_invoice" for issue in report.issues)
 
 
+def test_validation_accepts_primary_invoice_when_segment_suffix_differs() -> None:
+    """Pinned upload names still confirm the page-segment commercial invoice."""
+
+    report = DocumentValidationEngine().validate(
+        DocumentBundle(
+            documents=[
+                _record(
+                    "commercial_invoice.pdf#pages=1",
+                    DocumentType.COMMERCIAL_INVOICE,
+                    DocumentRole.PRIMARY_GOODS_INVOICE,
+                    document_id="file-142-pages-1",
+                    segment_id="file-142-pages-1",
+                )
+            ],
+            primary_goods_document="commercial_invoice.pdf",
+            primary_goods_document_id="file-142-pages-1",
+            declaration_facts=_valid_declaration_facts(),
+        )
+    )
+
+    assert all(issue.issue_id != "missing_primary_goods_invoice" for issue in report.issues)
+    assert report.requires_primary_invoice_confirmation is False
+
+
 def test_blocked_packet_decision_trace_preserves_candidate_and_rejected_facts() -> None:
     """Blocked trace artifacts should carry facts considered before processing stopped."""
 
@@ -1074,13 +1098,14 @@ def test_validation_includes_packet_consistency_review_issues() -> None:
         "invoice_arithmetic:line_subtotal",
         "packet_consistency:value_mismatch:invoice_total_vs_line_sum",
         "packet_consistency:value_mismatch:invoice_goods_value_vs_line_sum",
+        "fact_resolution:invoice.total_amount",
     ]
     assert len(issue_ids) == len(set(issue_ids))
     assert "value_mismatch:invoice_total_vs_line_sum" not in issue_ids
     assert "invoice_total_mismatch" not in issue_ids
     assert report.status == DocumentValidationStatus.BLOCKED
     assert report.can_process is False
-    assert report.review_issue_count == 2
+    assert report.review_issue_count == 3
     assert report.blocking_issue_count == 1
 
     assert report.issues[0].severity == DocumentValidationSeverity.BLOCKING

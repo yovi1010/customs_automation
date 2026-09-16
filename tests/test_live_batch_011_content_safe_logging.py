@@ -14,6 +14,7 @@ from customs_assistant.batch.document_intelligence.review_schemas import get_rev
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
+from customs_assistant.batch.models import PacketFinalizationStage
 from customs_assistant.batch.ocr import OcrFallbackRouter, OcrResult
 from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.classification.classifier import TARICClassifier
@@ -58,8 +59,8 @@ def test_default_console_and_file_sinks_fail_closed_for_short_content(
 ) -> None:
     """Short raw messages and exception text must not survive either default sink."""
 
-    monkeypatch.delenv("CUSTOMS_LOG_CONTENT_MODE", raising=False)
-    monkeypatch.delenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", raising=False)
+    monkeypatch.setenv("CUSTOMS_LOG_CONTENT_MODE", "default")
+    monkeypatch.setenv("CUSTOMS_LOCAL_FORENSIC_DEBUG", "false")
     reset_config()
     root = logging.getLogger()
     previous_handlers = list(root.handlers)
@@ -152,6 +153,67 @@ def test_safe_event_metadata_survives_default_formatter() -> None:
     assert payload["attempt"] == 2
     assert payload["error_class"] == "ValueError"
     assert all(marker not in stream.getvalue() for marker in SENSITIVE_MARKERS)
+
+
+@pytest.mark.asyncio
+async def test_packet_finalization_failure_keeps_exception_class_in_default_sink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stage failures must keep class/stage visible without the exception message."""
+
+    import app.main as app_main
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(SensitiveDataFormatter("%(message)s"))
+    logger = logging.getLogger("app.main")
+    previous_handlers = list(logger.handlers)
+    previous_propagate = logger.propagate
+    logger.handlers = [handler]
+    logger.propagate = False
+    monkeypatch.setattr(
+        app_main.batch_processor,
+        "update_packet_finalization",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        app_main.batch_processor,
+        "mark_packet_finalization_blocked",
+        lambda *_args, **_kwargs: None,
+    )
+    request = app_main._ConfirmedBatchFinalizationRequest(
+        job_id="job-log-test",
+        session_id="sess",
+        files=(),
+        form={},
+        ocr_text="",
+        origin_config={},
+        regulatory_context=app_main.TaricRegulatoryContext(),
+        language="en",
+        packet_input_hash="hash",
+    )
+
+    async def boom() -> None:
+        raise ValueError("document_file_id is required for immutable document identity")
+
+    try:
+        with pytest.raises(app_main._PacketFinalizationStopped):
+            await app_main._run_packet_finalization_stage(
+                request,
+                stage=PacketFinalizationStage.RECONCILIATION,
+                percent=45,
+                safe_message="reconciling",
+                operation=boom,
+            )
+    finally:
+        logger.handlers = previous_handlers
+        logger.propagate = previous_propagate
+
+    payload = json.loads(stream.getvalue())
+    assert payload["event"] == "batch.packet_finalization.failed.reconciliation"
+    assert payload["error_class"] == "ValueError"
+    assert "document_file_id" not in stream.getvalue()
+    assert "[redacted_log_event" not in stream.getvalue()
 
 
 def test_observability_payload_survives_default_formatter_with_hashed_context() -> None:

@@ -38,12 +38,12 @@ _INVOICE_SOURCES = (
 )
 _PACKING_SOURCES = (
     DocumentType.PACKING_LIST,
-    DocumentType.BILL_OF_LADING,
     DocumentType.CMR,
+    DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.BILL_OF_LADING,
     DocumentType.AIR_WAYBILL,
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.FREIGHT_INVOICE,
-    DocumentType.COMMERCIAL_INVOICE,
     DocumentType.ATR_MOVEMENT_CERTIFICATE,
 )
 _ORIGIN_SOURCES = (
@@ -202,6 +202,12 @@ _TRANSPORT_AUTHORITY_FIELDS = {
     "currency.freight_currency",
     "reference.transport_reference",
     "reference.container_number",
+    "transport.bl_number",
+    "transport.voyage",
+    "transport.port_of_loading",
+    "transport.port_of_discharge",
+    "transport.place_of_receipt",
+    "transport.place_of_delivery",
 }
 _TRANSPORT_AUTHORITY_TYPES = {
     DocumentType.FREIGHT_INVOICE,

@@ -73,6 +73,57 @@ from customs_assistant.core.models import (
 logger = logging.getLogger(__name__)
 
 _ATR_FILENAME_STEMS = {"atr", "atrmovementcertificate", "atrcertificate"}
+_BILL_OF_LADING_FILENAME_STEMS = {
+    "billoflading",
+    "billoflanding",
+    "oceanbilloflading",
+    "conosament",
+    "konosament",
+    "konosement",
+}
+_SEA_WAYBILL_FILENAME_STEMS = {
+    "seawaybill",
+    "nonnegotiableseawaybill",
+}
+
+_CUSTOMS_MARKER_TRANSLATION = str.maketrans(
+    {
+        "İ": "I",
+        "ı": "i",
+        "Ü": "U",
+        "ü": "u",
+        "Ö": "O",
+        "ö": "o",
+        "Ş": "S",
+        "ş": "s",
+        "Ğ": "G",
+        "ğ": "g",
+        "Ç": "C",
+        "ç": "c",
+        "А": "A",
+        "а": "a",
+        "В": "B",
+        "в": "b",
+        "Е": "E",
+        "е": "e",
+        "К": "K",
+        "к": "k",
+        "М": "M",
+        "м": "m",
+        "Н": "H",
+        "н": "h",
+        "О": "O",
+        "о": "o",
+        "Р": "P",
+        "р": "p",
+        "С": "C",
+        "с": "c",
+        "Т": "T",
+        "т": "t",
+        "Х": "X",
+        "х": "x",
+    }
+)
 
 _CUSTOMS_DOCUMENT_MARKERS: tuple[
     tuple[DocumentType, DocumentRole, str, tuple[str, ...]],
@@ -82,13 +133,36 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
         DocumentType.NOTICE_OF_ARRIVAL,
         DocumentRole.SUPPORTING_TRANSPORT,
         "Notice of arrival",
-        ("notice of arrival", "arrival notice", "cargo arrival notice"),
+        (
+            "notice of arrival",
+            "arrival notice",
+            "cargo arrival notice",
+            "уведомление за пристигане",
+            "известие за пристигане",
+        ),
     ),
     (
         DocumentType.DISPATCH_INSTRUCTION,
         DocumentRole.SUPPORTING_TRANSPORT,
         "Dispatch instruction",
-        ("dispatch instruction", "dispatch instructions", "shipping instruction"),
+        (
+            "dispatch instruction",
+            "dispatch instructions",
+            "shipping instruction",
+            "заявка за автомобилен транспорт",
+            "нареждане за експедиция",
+            "нареждане за операции с контейнери",
+        ),
+    ),
+    (
+        DocumentType.SEA_WAYBILL,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "Sea waybill",
+        (
+            "sea waybill",
+            "non-negotiable sea waybill",
+            "non negotiable sea waybill",
+        ),
     ),
     (
         DocumentType.HEALTH_CERTIFICATE,
@@ -178,6 +252,8 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "analysis certificate",
             "laboratory analysis",
             "test certificate",
+            "certificado de análisis",
+            "certificado de analisis",
         ),
     ),
     (
@@ -199,8 +275,29 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
         (
             "certificate of quality",
             "quality certificate",
+            "quality control certificate",
             "certificate of conformity",
             "conformity certificate",
+        ),
+    ),
+    (
+        DocumentType.SAFETY_DATA_SHEET,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "Safety data sheet",
+        (
+            "material safety data sheet",
+            "safety data sheet",
+            "msds",
+        ),
+    ),
+    (
+        DocumentType.TIR_CARNET,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "TIR carnet",
+        (
+            "tir carnet",
+            "тир карнет",
+            "carnet tir",
         ),
     ),
     (
@@ -238,6 +335,7 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "import declaration",
             "export declaration",
             "single administrative document",
+            "gumruk beyannamesi",
             "митническа декларация",
             "декларация за внос",
         ),
@@ -284,9 +382,13 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
         "Insurance certificate",
         (
             "insurance certificate",
+            "certificate of insurance",
             "marine insurance certificate",
             "cargo insurance certificate",
             "insurance policy",
+            "застрахователна полица",
+            "сертификат за застраховка",
+            "не е застрахована",
         ),
     ),
     (
@@ -314,6 +416,8 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "terminal invoice",
             "terminal handling invoice",
             "terminal handling charges",
+            "terminal handling charge",
+            "delivery order fee",
             "услуга митническо представителство",
             "митническо представителство",
         ),
@@ -345,7 +449,7 @@ _ORIGIN_CERTIFICATE_STRUCTURE_RE = re.compile(
     re.IGNORECASE,
 )
 _BILL_OF_LADING_TITLE_RE = re.compile(
-    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+lading\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
+    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+la[dn]ding\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
     re.IGNORECASE,
 )
 _BILL_OF_LADING_STRUCTURAL_RE = re.compile(
@@ -366,6 +470,27 @@ class ReconcilerClassificationMixin:
         stem = re.sub(r"\.[^.]+$", "", basename)
         compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
         return compact in _ATR_FILENAME_STEMS
+
+    @staticmethod
+    def _filename_is_bill_of_lading(filename: str) -> bool:
+        """Return whether the filename itself identifies a bill of lading.
+
+        Accepts the common ``Bill_of_Landing`` spelling.
+        """
+
+        basename = re.split(r"[\\/]", filename or "")[-1]
+        stem = re.sub(r"\.[^.]+$", "", basename)
+        compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
+        return compact in _BILL_OF_LADING_FILENAME_STEMS
+
+    @staticmethod
+    def _filename_is_sea_waybill(filename: str) -> bool:
+        """Return whether the filename itself identifies a sea waybill."""
+
+        basename = re.split(r"[\\/]", filename or "")[-1]
+        stem = re.sub(r"\.[^.]+$", "", basename)
+        compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
+        return compact in _SEA_WAYBILL_FILENAME_STEMS
 
     def _commercial_invoice_signal_summary(
         self,
@@ -502,6 +627,20 @@ class ReconcilerClassificationMixin:
                 "A.TR movement certificate",
                 TradeTokenMatch(alias=filename, start=0, end=len(filename)),
             )
+        if customs_marker is None and self._filename_is_sea_waybill(filename):
+            customs_marker = (
+                DocumentType.SEA_WAYBILL,
+                DocumentRole.SUPPORTING_TRANSPORT,
+                "Sea waybill",
+                TradeTokenMatch(alias=filename, start=0, end=len(filename)),
+            )
+        if customs_marker is None and self._filename_is_bill_of_lading(filename):
+            customs_marker = (
+                DocumentType.BILL_OF_LADING,
+                DocumentRole.SUPPORTING_TRANSPORT,
+                "Bill of lading",
+                TradeTokenMatch(alias=filename, start=0, end=len(filename)),
+            )
         freight_match = match_any_signal(
             normalized_text,
             group_aliases(language_codes, "freight_signals"),
@@ -554,6 +693,21 @@ class ReconcilerClassificationMixin:
             )
         ):
             customs_marker = None
+        marker_text = normalized_text.translate(_CUSTOMS_MARKER_TRANSLATION)
+        atr_form_match = match_atr_form_identity(normalized_text)
+        if atr_form_match is None:
+            atr_form_match = match_atr_form_identity(marker_text)
+        if (
+            customs_marker is not None
+            and customs_marker[0] == DocumentType.TRANSIT_DECLARATION
+            and atr_form_match is not None
+        ):
+            customs_marker = (
+                DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                DocumentRole.SUPPORTING_ORIGIN,
+                "A.TR movement certificate",
+                atr_form_match,
+            )
         bill_match = match_trade_token(
             normalized_text,
             group_aliases(language_codes, "bill_of_lading_signals"),
@@ -607,7 +761,9 @@ class ReconcilerClassificationMixin:
 
         if customs_marker is not None:
             document_type, role, title, marker_match = customs_marker
-            confidence = fixed_document_confidence(document_type)
+            confidence = (commercial_invoice_confidence(commercial_score)
+                          if document_type == DocumentType.COMMERCIAL_INVOICE
+                          else fixed_document_confidence(document_type))
             matched_alias = marker_match.alias
             matched_span = (marker_match.start, marker_match.end)
         elif has_supplier_declaration:
@@ -760,8 +916,10 @@ class ReconcilerClassificationMixin:
             )
         if document_type in {
             DocumentType.BILL_OF_LADING,
+            DocumentType.SEA_WAYBILL,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
+            DocumentType.TIR_CARNET,
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
         }:
@@ -845,11 +1003,63 @@ class ReconcilerClassificationMixin:
             None.
         """
 
+        marker_text = normalized_text.translate(_CUSTOMS_MARKER_TRANSLATION)
+        from customs_assistant.batch.document_intelligence.segment_authority import has_positive_bill_of_lading_structure
+
+        bill_title = re.search(r"(?im)^\s*#*\s*(?:ocean\s+)?bill\s+of\s+lading\s*$", "\n".join(normalized_text.splitlines()[:60]))
+        if bill_title and has_positive_bill_of_lading_structure(normalized_text):
+            return (DocumentType.BILL_OF_LADING, DocumentRole.SUPPORTING_TRANSPORT, "Bill of lading",
+                    TradeTokenMatch(alias=bill_title.group(0).strip(), start=bill_title.start(), end=bill_title.end()))
+        einvoice_title = re.search(r"(?im)^\s*#*\s*e\s*[- ]\s*f[aа][tт]ur[aа]\s*$", normalized_text)
+        invoice_form_labels = re.findall(r"\b(?:ETTN|VKN|Miktar|Fiyat)\b", normalized_text, re.IGNORECASE)
+        if einvoice_title and len({label.casefold() for label in invoice_form_labels}) >= 2:
+            # Match OCR-confusable letters only in the heading, preserving all
+            # source text and keeping uncertain invoice fields reviewable.
+            return (DocumentType.COMMERCIAL_INVOICE, DocumentRole.PRIMARY_GOODS_INVOICE, "Electronic invoice",
+                    TradeTokenMatch(alias=einvoice_title.group(0).strip(), start=einvoice_title.start(), end=einvoice_title.end()))
+        insurance_title = re.search(
+            r"(?im)^\s*#*\s*certificate\s*(?:\(policy\)\s*)?of\s+(?:marine\s+)?(?:cargo\s+)?insurance\b",
+            normalized_text,
+        )
+        if insurance_title:
+            return (DocumentType.INSURANCE_CERTIFICATE, DocumentRole.SUPPORTING_VALUATION, "Insurance certificate",
+                    TradeTokenMatch(alias=insurance_title.group(0).strip(), start=insurance_title.start(), end=insurance_title.end()))
+        service_charges = list(re.finditer(
+            r"\b(?:documentation\s+fee|(?:container\s+)?cleaning\s+fee|handling\s+fee|"
+            r"такса\s+документация|такса\s+почистване|транспортни\s+услуги|transport\s+services)\b", normalized_text, re.IGNORECASE,
+        ))
+        if (
+            (len({match.group(0).casefold() for match in service_charges}) >= 2
+             or any(re.search(r"услуги|services", match.group(0), re.IGNORECASE) for match in service_charges))
+            and re.search(r"\b(?:invoice|фактура|fatura)\b", normalized_text, re.IGNORECASE)
+            and not re.search(r"(?im)^[ \t]*#*[ \t]*(?:(?:freight|transport)[ \t]+invoice|frachtrechnung)[ \t]*$", normalized_text)
+            and not re.search(r"\b\d[\d.,]*\s*(?:kg|kgs|mt|tonnes?|pcs|pieces)\b", normalized_text, re.IGNORECASE)
+        ):
+            first_charge = service_charges[0]
+            return (DocumentType.SERVICE_INVOICE, DocumentRole.SUPPORTING_VALUATION, "Service invoice",
+                    TradeTokenMatch(alias=first_charge.group(0), start=first_charge.start(), end=first_charge.end()))
+        atr_form_match = match_atr_form_identity(normalized_text)
+        if atr_form_match is None:
+            atr_form_match = match_atr_form_identity(marker_text)
         for document_type, role, title, aliases in _CUSTOMS_DOCUMENT_MARKERS:
+            if document_type == DocumentType.NOTICE_OF_ARRIVAL:
+                from customs_assistant.batch.document_intelligence.segment_authority import has_positive_bill_of_lading_structure
+
+                if has_positive_bill_of_lading_structure(normalized_text):
+                    continue
+            if document_type == DocumentType.PAYMENT_ORDER and re.search(
+                r"(?im)^\s*(?:(?:commercial|service|freight)\s+)?(?:invoice|фактура|e[- ]?fatura)\b", normalized_text
+            ):
+                # A remittance instruction on an invoice is not a payment order.
+                aliases = tuple(alias for alias in aliases if alias not in {"bank transfer", "allianz bank"})
             if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-                match = match_atr_form_identity(normalized_text)
+                match = atr_form_match
+            elif document_type == DocumentType.TRANSIT_DECLARATION and atr_form_match is not None:
+                continue
             else:
                 match = match_any_signal(normalized_text, aliases)
+                if match is None:
+                    match = match_any_signal(marker_text, aliases)
             if match is not None:
                 return document_type, role, title, match
         return None

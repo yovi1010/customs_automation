@@ -7,9 +7,10 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from customs_assistant.batch.approved_snapshot_handoff import ApprovedExtractionSnapshotHandoff
+from customs_assistant.batch.draft_valuation import DraftValuationState
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
 from customs_assistant.batch.decision_trace import PacketDecisionTrace
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
@@ -785,6 +786,8 @@ class UploadedInvoice(BaseModel):
 
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
+    _duty_refresh_generation: int = PrivateAttr(default=0)
+
     line_number: int
     line_id: str | None = None
     source_line_id: str | None = None
@@ -810,6 +813,7 @@ class ProcessedLineItem(BaseModel):
     classification_model_provider: str | None = None
     classification_model_id: str | None = None
     classification_prompt_sha: str | None = None
+    classification_context_sha: str | None = None
     classification_taric_version: str | None = None
     classification_decided_at: datetime | None = None
     classification_correlation_id: str | None = None
@@ -819,6 +823,11 @@ class ProcessedLineItem(BaseModel):
 
     # Origin
     origin_country: str | None = None
+    # Persisted source of the currently effective origin.  The matching
+    # override record remains the audit authority for an explicit decision;
+    # this marker only distinguishes a packet-default inheritance from a
+    # line-specific source value after JSON reload.
+    origin_country_source: Literal["source", "packet_default", "explicit"] = "source"
     preference_eligible: bool | None = None
     preference_agreement: str | None = None
     origin_rule: str | None = None
@@ -858,6 +867,9 @@ class ProcessedLineItem(BaseModel):
     currency: str = ""
     quantity: float | None = None
     unit: str | None = None
+    package_count: str | None = None
+    net_mass: str | None = None
+    gross_mass: str | None = None
     incoterm: str | None = None
     customs_value: float | None = None
     duty_rate: float | None = None
@@ -906,6 +918,8 @@ class ProcessedLineItem(BaseModel):
     valuation_override_records: list[BatchReviewerOverrideRecord] = Field(default_factory=list)
     declaration_valuation_worksheet: DeclarationValuationLineWorksheet | None = None
     provisional_valuation: ProvisionalValuation | None = None
+    draft_valuation_state: DraftValuationState | None = None
+    draft_valuation_override_records: list[BatchReviewerOverrideRecord] = Field(default_factory=list)
     filing_readiness: FilingReadiness | None = None
 
     # Declaration evidence lineage captured during document intake
@@ -914,6 +928,11 @@ class ProcessedLineItem(BaseModel):
     declaration_lineage_json: list[str] = Field(default_factory=list)
 
     # Overall status
+    candidate_duty_rate: float | None = None
+    duty_taric_snapshot: DeclarationTaricEnrichment | None = None
+    duty_lookup_failed: bool = False
+    duty_lookup_error_code: str | None = Field(default=None, description="Redacted TARIC transport or SOAP failure category.")
+    duty_review_reason: str | None = None
     status: ItemStatus = ItemStatus.PENDING
     error_message: str | None = None
 
@@ -1066,6 +1085,157 @@ class ProcessedLineItem(BaseModel):
         """
         return not self.missing_regulatory_review_fields()
 
+class PacketReviewArchive(BaseModel):
+    """Review decisions and approvals retained before explicit re-extraction."""
+
+    archived_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    reason: str = "document_reextraction"
+    ledger: PacketSnapshotLedger
+    command_log: PacketReviewCommandLog | None = None
+
+
+class DecisionOutputArchive(BaseModel):
+    """Previous decision outputs retained only as revision-bound audit history."""
+
+    snapshot_id: str | None = None
+    snapshot_sha256: str | None = None
+    archived_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    reason: str
+    items: list[ProcessedLineItem] = Field(default_factory=list)
+    normalized_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
+    classifications: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
+    origins: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
+    enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
+    valuation: DeclarationValuationWorksheet | None = None
+    synthesis: BatchDecisionSynthesis | None = None
+    trace: PacketDecisionTrace | None = None
+    integrity: LineSetIntegrityReport | None = None
+    export_state: Bg415AExportJobState | None = None
+
+
+def _restored_reviewed_row_taric_code(
+    snapshot: object,
+    row: ReviewedGoodsRow,
+    bundle: DocumentBundle | None = None,
+) -> str | None:
+    """Return a reviewed row's source HS/CN/TARIC value when one is available."""
+
+    for attribute in ("document_hs_code", "hs_code", "taric_code"):
+        value = getattr(row, attribute, None)
+        if value:
+            return str(value)
+    line_id = str(getattr(row, "line_id", "") or "")
+    candidates = (
+        f"classification.{line_id}.taric_code",
+        f"classification.{line_id}.document_hs_code",
+        f"goods.{line_id}.document_hs_code",
+        f"{line_id}.document_hs_code",
+        "goods.document_hs_code",
+        "document_hs_code",
+        "classification.taric_code",
+        "taric_code",
+    )
+    reviewed_values = getattr(snapshot, "reviewed_values", {}) or {}
+    for key in candidates:
+        value = reviewed_values.get(key)
+        if value:
+            return str(value)
+    if bundle is not None:
+        row_id = str(getattr(row, "line_id", "") or "")
+        goods = getattr(getattr(bundle, "declaration_facts", None), "goods", None)
+        for line in getattr(goods, "lines", ()) or ():
+            if row_id != getattr(line, "line_id", "") and row_id not in (
+                getattr(line, "source_candidate_ids", None) or ()
+            ):
+                continue
+            value = _fact_value_text(getattr(line, "hs_code", None))
+            if value:
+                return value
+            for fact in getattr(line, "supporting_facts", ()) or ():
+                if str(getattr(fact, "key", "") or "") in {
+                    "goods.document_hs_code",
+                    "document_hs_code",
+                    "goods.hs_code",
+                    "hs_code",
+                }:
+                    value = _fact_value_text(fact)
+                    if value:
+                        return value
+        for candidate in tuple(getattr(bundle, "merged_goods_candidates", ()) or ()) + tuple(
+            getattr(getattr(bundle, "invoice_line_extraction", None), "candidates", ()) or ()
+        ) + tuple(getattr(bundle, "goods_candidates", ()) or ()):
+            if row_id and row_id != str(getattr(candidate, "candidate_id", "") or ""):
+                continue
+            value = str(getattr(candidate, "document_hs_code", "") or "").strip()
+            if value:
+                return value
+    return None
+
+
+def _fact_value_text(fact: object | None) -> str:
+    """Return a fact value as text without importing document models at runtime."""
+
+    value = getattr(fact, "value", fact)
+    return str(value or "").strip()
+
+
+def _reviewed_row_invoice_value(row: ReviewedGoodsRow) -> float | None:
+    """Return the reviewed row invoice value as a float when numeric."""
+
+    line_value = getattr(row, "line_value", None)
+    value = getattr(line_value, "value", None)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _reviewed_row_fallback_customs_value(
+    row: ReviewedGoodsRow,
+    invoice_value: float | None,
+) -> float | None:
+    """Use EUR transaction value as a provisional draft customs value."""
+
+    currency = str(
+        getattr(row, "currency", None)
+        or getattr(getattr(row, "line_value", None), "currency", None)
+        or ""
+    ).upper()
+    if currency != "EUR":
+        return None
+    return invoice_value
+
+
+def _failed_draft_item_from_reviewed_row(
+    index: int,
+    snapshot: object,
+    row: ReviewedGoodsRow,
+    bundle: DocumentBundle | None,
+) -> ProcessedLineItem:
+    """Expose approved review input on the draft page after decision refresh fails."""
+
+    invoice_value = _reviewed_row_invoice_value(row)
+    return ProcessedLineItem(
+        line_number=index,
+        line_id=f"decl-line-{index:03d}",
+        source_line_id=row.line_id,
+        description=row.description,
+        quantity=float(row.quantity.value) if row.quantity is not None else None,
+        unit=row.unit,
+        invoice_value=invoice_value,
+        currency=row.currency,
+        package_count=row.package_count,
+        net_mass=row.net_mass,
+        gross_mass=row.gross_mass,
+        customs_value=_reviewed_row_fallback_customs_value(row, invoice_value),
+        taric_code=_restored_reviewed_row_taric_code(snapshot, row, bundle),
+        status=ItemStatus.REQUIRES_INPUT,
+    )
+
+
 class BatchJob(BaseModel):
     """A batch processing job.
 
@@ -1087,6 +1257,7 @@ class BatchJob(BaseModel):
     processed_items: int = 0
     items: list[ProcessedLineItem] = Field(default_factory=list)
     error: str | None = None
+    packet_finalization_history: list[PacketFinalizationProgress] = Field(default_factory=list)
     packet_finalization: PacketFinalizationProgress = Field(
         default_factory=PacketFinalizationProgress
     )
@@ -1109,6 +1280,10 @@ class BatchJob(BaseModel):
     packet_readiness: PacketReadinessState | None = None
     domain_readiness: BatchReadinessAggregate | None = None
     normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    decision_output_snapshot_id: str | None = None
+    decision_output_snapshot_sha256: str | None = None
+    decision_outputs_stale: bool = False
+    decision_output_history: list[DecisionOutputArchive] = Field(default_factory=list)
     line_set_change_events: list[LineSetChangeEvent] = Field(default_factory=list)
     line_set_integrity: LineSetIntegrityReport | None = None
     declaration_line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
@@ -1127,6 +1302,7 @@ class BatchJob(BaseModel):
     packet_decision_trace: PacketDecisionTrace | None = None
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
+    packet_review_history: list[PacketReviewArchive] = Field(default_factory=list)
     packet_snapshot_ledger: PacketSnapshotLedger | None = None
     reviewed_ocr_draft: ReviewedOcrDraftProjection | None = None
     reviewed_ocr_rows: tuple[ReviewedGoodsRow, ...] | None = None
@@ -1156,6 +1332,134 @@ class BatchJob(BaseModel):
 
     # ECJ rulings (AUDIT-008): include in output; disable for perf-sensitive runs
     include_ecj_rulings: bool = True
+
+    def invalidate_decision_outputs(self, *, reason: str) -> None:
+        """Archive derived results and expose only review inputs until refresh."""
+        if not self.decision_outputs_stale and (
+            self.items or self.declaration_classification_workbenches or self.decision_synthesis
+        ):
+            self.decision_output_history.append(DecisionOutputArchive(
+                snapshot_id=self.decision_output_snapshot_id,
+                snapshot_sha256=self.decision_output_snapshot_sha256,
+                reason=reason, items=self.items, normalized_lines=self.normalized_declaration_lines,
+                groups=self.declaration_line_groups, classifications=self.declaration_classification_workbenches,
+                origins=self.declaration_origin_preferences, enrichments=self.declaration_taric_enrichments,
+                valuation=self.declaration_valuation_worksheet, synthesis=self.decision_synthesis,
+                trace=self.packet_decision_trace, integrity=self.line_set_integrity,
+                export_state=self.bg415a_export_state,
+            ).model_copy(deep=True))
+        self.items = [ProcessedLineItem(
+            line_number=item.line_number, line_id=item.line_id, source_line_id=item.source_line_id,
+            description=item.description, quantity=item.quantity, unit=item.unit,
+            invoice_value=item.invoice_value, currency=item.currency,
+            net_mass=item.net_mass, gross_mass=item.gross_mass, package_count=item.package_count,
+            user_edited=item.user_edited,
+            origin_country=(item.origin_country if item.origin_country_source == "explicit"
+                            and item.origin_override_records else None),
+            origin_country_source=item.origin_country_source,
+            origin_override_records=[record.model_copy(deep=True) for record in item.origin_override_records],
+        ) for item in self.items]
+        if self.packet_snapshot_ledger is not None and self.packet_snapshot_ledger.snapshots:
+            rows = {row.line_id: row for row in self.packet_snapshot_ledger.current_snapshot.reviewed_rows}
+            for item in self.items:
+                row = rows.get(item.source_line_id or "")
+                if row is not None:
+                    item.description = row.description
+                    item.quantity = float(row.quantity.value) if row.quantity is not None else None
+                    item.unit = row.unit
+                    item.invoice_value = _reviewed_row_invoice_value(row)
+                    item.currency = row.currency
+                    item.net_mass = row.net_mass
+                    item.gross_mass = row.gross_mass
+                    item.package_count = row.package_count
+        self.normalized_declaration_lines = []
+        self.declaration_line_groups = []
+        self.classification_workbenches = []
+        self.declaration_classification_workbenches = []
+        self.declaration_origin_preferences = []
+        self.declaration_taric_enrichments = []
+        self.declaration_group_taric_statuses = []
+        self.declaration_valuation_worksheet = None
+        self.declaration_completeness_resolution = None
+        self.decision_synthesis = None
+        self.packet_decision_trace = None
+        self.line_set_integrity = None
+        self.bg415a_export_state = None
+        self.approved_extraction_handoff = None
+        self.domain_confirmations = []
+        self.domain_readiness = None
+        self.decision_output_snapshot_id = None
+        self.decision_output_snapshot_sha256 = None
+        self.decision_outputs_stale = True
+        self.processed_items = 0
+        self.status = JobStatus.AWAITING_REVIEW
+        self.error = "Packet inputs changed; refresh decisions for the current approved revision."
+
+    def provisional_draft_items(self) -> list[ProcessedLineItem]:
+        """Project saved source rows for display without approving or persisting them."""
+        ledger = self.packet_snapshot_ledger
+        if ledger is None or not ledger.snapshots:
+            return []
+        return [
+            _failed_draft_item_from_reviewed_row(index, ledger.current_snapshot, row, self.document_bundle)
+            for index, row in enumerate(ledger.current_snapshot.reviewed_rows, 1)
+        ]
+
+    def restore_failed_draft_inputs(self, *, overlay_existing: bool = False) -> None:
+        """Expose saved review rows after failure without inventing decisions."""
+        ledger = self.packet_snapshot_ledger
+        if not self.error or ledger is None or not ledger.snapshots:
+            return
+        if self.status is not JobStatus.AWAITING_REVIEW:
+            return
+        if self.items:
+            if not overlay_existing:
+                return
+            rows = {row.line_id: row for row in ledger.current_snapshot.reviewed_rows}
+            for item in self.items:
+                row = rows.get(item.source_line_id or "") or rows.get(item.line_id or "")
+                if row is None:
+                    continue
+                item.taric_code = _restored_reviewed_row_taric_code(
+                    ledger.current_snapshot,
+                    row,
+                    self.document_bundle,
+                )
+                invoice_value = item.invoice_value
+                if invoice_value is None:
+                    invoice_value = _reviewed_row_invoice_value(row)
+                    item.invoice_value = invoice_value
+                item.customs_value = _reviewed_row_fallback_customs_value(row, invoice_value)
+            self.decision_outputs_stale = True
+            return
+        self.items = [
+            _failed_draft_item_from_reviewed_row(
+                index,
+                ledger.current_snapshot,
+                row,
+                self.document_bundle,
+            )
+            for index, row in enumerate(ledger.current_snapshot.reviewed_rows, 1)
+        ]
+        self.decision_outputs_stale = True
+
+    def ensure_decision_outputs_current(self) -> None:
+        """Quarantine unverified saved outputs without changing their source packet."""
+        if self.decision_outputs_stale:
+            # These are already quarantined review inputs, potentially restored
+            # after a worker failure. Do not erase them or its diagnostic again.
+            return
+        ledger = self.packet_snapshot_ledger
+        if ledger is None or not ledger.snapshots or self.status == JobStatus.PROCESSING:
+            return
+        if not any(item.taric_code or item.customs_value is not None for item in self.items) and not self.decision_synthesis:
+            return
+        approval = ledger.active_approval
+        if approval is None or (
+            self.decision_output_snapshot_id != approval.snapshot_id
+            or self.decision_output_snapshot_sha256 != approval.snapshot_sha256
+        ):
+            self.invalidate_decision_outputs(reason="Saved decision output revision is unverified or outdated.")
 
     @model_validator(mode="after")
     def sync_classification_workbench_aliases(self) -> "BatchJob":

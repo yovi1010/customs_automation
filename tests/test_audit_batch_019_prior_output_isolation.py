@@ -5,12 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from fasthtml.common import to_xml
 
-from app.components.batch_review_surface import PacketReviewSurface, render_packet_review_surface
 from app.routes.batch_review_surface import build_packet_review_surface
 from customs_assistant.batch.document_intelligence.models import (
-    CustomsOutputVariance,
     DocumentBundle,
     DocumentInput,
     DocumentRole,
@@ -182,35 +179,6 @@ def test_variance_dto_keeps_source_prior_and_system_separate_without_auto_select
     assert code.status == "different"
     assert code.selected_value_source == "none"
     assert code.prior_selectable is False
-
-
-def test_packet_review_ui_renders_three_way_variance_as_advisory() -> None:
-    """The review surface labels source, prior and system without prior approval controls."""
-
-    variance = CustomsOutputVariance(
-        field_key=PriorCustomsOutputField.TAX_AMOUNT,
-        label="Tax amount",
-        source_value="not provided",
-        prior_value="232.74 BGN",
-        system_value="233.00 BGN",
-        status="different",
-    )
-    surface = PacketReviewSurface(
-        packet_id="packet-019",
-        revision=0,
-        snapshot_id="snapshot-019",
-        snapshot_sha256="a" * 64,
-        readiness="needs_review",
-        customs_output_variances=(variance,),
-    )
-
-    html = to_xml(render_packet_review_surface(surface))
-    assert "Source evidence" in html
-    assert "Prior expert output (advisory)" in html
-    assert "System result" in html
-    assert "232.74 BGN" in html
-    assert 'data-prior-selectable="false"' in html
-    assert "Use prior result" not in html
 
 
 def test_packet_review_projection_builds_variances_from_current_job_state() -> None:

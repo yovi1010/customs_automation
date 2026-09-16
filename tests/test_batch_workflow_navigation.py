@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from fasthtml.core import to_xml
 from starlette.testclient import TestClient
 
-from app.i18n import t
+from app.i18n import set_lang, t
 from app.pages.batch.fasthtml_routes import (
     DeclarationWorkflowStage,
     ProgressiveReviewTable,
@@ -66,6 +66,7 @@ def _origin_failure_job() -> BatchJob:
 def test_workflow_header_has_ordered_business_stages_and_accessible_navigation() -> None:
     """The visible stepper uses the four business stages, not internal phases."""
 
+    set_lang("en")
     html = to_xml(WorkflowHeader("customs_decisions", job_id="nav-1"))
 
     labels = ("Documents", "Verification", "Classification &amp; Value", "Declaration")
@@ -142,7 +143,7 @@ def test_clean_packet_skips_goods_and_opens_customs_decisions() -> None:
 
     assert navigation.stage is BatchWorkflowStage.CUSTOMS_DECISIONS
     assert 'data-workflow-stage="customs_decisions"' in html
-    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert f'href="/batch/flow/{job.job_id}/diffs"' in html
 
 
 def test_ambiguous_or_zero_goods_packets_stay_in_goods_with_a_resolution_cta() -> None:
@@ -157,7 +158,7 @@ def test_ambiguous_or_zero_goods_packets_stay_in_goods_with_a_resolution_cta() -
         assert navigation.stage is BatchWorkflowStage.GOODS
         assert navigation.primary_action.allowed is True
         assert navigation.primary_action.label.startswith("Resolve ")
-        assert navigation.primary_action.href == f"/batch/packet-review/{job.job_id}/surface"
+        assert navigation.primary_action.href == f"/batch/flow/{job.job_id}/diffs"
 
 
 def test_origin_conflict_keeps_classification_workbench_accessible() -> None:
@@ -213,7 +214,7 @@ def test_declaration_stage_exposes_readiness_and_source_without_raw_ocr_dump() -
 
     assert "Declaration" in html
     assert "Create declaration snapshot" in html
-    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert f'href="/batch/flow/{job.job_id}/diffs"' in html
     assert "raw OCR" not in html.casefold()
 
 
@@ -319,7 +320,7 @@ def test_requirement_details_strip_backend_field_and_line_metadata() -> None:
         primary_action=WorkflowPrimaryActionModel(
             label="Review required decision",
             allowed=False,
-            href=f"/batch/packet-review/{job.job_id}/surface",
+            href=f"/batch/flow/{job.job_id}/diffs",
             blockers=[
                 WorkflowIssue(
                     reason_code="origin.review_required",

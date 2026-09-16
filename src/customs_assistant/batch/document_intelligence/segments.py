@@ -31,7 +31,7 @@ from customs_assistant.batch.text_normalization import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
+    from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageLayout, OcrPageResult
 
 _PAGE_TOKEN_RE = re.compile(r"\d+")
 _TRUTHY_VALUES = {"1", "true", "yes", "on", "primary", "ignore"}
@@ -150,6 +150,10 @@ def build_document_page_segments(
     """
 
     raw_pages = list(page_texts or [])
+    # Persisted OCR retains form-feed page boundaries even when the transient
+    # page cache is absent. Never feed the whole attachment into a page-1 group.
+    if (not raw_pages or (len(raw_pages) == 1 and "\f" in raw_pages[0])) and "\f" in full_text:
+        raw_pages = full_text.split("\f")
     normalized_pages = [normalize_ocr_text(text).normalized_text for text in raw_pages]
     normalized_full_text = normalize_ocr_text(full_text).normalized_text
     segment_pages = [_segment_source_text(text) for text in raw_pages]
@@ -159,7 +163,19 @@ def build_document_page_segments(
         _base_groups(filename, normalized_pages, normalized_full_text, triage_result),
         normalized_pages,
     )
-    fields = review_fields or {}
+    fields = dict(review_fields or {})
+    # A file-level confirmation covers one logical document only. Never apply
+    # the upload's type/role to unrelated siblings in a combined PDF.
+    known_types = {dtype.value for dtype in DocumentType if dtype != DocumentType.UNKNOWN}
+    if (
+        len(groups) == 1
+        and str(fields.get("field_document_review_confirmed", "")).casefold() in _TRUTHY_VALUES
+        and str(fields.get("field_document_type", "")) in known_types
+    ):
+        fields.setdefault("field_segment_1_document_type", fields["field_document_type"])
+        if fields.get("field_document_role"):
+            fields.setdefault("field_segment_1_role", fields["field_document_role"])
+        fields.setdefault("field_segment_1_review_confirmed", "true")
     segments: list[DocumentPageSegment] = []
 
     for index, group in enumerate(groups, 1):
@@ -205,6 +221,12 @@ def build_document_page_segments(
             and role != DocumentRole.IGNORE
         ):
             role = DocumentRole.SUPPORTING_ORIGIN
+        if (
+            reviewer_confirmed
+            and document_type == DocumentType.OTHER
+            and role != DocumentRole.IGNORE
+        ):
+            role = DocumentRole.SUPPORTING_GOODS_DETAIL
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
         text = _segment_text(page_range, segment_pages, segment_full_text)
@@ -212,6 +234,7 @@ def build_document_page_segments(
             text,
             document_type=document_type,
             role=role,
+            reviewer_confirmed=reviewer_confirmed,
         )
         if evidence_authority == SegmentEvidenceAuthority.HARD_NEGATIVE:
             role = DocumentRole.IGNORE
@@ -343,8 +366,48 @@ def _segment_layout_artifacts(
 ) -> list[OcrLayoutArtifact]:
     """Return artifact projections retaining only a segment's source pages."""
 
-    _ = page_range
-    return [artifact.model_copy(deep=True) for artifact in artifacts]
+    selected_pages = set(page_range)
+    if not selected_pages:
+        return []
+    projected: list[OcrLayoutArtifact] = []
+    for artifact in artifacts:
+        pages = [
+            page.model_copy(deep=True)
+            for page in artifact.pages
+            if page.page_number in selected_pages
+        ]
+        if not pages:
+            continue
+        projected.append(
+            artifact.model_copy(
+                deep=True,
+                update={
+                    "pages": pages,
+                    "normalized_text": _normalized_text_from_layout_pages(pages),
+                },
+            )
+        )
+    return projected
+
+
+def _normalized_text_from_layout_pages(pages: Sequence[OcrPageLayout]) -> str:
+    """Rebuild artifact text from the remaining layout pages only."""
+
+    page_texts: list[str] = []
+    for page in pages:
+        blocks = [block.text.strip() for block in page.blocks if block.text.strip()]
+        if blocks:
+            page_texts.append("\n".join(blocks))
+            continue
+        table_cells = [
+            cell.text.strip()
+            for table in page.tables
+            for cell in table.cells
+            if cell.text.strip()
+        ]
+        if table_cells:
+            page_texts.append("\n".join(table_cells))
+    return "\n\n".join(page_texts)
 
 
 def segment_filename_for_pages(filename: str, page_range: Sequence[int]) -> str:
@@ -415,13 +478,29 @@ def _split_groups_at_authority_boundaries(
             continue
 
         runs: list[tuple[str, list[int]]] = []
+        prior_certificate_id = ""
         for page_number in pages:
             page_text = page_texts[page_number - 1] if 1 <= page_number <= len(page_texts) else ""
+            certificate_id = ""
+            if group.document_type in {
+                DocumentType.ATR_MOVEMENT_CERTIFICATE, DocumentType.CERTIFICATE_OF_ORIGIN,
+                DocumentType.PROOF_OF_ORIGIN, DocumentType.CERTIFICATE_OF_ANALYSIS,
+                DocumentType.CERTIFICATE_OF_QUALITY, DocumentType.INSPECTION_CERTIFICATE,
+            }:
+                match = re.search(
+                    r"\b(?:A\.?\s*T\.?\s*R\.?|certificate)\s*(?:No\.?|Nr\.?|number|#)\s*[:.-]?\s*([A-Z]{0,3}\s*[-/]?\s*\d[\w/-]*)",
+                    page_text, re.IGNORECASE,
+                )
+                if match:
+                    certificate_id = re.sub(r"\s+", "", match.group(1)).upper()
+            new_certificate = bool(certificate_id and prior_certificate_id and certificate_id != prior_certificate_id)
+            if certificate_id:
+                prior_certificate_id = certificate_id
             reason = segment_hard_negative_reason(
                 page_text,
                 document_type=group.document_type,
             ) or ""
-            if runs and runs[-1][0] == reason:
+            if runs and runs[-1][0] == reason and not new_certificate:
                 runs[-1][1].append(page_number)
             else:
                 runs.append((reason, [page_number]))
@@ -577,7 +656,7 @@ def _segment_filename(filename: str, page_range: Sequence[int]) -> str:
     """Return a provenance-friendly segment filename."""
 
     label = _page_label(page_range) or "all"
-    return f"{filename}#pages={label}"
+    return f"{filename.split('#pages=', 1)[0]}#pages={label}"
 
 
 def _page_label(page_range: Sequence[int]) -> str:

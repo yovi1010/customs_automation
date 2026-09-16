@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -44,7 +45,8 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     match_trade_token,
     normalize_language_codes,
 )
-from customs_assistant.core.config import get_config, get_valuation_config
+from customs_assistant.batch.language_detection import detect_document_languages
+from customs_assistant.core.config import get_config, get_triage_config
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
@@ -71,19 +73,37 @@ DOCUMENT_TRIAGE_SYSTEM_PROMPT = """You classify OCR text from customs and logist
 Return strict JSON only. Do not include chain-of-thought. Include only a short
 audit-facing rationale and short evidence snippets copied from the OCR text.
 
-Classify by document structure and purpose, not by filename alone. Distinguish:
+Classify by document structure and purpose, not by filename alone. Prefer a
+specific type over a generic one. Distinguish:
 - commercial_invoice: goods sale invoice with product lines, quantity, unit price, total goods value.
+- proforma_invoice: offer or prepayment invoice, not the final commercial goods sale.
 - credit_note: credit memo/note adjusting an invoice amount or goods value.
 - freight_invoice: invoice for transport/freight charges, not the commercial goods value.
 - service_invoice: customs broker/logistics/service invoice, not the commercial goods value.
+- customs_value_declaration: DV.1 or customs value declaration form.
+- payment_order: bank payment order or payment confirmation.
+- letter_of_credit: documentary credit / L/C advice.
+- purchase_order: buyer purchase order.
+- sales_contract: contract of sale.
 - bill_of_lading: sea/ocean transport document with vessel, port of loading/discharge, B/L number.
+- sea_waybill: non-negotiable sea waybill.
 - cmr: road consignment note, international freight note, CMR box layout.
 - air_waybill: air transport document with AWB/IATA/airport signals.
+- rail_waybill: CIM / SMGS rail consignment note.
+- multimodal_transport_document: FIATA or multimodal transport document.
 - insurance_certificate: marine/cargo insurance certificate or policy for the shipment.
 - packing_list: package, carton, gross/net weight, dimensions, package count.
+- delivery_note: delivery or despatch note that is not a CMR.
+- weight_certificate: weighing ticket, VGM, or draft survey.
 - bill_of_materials: components/input materials/BOM lines, component origin/value/HS references.
-- proof_of_origin: EUR.1, EUR-MED, REX, statement on origin, certificate of origin.
+- cargo_manifest: cargo/container manifest.
+- dangerous_goods_declaration: IMO/IATA dangerous goods declaration.
+- ata_carnet: ATA carnet temporary admission document.
+- tir_carnet: TIR carnet.
+- proof_of_origin: REX, statement on origin, or invoice origin declaration.
 - atr_movement_certificate: A.TR / ATR movement certificate for EU-Turkey customs union goods.
+- eur1_movement_certificate: EUR.1 movement certificate.
+- eur_med_movement_certificate: EUR-MED movement certificate.
 - certificate_of_origin: certificate of non-preferential origin.
 - non_manipulation_statement: bonded warehouse or non-manipulation/direct transport statement.
 - supplier_declaration: supplier or long-term supplier declaration.
@@ -91,16 +111,25 @@ Classify by document structure and purpose, not by filename alone. Distinguish:
 - temporary_storage_declaration: temporary storage, warehouse, or cession declaration.
 - transit_declaration: transit accompanying document or T1/T2/NCTS transit form.
 - transit_item_list: item list attached to a transit declaration.
+- entry_summary_declaration: ENS / ICS2 entry summary.
+- import_licence: import, export, dual-use, or quota licence.
 - certificate_of_analysis: lab/quality analysis certificate with test results or batch data.
-- certificate_of_quality: quality certificate or conformity certificate for goods.
-- inspection_certificate: inspection or material certificate.
-- payment_order: bank payment order or payment confirmation.
-- certificate: non-origin certificate or official supporting certificate.
+- certificate_of_quality: quality certificate for goods.
+- inspection_certificate: inspection or survey certificate.
+- health_certificate: sanitary / food health certificate.
+- veterinary_certificate: live animals or products of animal origin.
+- phytosanitary_certificate: plants or plant products.
+- cites_certificate: CITES permit or certificate.
+- fumigation_certificate: ISPM 15 or wood packing treatment certificate.
+- certificate_of_conformity: CE / DoC / CoC.
+- mill_test_certificate: MTC / EN 10204 material certificate.
+- safety_data_sheet: SDS / MSDS.
+- certificate: residual named certificate that is not origin or the types above.
 - technical_sheet: material/specification/technical datasheet.
 - rules_or_guidance: rules, guidance, form instructions, or explanatory pages.
 - instruction_page: form completion instructions that do not evidence shipment facts.
-- other: recognizable but unsupported.
-- unknown: insufficient evidence.
+- other: real trade document with no listed type. Set a short English name in notes.
+- unknown: blank, unreadable, or not a customs/trade document.
 
 Use roles:
 primary_goods_invoice, supporting_transport, supporting_origin,
@@ -142,6 +171,10 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "invoice": DocumentType.COMMERCIAL_INVOICE,
     "commercial invoice": DocumentType.COMMERCIAL_INVOICE,
     "commercial_invoice": DocumentType.COMMERCIAL_INVOICE,
+    "proforma": DocumentType.PROFORMA_INVOICE,
+    "proforma invoice": DocumentType.PROFORMA_INVOICE,
+    "proforma_invoice": DocumentType.PROFORMA_INVOICE,
+    "pro forma invoice": DocumentType.PROFORMA_INVOICE,
     "credit note": DocumentType.CREDIT_NOTE,
     "credit_note": DocumentType.CREDIT_NOTE,
     "credit memo": DocumentType.CREDIT_NOTE,
@@ -219,8 +252,77 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "material certificate": DocumentType.INSPECTION_CERTIFICATE,
     "health certificate": DocumentType.HEALTH_CERTIFICATE,
     "sanitary certificate": DocumentType.HEALTH_CERTIFICATE,
-    "veterinary health certificate": DocumentType.HEALTH_CERTIFICATE,
     "health_certificate": DocumentType.HEALTH_CERTIFICATE,
+    "veterinary certificate": DocumentType.VETERINARY_CERTIFICATE,
+    "veterinary_certificate": DocumentType.VETERINARY_CERTIFICATE,
+    "veterinary health certificate": DocumentType.VETERINARY_CERTIFICATE,
+    "phytosanitary certificate": DocumentType.PHYTOSANITARY_CERTIFICATE,
+    "phytosanitary_certificate": DocumentType.PHYTOSANITARY_CERTIFICATE,
+    "plant health certificate": DocumentType.PHYTOSANITARY_CERTIFICATE,
+    "cites": DocumentType.CITES_CERTIFICATE,
+    "cites certificate": DocumentType.CITES_CERTIFICATE,
+    "cites_certificate": DocumentType.CITES_CERTIFICATE,
+    "fumigation certificate": DocumentType.FUMIGATION_CERTIFICATE,
+    "fumigation_certificate": DocumentType.FUMIGATION_CERTIFICATE,
+    "ispm 15": DocumentType.FUMIGATION_CERTIFICATE,
+    "certificate of conformity": DocumentType.CERTIFICATE_OF_CONFORMITY,
+    "certificate_of_conformity": DocumentType.CERTIFICATE_OF_CONFORMITY,
+    "mill test certificate": DocumentType.MILL_TEST_CERTIFICATE,
+    "mill_test_certificate": DocumentType.MILL_TEST_CERTIFICATE,
+    "mtc": DocumentType.MILL_TEST_CERTIFICATE,
+    "safety data sheet": DocumentType.SAFETY_DATA_SHEET,
+    "safety_data_sheet": DocumentType.SAFETY_DATA_SHEET,
+    "sds": DocumentType.SAFETY_DATA_SHEET,
+    "msds": DocumentType.SAFETY_DATA_SHEET,
+    "customs value declaration": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "customs_value_declaration": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "dv.1": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "dv1": DocumentType.CUSTOMS_VALUE_DECLARATION,
+    "letter of credit": DocumentType.LETTER_OF_CREDIT,
+    "letter_of_credit": DocumentType.LETTER_OF_CREDIT,
+    "l/c": DocumentType.LETTER_OF_CREDIT,
+    "purchase order": DocumentType.PURCHASE_ORDER,
+    "purchase_order": DocumentType.PURCHASE_ORDER,
+    "sales contract": DocumentType.SALES_CONTRACT,
+    "sales_contract": DocumentType.SALES_CONTRACT,
+    "delivery note": DocumentType.DELIVERY_NOTE,
+    "delivery_note": DocumentType.DELIVERY_NOTE,
+    "despatch note": DocumentType.DELIVERY_NOTE,
+    "weight certificate": DocumentType.WEIGHT_CERTIFICATE,
+    "weight_certificate": DocumentType.WEIGHT_CERTIFICATE,
+    "vgm": DocumentType.WEIGHT_CERTIFICATE,
+    "sea waybill": DocumentType.SEA_WAYBILL,
+    "sea_waybill": DocumentType.SEA_WAYBILL,
+    "seaway bill": DocumentType.SEA_WAYBILL,
+    "rail waybill": DocumentType.RAIL_WAYBILL,
+    "rail_waybill": DocumentType.RAIL_WAYBILL,
+    "cim": DocumentType.RAIL_WAYBILL,
+    "smgs": DocumentType.RAIL_WAYBILL,
+    "multimodal transport document": DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT,
+    "multimodal_transport_document": DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT,
+    "fiata": DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT,
+    "cargo manifest": DocumentType.CARGO_MANIFEST,
+    "cargo_manifest": DocumentType.CARGO_MANIFEST,
+    "dangerous goods declaration": DocumentType.DANGEROUS_GOODS_DECLARATION,
+    "dangerous_goods_declaration": DocumentType.DANGEROUS_GOODS_DECLARATION,
+    "dgd": DocumentType.DANGEROUS_GOODS_DECLARATION,
+    "ata carnet": DocumentType.ATA_CARNET,
+    "ata_carnet": DocumentType.ATA_CARNET,
+    "tir carnet": DocumentType.TIR_CARNET,
+    "tir_carnet": DocumentType.TIR_CARNET,
+    "eur.1": DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+    "eur1": DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+    "eur1_movement_certificate": DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+    "eur-med": DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+    "eur_med": DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+    "eur_med_movement_certificate": DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+    "entry summary declaration": DocumentType.ENTRY_SUMMARY_DECLARATION,
+    "entry_summary_declaration": DocumentType.ENTRY_SUMMARY_DECLARATION,
+    "ens": DocumentType.ENTRY_SUMMARY_DECLARATION,
+    "import licence": DocumentType.IMPORT_LICENCE,
+    "import_licence": DocumentType.IMPORT_LICENCE,
+    "import license": DocumentType.IMPORT_LICENCE,
+    "dual-use licence": DocumentType.IMPORT_LICENCE,
     "payment order": DocumentType.PAYMENT_ORDER,
     "payment_order": DocumentType.PAYMENT_ORDER,
     "certificate": DocumentType.CERTIFICATE,
@@ -257,20 +359,36 @@ _PROFILE_ALIASES: dict[str, ExtractionProfile] = {profile.value: profile for pro
 
 _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.COMMERCIAL_INVOICE: ExtractionProfile.INVOICE,
+    DocumentType.PROFORMA_INVOICE: ExtractionProfile.INVOICE,
     DocumentType.CREDIT_NOTE: ExtractionProfile.INVOICE,
     DocumentType.FREIGHT_INVOICE: ExtractionProfile.TRANSPORT,
     DocumentType.SERVICE_INVOICE: ExtractionProfile.VALUATION,
+    DocumentType.CUSTOMS_VALUE_DECLARATION: ExtractionProfile.VALUATION,
+    DocumentType.LETTER_OF_CREDIT: ExtractionProfile.IGNORE,
+    DocumentType.PURCHASE_ORDER: ExtractionProfile.GENERIC,
+    DocumentType.SALES_CONTRACT: ExtractionProfile.GENERIC,
     DocumentType.NOTICE_OF_ARRIVAL: ExtractionProfile.TRANSPORT,
     DocumentType.DISPATCH_INSTRUCTION: ExtractionProfile.TRANSPORT,
     DocumentType.TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
     DocumentType.BILL_OF_LADING: ExtractionProfile.TRANSPORT,
+    DocumentType.SEA_WAYBILL: ExtractionProfile.TRANSPORT,
     DocumentType.CMR: ExtractionProfile.TRANSPORT,
     DocumentType.AIR_WAYBILL: ExtractionProfile.TRANSPORT,
+    DocumentType.RAIL_WAYBILL: ExtractionProfile.TRANSPORT,
+    DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
+    DocumentType.CARGO_MANIFEST: ExtractionProfile.TRANSPORT,
+    DocumentType.DANGEROUS_GOODS_DECLARATION: ExtractionProfile.IGNORE,
+    DocumentType.ATA_CARNET: ExtractionProfile.IGNORE,
+    DocumentType.TIR_CARNET: ExtractionProfile.TRANSPORT,
     DocumentType.INSURANCE_CERTIFICATE: ExtractionProfile.GENERIC,
     DocumentType.PACKING_LIST: ExtractionProfile.PACKING,
+    DocumentType.DELIVERY_NOTE: ExtractionProfile.PACKING,
+    DocumentType.WEIGHT_CERTIFICATE: ExtractionProfile.PACKING,
     DocumentType.BILL_OF_MATERIALS: ExtractionProfile.BOM,
     DocumentType.PROOF_OF_ORIGIN: ExtractionProfile.ORIGIN,
     DocumentType.ATR_MOVEMENT_CERTIFICATE: ExtractionProfile.ORIGIN,
+    DocumentType.EUR1_MOVEMENT_CERTIFICATE: ExtractionProfile.ORIGIN,
+    DocumentType.EUR_MED_MOVEMENT_CERTIFICATE: ExtractionProfile.ORIGIN,
     DocumentType.CERTIFICATE_OF_ORIGIN: ExtractionProfile.ORIGIN,
     DocumentType.NON_MANIPULATION_STATEMENT: ExtractionProfile.ORIGIN,
     DocumentType.SUPPLIER_DECLARATION: ExtractionProfile.ORIGIN,
@@ -280,35 +398,60 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.PRIOR_CUSTOMS_CALCULATION: ExtractionProfile.IGNORE,
     DocumentType.TRANSIT_DECLARATION: ExtractionProfile.TRANSPORT,
     DocumentType.TRANSIT_ITEM_LIST: ExtractionProfile.TRANSPORT,
+    DocumentType.ENTRY_SUMMARY_DECLARATION: ExtractionProfile.IGNORE,
+    DocumentType.IMPORT_LICENCE: ExtractionProfile.IGNORE,
     DocumentType.CERTIFICATE_OF_ANALYSIS: ExtractionProfile.TECHNICAL,
     DocumentType.CERTIFICATE_OF_QUALITY: ExtractionProfile.TECHNICAL,
     DocumentType.INSPECTION_CERTIFICATE: ExtractionProfile.TECHNICAL,
     DocumentType.HEALTH_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.VETERINARY_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.PHYTOSANITARY_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.CITES_CERTIFICATE: ExtractionProfile.IGNORE,
+    DocumentType.FUMIGATION_CERTIFICATE: ExtractionProfile.PACKING,
+    DocumentType.CERTIFICATE_OF_CONFORMITY: ExtractionProfile.TECHNICAL,
+    DocumentType.MILL_TEST_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.SAFETY_DATA_SHEET: ExtractionProfile.TECHNICAL,
     DocumentType.PAYMENT_ORDER: ExtractionProfile.IGNORE,
     DocumentType.CERTIFICATE: ExtractionProfile.GENERIC,
     DocumentType.TECHNICAL_SHEET: ExtractionProfile.TECHNICAL,
     DocumentType.RULES_OR_GUIDANCE: ExtractionProfile.IGNORE,
     DocumentType.INSTRUCTION_PAGE: ExtractionProfile.IGNORE,
-    DocumentType.OTHER: ExtractionProfile.GENERIC,
+    DocumentType.OTHER: ExtractionProfile.TECHNICAL,
     DocumentType.UNKNOWN: ExtractionProfile.GENERIC,
 }
 
 _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.COMMERCIAL_INVOICE: DocumentRole.PRIMARY_GOODS_INVOICE,
+    DocumentType.PROFORMA_INVOICE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.CREDIT_NOTE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.FREIGHT_INVOICE: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.SERVICE_INVOICE: DocumentRole.SUPPORTING_VALUATION,
+    DocumentType.CUSTOMS_VALUE_DECLARATION: DocumentRole.SUPPORTING_VALUATION,
+    DocumentType.LETTER_OF_CREDIT: DocumentRole.IGNORE,
+    DocumentType.PURCHASE_ORDER: DocumentRole.IGNORE,
+    DocumentType.SALES_CONTRACT: DocumentRole.IGNORE,
     DocumentType.NOTICE_OF_ARRIVAL: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.DISPATCH_INSTRUCTION: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.BILL_OF_LADING: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.SEA_WAYBILL: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.CMR: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.AIR_WAYBILL: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.RAIL_WAYBILL: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.CARGO_MANIFEST: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.DANGEROUS_GOODS_DECLARATION: DocumentRole.IGNORE,
+    DocumentType.ATA_CARNET: DocumentRole.IGNORE,
+    DocumentType.TIR_CARNET: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.INSURANCE_CERTIFICATE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.PACKING_LIST: DocumentRole.SUPPORTING_PACKING,
+    DocumentType.DELIVERY_NOTE: DocumentRole.SUPPORTING_PACKING,
+    DocumentType.WEIGHT_CERTIFICATE: DocumentRole.SUPPORTING_PACKING,
     DocumentType.BILL_OF_MATERIALS: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.PROOF_OF_ORIGIN: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.ATR_MOVEMENT_CERTIFICATE: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.EUR1_MOVEMENT_CERTIFICATE: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.EUR_MED_MOVEMENT_CERTIFICATE: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.CERTIFICATE_OF_ORIGIN: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.NON_MANIPULATION_STATEMENT: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.SUPPLIER_DECLARATION: DocumentRole.SUPPORTING_ORIGIN,
@@ -318,31 +461,69 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.PRIOR_CUSTOMS_CALCULATION: DocumentRole.IGNORE,
     DocumentType.TRANSIT_DECLARATION: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.TRANSIT_ITEM_LIST: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.ENTRY_SUMMARY_DECLARATION: DocumentRole.IGNORE,
+    DocumentType.IMPORT_LICENCE: DocumentRole.IGNORE,
     DocumentType.CERTIFICATE_OF_ANALYSIS: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.CERTIFICATE_OF_QUALITY: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.INSPECTION_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.HEALTH_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.VETERINARY_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.PHYTOSANITARY_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.CITES_CERTIFICATE: DocumentRole.IGNORE,
+    DocumentType.FUMIGATION_CERTIFICATE: DocumentRole.SUPPORTING_PACKING,
+    DocumentType.CERTIFICATE_OF_CONFORMITY: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.MILL_TEST_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.SAFETY_DATA_SHEET: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.PAYMENT_ORDER: DocumentRole.IGNORE,
     DocumentType.CERTIFICATE: DocumentRole.UNKNOWN,
     DocumentType.TECHNICAL_SHEET: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.RULES_OR_GUIDANCE: DocumentRole.IGNORE,
     DocumentType.INSTRUCTION_PAGE: DocumentRole.IGNORE,
-    DocumentType.OTHER: DocumentRole.UNKNOWN,
+    DocumentType.OTHER: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.UNKNOWN: DocumentRole.UNKNOWN,
 }
 
 _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
     (
         DocumentType.NOTICE_OF_ARRIVAL,
-        ("notice of arrival", "arrival notice", "cargo arrival notice"),
+        (
+            "notice of arrival",
+            "arrival notice",
+            "cargo arrival notice",
+            "уведомление за пристигане",
+            "известие за пристигане",
+        ),
     ),
     (
         DocumentType.DISPATCH_INSTRUCTION,
-        ("dispatch instruction", "dispatch instructions", "shipping instruction"),
+        (
+            "dispatch instruction",
+            "dispatch instructions",
+            "shipping instruction",
+            "заявка за автомобилен транспорт",
+            "нареждане за експедиция",
+            "нареждане за операции с контейнери",
+        ),
+    ),
+    (
+        DocumentType.SEA_WAYBILL,
+        (
+            "sea waybill",
+            "non-negotiable sea waybill",
+            "non negotiable sea waybill",
+        ),
     ),
     (
         DocumentType.HEALTH_CERTIFICATE,
-        ("health certificate", "sanitary certificate", "veterinary health certificate"),
+        ("health certificate", "sanitary certificate"),
+    ),
+    (
+        DocumentType.VETERINARY_CERTIFICATE,
+        ("veterinary certificate", "veterinary health certificate"),
+    ),
+    (
+        DocumentType.PHYTOSANITARY_CERTIFICATE,
+        ("phytosanitary certificate", "plant health certificate"),
     ),
     (
         DocumentType.TARIFF_NOTICE,
@@ -413,6 +594,8 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
             "analysis certificate",
             "laboratory analysis",
             "test certificate",
+            "certificado de análisis",
+            "certificado de analisis",
         ),
     ),
     (
@@ -424,7 +607,24 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
         (
             "certificate of quality",
             "quality certificate",
+            "quality control certificate",
             "certificate of conformity",
+        ),
+    ),
+    (
+        DocumentType.SAFETY_DATA_SHEET,
+        (
+            "material safety data sheet",
+            "safety data sheet",
+            "msds",
+        ),
+    ),
+    (
+        DocumentType.TIR_CARNET,
+        (
+            "tir carnet",
+            "тир карнет",
+            "carnet tir",
         ),
     ),
     (
@@ -455,9 +655,13 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
         DocumentType.INSURANCE_CERTIFICATE,
         (
             "insurance certificate",
+            "certificate of insurance",
             "marine insurance certificate",
             "cargo insurance certificate",
             "insurance policy",
+            "застрахователна полица",
+            "сертификат за застраховка",
+            "не е застрахована",
         ),
     ),
     (
@@ -473,6 +677,8 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
             "terminal invoice",
             "terminal handling invoice",
             "terminal handling charges",
+            "terminal handling charge",
+            "delivery order fee",
             "митническо представителство",
         ),
     ),
@@ -483,18 +689,25 @@ _ANALYSIS_CERTIFICATE_STRUCTURE_RE = re.compile(
     r"analysis\s+certificate|"
     r"laboratory\s+analysis|"
     r"test\s+certificate|"
+    r"certificado\s+de\s+an[aá]lisis|"
     r"batch\s+(?:no|number)|"
     r"test\s+result"
     r")\b",
     re.IGNORECASE,
 )
 _ANALYSIS_CERTIFICATE_HEADING_RE = re.compile(
-    r"\b(certificate\s+of\s+analysis|analysis\s+certificate|laboratory\s+analysis|test\s+certificate)\b",
+    r"\b("
+    r"certificate\s+of\s+analysis|"
+    r"analysis\s+certificate|"
+    r"laboratory\s+analysis|"
+    r"test\s+certificate|"
+    r"certificado\s+de\s+an[aá]lisis"
+    r")\b",
     re.IGNORECASE,
 )
 _ANALYSIS_CERTIFICATE_DETAIL_PATTERNS = (
     re.compile(r"\b(batch|lot)\s*(?:no|number|id|code)?\b", re.IGNORECASE),
-    re.compile(r"\b(test\s+parameter|parameter|analyte|test\s+result|result)\b", re.IGNORECASE),
+    re.compile(r"\b(test\s+parameters?|parameters?|analytes?|test\s+results?|results?)\b", re.IGNORECASE),
     re.compile(r"\b(specification|test\s+method|method|assay|moisture|purity|concentration)\b", re.IGNORECASE),
     re.compile(r"\b(product|grade|cas\s*(?:no|number)?)\b", re.IGNORECASE),
 )
@@ -502,6 +715,7 @@ _QUALITY_CERTIFICATE_STRUCTURE_RE = re.compile(
     r"\b("
     r"certificate\s+of\s+quality|"
     r"quality\s+certificate|"
+    r"quality\s+control\s+certificate|"
     r"certificate\s+of\s+conformity|"
     r"conformity\s+certificate"
     r")\b",
@@ -524,11 +738,20 @@ _CREDIT_NOTE_STRUCTURE_RE = re.compile(
     re.IGNORECASE,
 )
 _INSURANCE_CERTIFICATE_STRUCTURE_RE = re.compile(
-    r"\b((?:marine|cargo)?\s*insurance\s+(?:certificate|policy)|insured\s+value|premium)\b",
+    r"\b("
+    r"(?:marine|cargo)?\s*insurance\s+(?:certificate|policy)|"
+    r"certificate\s+of\s+insurance|"
+    r"insured\s+value|"
+    r"sum\s+insured|"
+    r"premium|"
+    r"застрахователна\s+полица|"
+    r"сертификат\s+за\s+застраховка|"
+    r"не\s+е\s+застрахована"
+    r")\b",
     re.IGNORECASE,
 )
 _BILL_OF_LADING_TITLE_RE = re.compile(
-    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+lading\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
+    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+la[dn]ding\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
     re.IGNORECASE,
 )
 _BILL_OF_LADING_STRUCTURAL_RE = re.compile(
@@ -645,6 +868,9 @@ _LEGAL_MATERIAL_TYPES = {
     DocumentType.NOTICE_OF_ARRIVAL,
     DocumentType.DISPATCH_INSTRUCTION,
     DocumentType.BILL_OF_LADING,
+    DocumentType.SEA_WAYBILL,
+    DocumentType.TIR_CARNET,
+    DocumentType.SAFETY_DATA_SHEET,
     DocumentType.CMR,
 }
 _SAFE_SPECIFIC_TYPE_PRIORITY: dict[DocumentType, int] = {
@@ -653,6 +879,7 @@ _SAFE_SPECIFIC_TYPE_PRIORITY: dict[DocumentType, int] = {
     DocumentType.ATR_MOVEMENT_CERTIFICATE: 1,
     DocumentType.CERTIFICATE_OF_ANALYSIS: 2,
     DocumentType.CERTIFICATE_OF_QUALITY: 2,
+    DocumentType.SAFETY_DATA_SHEET: 2,
     DocumentType.INSPECTION_CERTIFICATE: 2,
     DocumentType.TECHNICAL_SHEET: 3,
     DocumentType.CREDIT_NOTE: 4,
@@ -661,6 +888,8 @@ _SAFE_SPECIFIC_TYPE_PRIORITY: dict[DocumentType, int] = {
     DocumentType.SERVICE_INVOICE: 5,
     DocumentType.NOTICE_OF_ARRIVAL: 5,
     DocumentType.DISPATCH_INSTRUCTION: 5,
+    DocumentType.SEA_WAYBILL: 5,
+    DocumentType.TIR_CARNET: 5,
     DocumentType.HEALTH_CERTIFICATE: 5,
     DocumentType.PAYMENT_ORDER: 5,
     DocumentType.CUSTOMS_DECLARATION: 6,
@@ -689,8 +918,21 @@ _LEGAL_MATERIAL_ROLES = {
 }
 _NOTIFICATION_LETTER_RE = re.compile(
     r"\b(?:notification|notificaiton)\s+letter\b|"
-    r"\b(?:notice|notification)\s+of\s+(?:arrival|forwarding)\b|"
-    r"уведомително\s+писмо|уведомление|препращане\s+на\s+документи",
+    r"\bnotification\s+of\s+forwarding\b|"
+    r"уведомително\s+писмо|"
+    r"препращане\s+на\s+документи",
+    flags=re.IGNORECASE,
+)
+_ARRIVAL_NOTICE_RE = re.compile(
+    r"\b(?:notice\s+of\s+arrival|arrival\s+notice|cargo\s+arrival\s+notice)\b|"
+    r"уведомление\s+за\s+пристигане|"
+    r"известие\s+за\s+пристигане",
+    flags=re.IGNORECASE,
+)
+_BLANK_FORM_FILLER_RE = re.compile(r"[.\u2026_]{8,}")
+_ISO_CONTAINER_RE = re.compile(r"\b[A-Z]{4}\d{7}\b")
+_FILLED_TRANSPORT_REF_RE = re.compile(
+    r"\b(?:BL|B/?L|BKG)[A-Z0-9]{5,}\b",
     flags=re.IGNORECASE,
 )
 _NOTIFICATION_COMMERCIAL_INVOICE_RE = re.compile(
@@ -702,6 +944,63 @@ _OCR_IMAGE_PLACEHOLDER_RE = re.compile(
     r"!\[[^\]]*\]\([^)]*\)|\bimg-\d+\.(?:jpe?g|png|webp|gif)\b",
     flags=re.IGNORECASE,
 )
+
+
+def failed_document_triage_result(
+    *,
+    filename: str,
+    page_count: int,
+) -> DocumentTriageResult:
+    """Return a review-required triage result after classifier failure.
+
+    Args:
+        filename: Source file name.
+        page_count: Number of OCR pages that were being classified.
+
+    Returns:
+        Unknown, review-required triage result with a `triage_failed` warning.
+    """
+
+    pages = list(range(1, max(page_count, 1) + 1))
+    rationale = "Document triage failed; reviewer confirmation is required."
+    decisions = [
+        DocumentTriageDecision(
+            filename=filename,
+            document_type=DocumentType.UNKNOWN,
+            role=DocumentRole.UNKNOWN,
+            confidence=0.0,
+            page_range=[page_number],
+            missing_signals=["triage_failed"],
+            recommended_extraction_profile=ExtractionProfile.GENERIC,
+            needs_human_review=True,
+            rationale=rationale,
+            source="triage_failed",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            abstained=True,
+        )
+        for page_number in pages
+    ]
+    group = DocumentTriageGroup(
+        filename=filename,
+        document_type=DocumentType.UNKNOWN,
+        role=DocumentRole.UNKNOWN,
+        confidence=0.0,
+        page_range=pages,
+        missing_signals=["triage_failed"],
+        recommended_extraction_profile=ExtractionProfile.GENERIC,
+        needs_human_review=True,
+        rationale=rationale,
+        source="triage_failed",
+        usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+        abstained=True,
+    )
+    return DocumentTriageResult(
+        filename=filename,
+        page_decisions=decisions,
+        groups=[group],
+        needs_human_review=True,
+        warnings=["triage_failed"],
+    )
 
 
 class DocumentTriageClassifier:
@@ -877,6 +1176,21 @@ class DocumentTriageClassifier:
         else:
             final_decision = llm_decision
             final_decision_reason = "deterministic_unknown_llm_available"
+        if (
+            disagreement
+            and "family" in disagreement_scope
+            and llm_decision.document_type != deterministic.document_type
+            and final_decision.document_type == llm_decision.document_type
+        ):
+            missing = list(final_decision.missing_signals)
+            if "triage_type_disagreement" not in missing:
+                missing.append("triage_type_disagreement")
+            final_decision = final_decision.model_copy(
+                update={
+                    "missing_signals": missing,
+                    "needs_human_review": True,
+                }
+            )
         if disagreement and disagreement_scope and not final_decision.triage_disagreement_scope:
             final_decision = final_decision.model_copy(update={"triage_disagreement_scope": disagreement_scope})
         if disagreement:
@@ -1333,9 +1647,34 @@ class DocumentTriageClassifier:
         if document_type == DocumentType.TRANSPORT_DOCUMENT:
             return match_any_signal(text, group_aliases(language_codes, "route_signals")) is not None
         if document_type == DocumentType.NOTICE_OF_ARRIVAL:
-            return re.search(r"\b(?:notice of arrival|arrival notice)\b", text, re.IGNORECASE) is not None
+            return _ARRIVAL_NOTICE_RE.search(text) is not None
         if document_type == DocumentType.DISPATCH_INSTRUCTION:
-            return re.search(r"\b(?:dispatch|shipping) instructions?\b", text, re.IGNORECASE) is not None
+            return re.search(
+                r"\b(?:dispatch|shipping) instructions?\b|"
+                r"заявка\s+за\s+автомобилен\s+транспорт|"
+                r"нареждане\s+за\s+експедиция|"
+                r"нареждане\s+за\s+операции\s+с\s+контейнери",
+                text,
+                re.IGNORECASE,
+            ) is not None
+        if document_type == DocumentType.SEA_WAYBILL:
+            return re.search(
+                r"\b(?:non[-\s]?negotiable\s+)?sea\s+waybill\b",
+                text,
+                re.IGNORECASE,
+            ) is not None
+        if document_type == DocumentType.TIR_CARNET:
+            return re.search(
+                r"\b(?:tir\s+carnet|carnet\s+tir)\b|тир\s+карнет",
+                text,
+                re.IGNORECASE,
+            ) is not None
+        if document_type == DocumentType.SAFETY_DATA_SHEET:
+            return re.search(
+                r"\b(?:material\s+safety\s+data\s+sheet|safety\s+data\s+sheet|msds)\b",
+                text,
+                re.IGNORECASE,
+            ) is not None
         return False
 
     def _helper_customs_context_conflicts_with_origin(
@@ -1495,16 +1834,27 @@ class DocumentTriageClassifier:
             Page-level decisions and consecutive page groups.
         """
 
-        decisions: list[DocumentTriageDecision] = []
-        for index, page_text in enumerate(per_page_texts, 1):
-            decision = await self.classify_document(
-                page_text,
-                filename=filename,
-                source_type=source_type,
-                page_number=index,
-                language=language,
+        max_concurrency = max(1, get_config().triage_page_max_concurrency)
+        semaphore = asyncio.Semaphore(max_concurrency)
+
+        async def _classify_page(index: int, page_text: str) -> DocumentTriageDecision:
+            async with semaphore:
+                return await self.classify_document(
+                    page_text,
+                    filename=filename,
+                    source_type=source_type,
+                    page_number=index,
+                    language=language,
+                )
+
+        decisions = list(
+            await asyncio.gather(
+                *(
+                    _classify_page(index, page_text)
+                    for index, page_text in enumerate(per_page_texts, 1)
+                )
             )
-            decisions.append(decision)
+        )
 
         decisions = self._apply_page_context_rules(decisions, per_page_texts)
         groups = self._group_decisions(decisions)
@@ -1581,6 +1931,21 @@ class DocumentTriageClassifier:
         ):
             return decision
         context_excerpt = self._first_matching_line(page_text, _SUPPORTING_INVOICE_CONTEXT_RE)
+        if (
+            previous_type in {DocumentType.SERVICE_INVOICE, DocumentType.FREIGHT_INVOICE}
+            and not self.reconciler._has_goods_table_text_signal(page_text)
+            and re.search(r"\b(?:bank\s+charges|remarks|terms|conditions|remitted|deductions)\b", page_text, re.IGNORECASE)
+        ):
+            adjusted = decision.model_copy(update={
+                "document_type": DocumentType.INSTRUCTION_PAGE,
+                "role": DocumentRole.IGNORE,
+                "recommended_extraction_profile": ExtractionProfile.IGNORE,
+                "usable_for": self._triage_uses_for_document(DocumentType.INSTRUCTION_PAGE, DocumentRole.IGNORE),
+                "legal_function": self._legal_function_for_document_type(DocumentType.INSTRUCTION_PAGE),
+                "rationale": "Payment terms continuing a service invoice; no goods table is present.",
+                "source": self._append_source(decision.source, "page_context"),
+            })
+            return self._with_refreshed_audit_final(adjusted, final_decision_reason="page_context_invoice_terms")
         follows_inspection_certificate = previous_type == DocumentType.INSPECTION_CERTIFICATE
         if not context_excerpt and not follows_inspection_certificate:
             return decision
@@ -1740,6 +2105,26 @@ class DocumentTriageClassifier:
             if first_line:
                 evidence = [first_line]
 
+        # Analytical totals are not transaction totals. Require a real heading
+        # and independent test structure, and retain review for competing titles.
+        heading_text = "\n".join(line for line in normalized.splitlines() if line.strip())
+        heading_text = "\n".join(heading_text.splitlines()[:8])
+        if (
+            self._has_strong_analysis_certificate_authority(normalized)
+            and not re.search(r"\b(?:commercial|freight|service)\s+invoice\b", heading_text, re.IGNORECASE)
+            and document_type in {DocumentType.COMMERCIAL_INVOICE, DocumentType.UNKNOWN, DocumentType.OTHER}
+        ):
+            document_type = DocumentType.CERTIFICATE_OF_ANALYSIS
+            role = _ROLE_BY_TYPE[document_type]
+            confidence = max(confidence, self.confidence_threshold)
+            record = record.model_copy(update={
+                "document_type": document_type,
+                "role": role,
+                "legal_function": self._legal_function_for_document_type(document_type),
+                "usable_for": self._triage_uses_for_document(document_type, role),
+            }) if record is not None else None
+            evidence = [line for line in normalized.splitlines() if _ANALYSIS_CERTIFICATE_HEADING_RE.search(line)]
+
         profile = _PROFILE_BY_TYPE.get(document_type, ExtractionProfile.GENERIC)
         role = (
             role
@@ -1776,6 +2161,37 @@ class DocumentTriageClassifier:
                     "matched_alias": record.matched_alias,
                     "matched_alias_span": record.matched_alias_span,
                     "source_filename": filename,
+                },
+            )
+
+        language_context = detect_document_languages(normalized)
+        if language_context.unsupported_language:
+            missing_signals = self._dedupe_strings(
+                [*missing_signals, "unsupported_language"],
+                limit=8,
+            )
+            needs_human_review = True
+            signal_explanation = signal_explanation.model_copy(
+                update={"escalation_reason": "unsupported_language"}
+            )
+            heading_lines = [line.strip() for line in normalized.splitlines() if line.strip()][:6]
+            logger.debug(
+                "Document triage unsupported language",
+                extra={
+                    "detected_script": language_context.detected_script,
+                    "applied_language_packs": list(language_context.applied_language_packs),
+                    "dictionary_hit_count": len(signal_explanation.primary_signals),
+                    "unmatched_heading_count": len(heading_lines),
+                },
+            )
+            log_safe_event(
+                logger,
+                logging.INFO,
+                "document_triage.unsupported_language",
+                metrics={
+                    "dictionary_hit_count": len(signal_explanation.primary_signals),
+                    "unmatched_heading_count": len(heading_lines),
+                    "applied_pack_count": len(language_context.applied_language_packs),
                 },
             )
 
@@ -1822,6 +2238,21 @@ class DocumentTriageClassifier:
                     "needs_human_review": True,
                     "rationale": "Air-waybill wording lacked the required transport-form structure.",
                     "legal_function": self._legal_function_for_document_type(DocumentType.UNKNOWN),
+                    "usable_for": [DocumentEvidenceUse.REVIEW_ONLY],
+                }
+            )
+        if (
+            decision.document_type == DocumentType.DISPATCH_INSTRUCTION
+            and self._is_blank_dispatch_form(normalized)
+        ):
+            decision = decision.model_copy(
+                update={
+                    "needs_human_review": True,
+                    "missing_signals": self._dedupe_strings(
+                        [*decision.missing_signals, "blank_form_unfilled"],
+                        limit=8,
+                    ),
+                    "rationale": "Dispatch form is unfilled; reviewer confirmation is required.",
                     "usable_for": [DocumentEvidenceUse.REVIEW_ONLY],
                 }
             )
@@ -1958,6 +2389,8 @@ class DocumentTriageClassifier:
         """Route notification/forwarding letters away from declaration extraction."""
 
         combined = f"{filename}\n{normalized}"
+        if _ARRIVAL_NOTICE_RE.search(combined):
+            return None
         if not _NOTIFICATION_LETTER_RE.search(combined):
             return None
         heading_text = "\n".join([filename, *[line for line in normalized.splitlines() if line.strip()][:8]])
@@ -1981,49 +2414,20 @@ class DocumentTriageClassifier:
             ],
             limit=8,
         )
-        is_arrival_notice = re.search(
-            r"\b(?:notice\s+of\s+arrival|arrival\s+notice|cargo\s+arrival\s+notice)\b",
-            combined,
-            re.IGNORECASE,
-        ) is not None
         decision = DocumentTriageDecision(
             filename=filename,
-            document_type=(
-                DocumentType.NOTICE_OF_ARRIVAL
-                if is_arrival_notice
-                else DocumentType.OTHER
-            ),
-            role=(
-                DocumentRole.SUPPORTING_TRANSPORT
-                if is_arrival_notice
-                else DocumentRole.IGNORE
-            ),
+            document_type=DocumentType.OTHER,
+            role=DocumentRole.IGNORE,
             confidence=0.92,
             page_range=[page_number] if page_number is not None else [],
             evidence_snippets=self._limit_strings(evidence, limit=5, max_len=240),
             missing_signals=[],
-            recommended_extraction_profile=(
-                ExtractionProfile.TRANSPORT
-                if is_arrival_notice
-                else ExtractionProfile.IGNORE
-            ),
+            recommended_extraction_profile=ExtractionProfile.IGNORE,
             needs_human_review=False,
-            rationale=(
-                "Arrival notice retained as supporting transport evidence."
-                if is_arrival_notice
-                else "Notification or forwarding letter routed to ignore."
-            ),
+            rationale="Notification or forwarding letter routed to ignore.",
             source="deterministic_notification_letter",
-            legal_function=self._legal_function_for_document_type(
-                DocumentType.NOTICE_OF_ARRIVAL
-                if is_arrival_notice
-                else DocumentType.OTHER
-            ),
-            usable_for=(
-                [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
-                if is_arrival_notice
-                else [DocumentEvidenceUse.REVIEW_ONLY]
-            ),
+            legal_function=self._legal_function_for_document_type(DocumentType.OTHER),
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
             source_provenance=[
                 EvidenceProvenance(
                     source_document=filename,
@@ -2039,7 +2443,7 @@ class DocumentTriageClassifier:
             applied_language_packs=["bg", "en"],
             signal_explanation=signal_explanation,
         )
-        return self._apply_candidate_calibration(decision) if is_arrival_notice else decision
+        return decision
 
     def _low_content_ocr_artifact_decision(
         self,
@@ -2078,10 +2482,10 @@ class DocumentTriageClassifier:
             confidence=0.9,
             page_range=[page_number] if page_number is not None else [],
             evidence_snippets=self._limit_strings(evidence, limit=3, max_len=160),
-            missing_signals=[],
+            missing_signals=["ocr_text_missing"],
             recommended_extraction_profile=ExtractionProfile.IGNORE,
-            needs_human_review=False,
-            rationale="Low-content OCR image/page artifact routed to ignore.",
+            needs_human_review=True,
+            rationale="Low-content OCR image/page artifact requires review; no extractable text.",
             source="deterministic_ocr_artifact",
             legal_function=self._legal_function_for_document_type(DocumentType.OTHER),
             usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
@@ -2113,6 +2517,18 @@ class DocumentTriageClassifier:
         meaningful_words = re.findall(r"[^\W\d_]{3,}", remainder, flags=re.UNICODE)
         return len(meaningful_words) <= 2 and len(remainder.strip()) <= 50
 
+    @staticmethod
+    def _is_blank_dispatch_form(text: str) -> bool:
+        """Return whether a dispatch/haulage form has filler marks and no live IDs."""
+
+        if not _BLANK_FORM_FILLER_RE.search(text):
+            return False
+        if _ISO_CONTAINER_RE.search(text):
+            return False
+        if _FILLED_TRANSPORT_REF_RE.search(text):
+            return False
+        return True
+
     async def _classify_with_llm(
         self,
         text: str,
@@ -2123,7 +2539,7 @@ class DocumentTriageClassifier:
     ) -> DocumentTriageDecision:
         """Classify ambiguous OCR text with the configured LLM provider."""
 
-        provider = self.provider or get_llm_provider(get_valuation_config())
+        provider = self.provider or get_llm_provider(get_triage_config())
         page_label = str(page_number) if page_number is not None else "full document"
         max_chars = get_config().triage_max_llm_chars
         prompt_text = text[:max_chars]
@@ -2422,7 +2838,7 @@ class DocumentTriageClassifier:
             "final_confidence": final_decision.confidence,
             "evidence_hash": text_digest(evidence_text),
             "evidence_length": len(evidence_text),
-            "evidence_preview": safe_evidence_log(evidence_text, source_id=doc_id),
+            "evidence_preview": f"[redacted:{text_digest(evidence_text)}]",
             "final_decision_reason": final_decision_reason,
             "triage_disagreement_scope": disagreement_scope,
         }
@@ -2481,7 +2897,9 @@ class DocumentTriageClassifier:
     ) -> bool:
         """Return whether deterministic triage should be checked by the LLM."""
 
-        if decision.document_type == DocumentType.OTHER and decision.role == DocumentRole.IGNORE:
+        if decision.source == "deterministic_ocr_artifact":
+            return False
+        if decision.source == "deterministic_notification_letter":
             return False
         if decision.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
             return True
@@ -2862,7 +3280,7 @@ class DocumentTriageClassifier:
             TypeError: If lineage values cannot be deterministically hashed.
         """
 
-        model_config = get_valuation_config()
+        model_config = get_triage_config()
         app_config = get_config()
         prompt_sha = hashlib.sha256(DOCUMENT_TRIAGE_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
         decided_at = datetime.now(UTC)

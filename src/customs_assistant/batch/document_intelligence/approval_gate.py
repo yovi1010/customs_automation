@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict
 
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
-from customs_assistant.batch.document_intelligence.review_state import project_reviewed_packet
+from customs_assistant.batch.document_intelligence.fact_resolution import reviewed_fact_selections
+from customs_assistant.batch.document_intelligence.review_state import (
+    project_reviewed_packet_with_outcomes,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
     DocumentValidationSeverity,
@@ -120,18 +123,38 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
     report = None
     current_validation_issue_ids: set[str] = set()
     current_validation_severity_by_id: dict[str, DocumentValidationSeverity] = {}
+    current_validation_stages: dict[str, str | None] = {}
     if bundle is not None:
-        effective_bundle = project_reviewed_packet(bundle, snapshot)
+        projection = project_reviewed_packet_with_outcomes(bundle, snapshot)
+        effective_bundle = projection.effective_bundle
+        for rejection in projection.rejected_corrections:
+            blockers.append(
+                MaterialApprovalBlocker(
+                    issue_id=f"reviewed_projection.rejected:{rejection.field_key}",
+                    severity="blocking",
+                    blocks_stage="evidence_approval",
+                    field_key=rejection.field_key,
+                    affected_ids=(rejection.field_key,),
+                    message=rejection.reason,
+                    suggested_action=(
+                        "Correct the field using its supported packet or source-row review control."
+                    ),
+                )
+            )
         report = DocumentValidationEngine().validate_for_approval(
             effective_bundle,
             existing_report=job.document_validation_report,
+            selected_values=reviewed_fact_selections(job.packet_review_command_log, snapshot),
         )
         current_validation_issue_ids = {issue.issue_id for issue in report.issues}
         current_validation_severity_by_id = {
             issue.issue_id: issue.severity for issue in report.issues
         }
+        current_validation_stages = {issue.issue_id: issue.blocks_stage for issue in report.issues}
     for issue in snapshot.issues:
         if issue.resolved:
+            continue
+        if current_validation_severity_by_id.get(issue.issue_id) is DocumentValidationSeverity.INFO:
             continue
         if (
             issue.issue_id in resolved_queue_issue_ids
@@ -144,7 +167,7 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
             and not issue.issue_id.startswith("migration:")
         ):
             continue
-        stage = _issue_blocking_stage(issue.issue_id, issue.severity)
+        stage = current_validation_stages.get(issue.issue_id) or _issue_blocking_stage(issue.issue_id, issue.severity)
         blockers.append(
             MaterialApprovalBlocker(
                 issue_id=issue.issue_id,
@@ -180,12 +203,17 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
             for row in snapshot.reviewed_rows
         )
         for issue in report.issues:
+            if issue.severity is DocumentValidationSeverity.INFO:
+                continue
             if (
                 issue.issue_id in resolved_queue_issue_ids
                 and issue.severity is not DocumentValidationSeverity.BLOCKING
+                and not issue.issue_id.startswith("fact_resolution:")
             ):
                 continue
-            if issue.severity is DocumentValidationSeverity.REVIEW_REQUIRED and issue.issue_id in resolved_warning_ids:
+            if (issue.severity is DocumentValidationSeverity.REVIEW_REQUIRED
+                    and issue.issue_id in resolved_warning_ids
+                    and not issue.issue_id.startswith("fact_resolution:")):
                 continue
             if issue.issue_id == "pre_decision_no_normalized_goods_lines" and reviewed_rows_are_usable:
                 continue
@@ -196,7 +224,7 @@ def build_material_approval_gate(job: BatchJob) -> MaterialApprovalGate:
                 "invoice_material_verifier_dispute",
             }:
                 continue
-            stage = _issue_blocking_stage(issue.issue_id, issue.severity.value)
+            stage = issue.blocks_stage or _issue_blocking_stage(issue.issue_id, issue.severity.value)
             blockers.append(
                 MaterialApprovalBlocker(
                     issue_id=issue.issue_id,

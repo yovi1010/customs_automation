@@ -48,6 +48,7 @@ from customs_assistant.batch.line_set_integrity import (
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.batch.document_intelligence.models import DeclarationSourceAnchor
 
 from .batch_set1_helpers import FakeClassifier, hostalen_classification_result
 
@@ -71,6 +72,140 @@ def test_extraction_snapshot_prefers_source_candidate_identity_over_values() -> 
 
     assert original_snapshot.entries[0].source_line_id == "candidate-source-row-1"
     assert corrected_snapshot.entries[0].source_line_id == "candidate-source-row-1"
+
+
+@pytest.mark.parametrize("difference", [None, "page", "document", "amount", "repeated", "excerpt", "same_table"])
+def test_parser_views_of_one_printed_row_do_not_duplicate_integrity(difference: str | None) -> None:
+    """Different parser coordinates need identical scoped evidence to coalesce."""
+    first = _candidate(description="Synthetic polymer", quantity=Decimal("12.5"),
+                       value=Decimal("1250"), row_number=6)
+    first.candidate_id = "schema-row"
+    first.strategy_name = "schema_agent"
+    first.provenance[0].source_document_id = "doc-synthetic"
+    first.provenance[0].source_segment_id = "segment-synthetic"
+    first.provenance[0].page_number = 1
+    first.provenance[0].excerpt = "Synthetic polymer | 12.5 MT | 1250 USD"
+    second = first.model_copy(deep=True)
+    second.candidate_id = "parser-row"
+    second.strategy_name = "label_value_split_form"
+    second.provenance[0].source_document += "#pages=1"
+    second.provenance[0].table_id = "split-form-invoice-lines"
+    second.provenance[0].row_number = None
+    second.provenance[0].line_number = 47
+    if difference == "page":
+        second.provenance[0].page_number = 2
+    elif difference == "document":
+        second.provenance[0].source_document_id = "different-document"
+    elif difference == "amount":
+        second.value = 999
+        second.exact_value = ExactCustomsNumber.parse("999", locale="en", currency="USD")
+    elif difference == "excerpt":
+        second.provenance[0].excerpt = "Another printed row"
+    elif difference == "same_table":
+        second.provenance[0].table_id = first.provenance[0].table_id
+        second.provenance[0].row_number = 7
+    candidates = [first, second]
+    if difference == "repeated":
+        repeated = first.model_copy(deep=True)
+        repeated.candidate_id = "second-schema-row"
+        repeated.provenance[0].row_number = 7
+        candidates.append(repeated)
+    snapshot = line_set_snapshot_from_goods_candidates(candidates)
+    assert snapshot.line_count == (1 if difference is None else len(candidates))
+    assert candidates[0].candidate_id == "schema-row"
+
+
+def test_corrected_description_keeps_identity_when_candidate_ids_were_regenerated() -> None:
+    """Absolute source line identity survives regenerated IDs and table row offsets."""
+    candidate = GoodsLineCandidate(
+        candidate_id="regenerated", description="/24 IBC DRUMS", quantity=2, value=20,
+        currency="EUR", provenance=[EvidenceProvenance(
+            source_document="synthetic.pdf", source_document_id="doc-1",
+            page_number=1, table_id="plain-table-1", row_number=3, line_number=40,
+        )],
+    )
+    line = DeclarationGoodsLine(line_id="goods-2", source_candidate_ids=["original"], description=DeclarationFact(
+        key="goods.description", category=DeclarationFactCategory.GOODS, value="CHEMICAL 85%",
+        anchors=[DeclarationSourceAnchor(
+            source_document="synthetic.pdf", source_document_id="doc-1", page_number=1,
+            table_id="plain-table-1", row_number=40, line_number=40,
+        )],
+    ))
+    snapshot = line_set_snapshot_from_goods_candidates([candidate], declaration_lines=[line])
+    assert snapshot.entries[0].source_line_id == "goods-2"
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_single_physical_html_line_matches_unique_commercial_rows(edited: bool) -> None:
+    """Legacy table anchors can share a text line without implying duplicate goods."""
+    candidates = []
+    lines = []
+    for index, quantity in enumerate((2, 3), 1):
+        candidate = _candidate(description="CHEMICAL 85%", quantity=Decimal(quantity),
+                               value=Decimal(quantity * 10), row_number=index + 1)
+        candidate.provenance[0].source_document_id = "doc-1"
+        candidate.provenance[0].line_number = 38
+        candidates.append(candidate)
+        line = DeclarationGoodsLine(
+            line_id=f"goods-{index}", description=_fact("goods.description", "CHEMICAL 85%"),
+            quantity=_fact("goods.quantity", str(quantity)), unit=_fact("goods.unit", "MT"),
+            value=_fact("goods.value", str(quantity * 10)), currency=_fact("goods.currency", "USD"),
+        )
+        line.description.anchors = [DeclarationSourceAnchor(
+            source_document="commercial_invoice.pdf", source_document_id="doc-1",
+            table_id="invoice-lines", line_number=38, row_number=index + 1 if edited else 38,
+        )]
+        if edited:
+            line.description.value = "Reviewed chemical identity"
+        lines.append(line)
+    snapshot = line_set_snapshot_from_goods_candidates(candidates, declaration_lines=lines)
+    assert [entry.source_line_id for entry in snapshot.entries] == ["goods-1", "goods-2"]
+
+
+def test_schema_handoff_preserves_table_row_separately_from_text_line() -> None:
+    from customs_assistant.batch.document_intelligence.models import SchemaLineItem
+    from customs_assistant.batch.document_intelligence.structured_extraction import DocumentObjectExtractionAgent
+    agent = object.__new__(DocumentObjectExtractionAgent)
+    item = SchemaLineItem(description="Synthetic chemical", source_provenance=[EvidenceProvenance(
+        source_document="invoice.pdf", source_document_id="doc-1", table_id="html-table-1",
+        row_number=3, line_number=38,
+    )])
+    anchors = agent._item_anchors(item, filename="invoice.pdf", source_type="ocr", field_path="goods.description")
+    assert anchors[0].row_number == 3
+    assert anchors[0].line_number == 38
+
+
+def test_ambiguous_identical_rows_are_not_assigned_by_list_order() -> None:
+    candidates = [_candidate(description="CHEMICAL", quantity=Decimal(2), value=Decimal(20), row_number=i) for i in (2, 3)]
+    lines = [DeclarationGoodsLine(line_id=f"goods-{i}", description=_fact("goods.description", "CHEMICAL"),
+             quantity=_fact("goods.quantity", "2"), unit=_fact("goods.unit", "MT"),
+             value=_fact("goods.value", "20"), currency=_fact("goods.currency", "USD")) for i in (1, 2)]
+    snapshot = line_set_snapshot_from_goods_candidates(candidates, declaration_lines=lines)
+    assert all(not entry.source_line_id.startswith("goods-") for entry in snapshot.entries)
+
+
+def test_single_invoice_candidate_uses_single_declaration_line_identity() -> None:
+    """A one-row packet should not block on regenerated candidate IDs."""
+
+    candidate = _candidate(
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        quantity=Decimal("23375"),
+        value=Decimal("25712.50"),
+        row_number=1,
+    )
+    candidate.candidate_id = "candidate-regenerated"
+    line = DeclarationGoodsLine(
+        line_id="goods-001",
+        description=_fact("goods.description", "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"),
+        quantity=_fact("goods.quantity", "23375"),
+        unit=_fact("goods.unit", "KGM"),
+        value=_fact("goods.value", "25712.50"),
+        currency=_fact("goods.currency", "EUR"),
+    )
+
+    snapshot = line_set_snapshot_from_goods_candidates([candidate], declaration_lines=[line])
+
+    assert snapshot.entries[0].source_line_id == "goods-001"
 
 
 def test_set7_five_reviewed_grades_keep_identity_totals_and_hash_through_output() -> None:
@@ -615,6 +750,85 @@ async def test_pipeline_preserves_five_rows_and_publishes_four_stage_audit() -> 
     assert [item.source_line_id for item in result.processed_items] == [
         f"set7-grade-{index:03d}" for index in range(1, 6)
     ]
+
+
+def test_pipeline_integrity_ignores_duplicate_parser_invoice_candidates() -> None:
+    """Accepted coverage rows, not parser duplicates, define the source line set."""
+
+    accepted = GoodsLineCandidate(
+        candidate_id="candidate-accepted-row",
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        quantity=23.375,
+        exact_quantity=ExactCustomsNumber.parse("23.375", locale="en"),
+        unit="MT",
+        value=25712.50,
+        exact_value=ExactCustomsNumber.parse("25712.50", locale="en", currency="EUR"),
+        currency="EUR",
+    )
+    duplicate = accepted.model_copy(
+        update={
+            "candidate_id": "candidate-schema-duplicate",
+            "quantity": 23375,
+            "exact_quantity": ExactCustomsNumber.parse("23375", locale="en"),
+        },
+        deep=True,
+    )
+    invoice_total = _fact("invoice.goods_value", "25712.50 EUR")
+    goods_line = DeclarationGoodsLine(
+        line_id="goods-001",
+        source_candidate_ids=["candidate-accepted-row"],
+        description=_fact("goods.description", accepted.description),
+        quantity=_fact("goods.quantity", "23.375"),
+        unit=_fact("goods.unit", "MT"),
+        value=_fact("goods.value", "25712.50"),
+        currency=_fact("goods.currency", "EUR"),
+    )
+    bundle = DocumentBundle(
+        bundle_id="duplicate-parser-row",
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                goods_value=invoice_total,
+                total_amount=invoice_total.model_copy(deep=True),
+            ),
+            goods={"lines": [goods_line]},
+        ),
+    )
+    bundle.invoice_line_extraction = InvoiceLineExtractionResult().model_copy(
+        update={
+            "schema_version": "invoice_line_extraction_result.v2",
+            "status": ExtractionRunStatus.COMPLETE,
+            "state": InvoiceLineExtractionState.COMPLETE,
+            "coverage_invariants_passed": True,
+            "coverage": ExtractionCoverageReport(
+                status=ExtractionRunStatus.COMPLETE,
+                line_state=InvoiceLineExtractionState.COMPLETE,
+                invoice_signal_count=1,
+                source_table_count=1,
+                source_row_signal_count=1,
+                candidate_row_count=2,
+                accepted_row_count=1,
+                duplicate_candidate_count=1,
+                source_anchor_check_passed=True,
+                candidate_row_ids=(
+                    "candidate-accepted-row",
+                    "candidate-schema-duplicate",
+                ),
+                accepted_candidate_ids=("candidate-accepted-row",),
+                duplicate_candidate_ids=("candidate-schema-duplicate",),
+            ),
+            "candidates": [accepted, duplicate],
+        },
+        deep=True,
+    )
+    normalization = normalize_declaration_lines(bundle.declaration_facts)
+
+    report = pipeline_line_set_integrity_report(
+        bundle=bundle,
+        normalization=normalization,
+    )
+
+    assert report.status == "ready"
+    assert {issue.code for issue in report.issues} == set()
 
 
 def test_repeated_normalization_keeps_order_ids_and_hash() -> None:

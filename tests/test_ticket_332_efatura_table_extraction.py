@@ -69,7 +69,7 @@ def test_reconciler_extracts_turkish_efatura_markdown_line() -> None:
     assert line.unit == "KG"
     assert line.value == "20250.0 EUR"
     assert line.currency == "EUR"
-    assert line.hs_code is None
+    assert line.hs_code == "390410000019"  # Keep the source code for classifier review.
     assert line.origin_country == "BE"
     assert line.classification_evidence is not None
     assert [

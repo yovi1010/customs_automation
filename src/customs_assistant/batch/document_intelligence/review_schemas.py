@@ -302,6 +302,19 @@ _INSPECTION_TECHNICAL_FIELDS = [
         form_field="field_goods_technical_standard",
     ),
     _field(
+        "goods.cas_number",
+        "CAS number",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.SAFETY_DATA_SHEET,
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentType.CERTIFICATE_OF_QUALITY,
+        ],
+        form_field="field_goods_cas_number",
+    ),
+    _field(
         "certificate.type",
         "Certificate type",
         section=ReviewUiSection.SUMMARY,
@@ -473,6 +486,7 @@ _COMMERCIAL_LINE_COLUMNS = [
     _column("quantity", "Qty", ReviewFieldType.QUANTITY, form_suffix="_quantity"),
     _column("unit", "Unit", form_suffix="_unit"),
     _column("unit_price", "Unit price", ReviewFieldType.MONEY, form_suffix="_unit_price"),
+    _column("unit_price_unit", "Unit price basis (e.g. tonne for USD/tonne)", form_suffix="_unit_price_unit"),
     _column("origin_country", "Origin country", ReviewFieldType.COUNTRY, form_suffix="_origin_country"),
     _column("line_value", "Value", ReviewFieldType.MONEY, required=True, form_suffix="_value"),
 ]
@@ -579,6 +593,55 @@ _TRANSPORT_FIELDS = [
 ]
 
 
+_BILL_OF_LADING_FIELDS = [
+    _field(
+        "transport.bl_number",
+        "B/L number",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_bl_number",
+    ),
+    _field(
+        "transport.voyage",
+        "Voyage",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_voyage",
+    ),
+    _field(
+        "transport.port_of_loading",
+        "Port of loading",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_port_of_loading",
+    ),
+    _field(
+        "transport.port_of_discharge",
+        "Port of discharge",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_port_of_discharge",
+    ),
+    _field(
+        "transport.place_of_receipt",
+        "Place of receipt",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_place_of_receipt",
+    ),
+    _field(
+        "transport.place_of_delivery",
+        "Place of delivery",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.BILL_OF_LADING],
+        form_field="field_place_of_delivery",
+    ),
+]
+
+
 _INSURANCE_FIELDS = [
     _field(
         "insurance.insured_value",
@@ -661,6 +724,93 @@ _INSURANCE_FIELDS = [
         source_priority=[DocumentType.INSURANCE_CERTIFICATE],
         form_field="field_insurance_route_to",
     ),
+    _field(
+        "insurance.coverage_status",
+        "Coverage status",
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_coverage_status",
+    ),
+]
+
+
+_NOTICE_OF_ARRIVAL_FIELDS = [
+    _field(
+        "transport.eta",
+        "ETA",
+        ReviewFieldType.DATE,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.NOTICE_OF_ARRIVAL],
+        form_field="field_transport_eta",
+    ),
+    _field(
+        "transport.voyage",
+        "Voyage",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.NOTICE_OF_ARRIVAL, DocumentType.BILL_OF_LADING],
+        form_field="field_voyage",
+    ),
+]
+
+
+_DISPATCH_TRANSPORT_FIELDS = [
+    field.model_copy(update={"required": False}) if field.key == "reference.transport_reference" else field
+    for field in _TRANSPORT_FIELDS
+]
+_DISPATCH_EXTRA_FIELDS = [
+    _field(
+        "transport.delivery_address",
+        "Delivery address",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_delivery_address",
+    ),
+    _field(
+        "transport.appointment_datetime",
+        "Appointment datetime",
+        ReviewFieldType.DATE,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_appointment_datetime",
+    ),
+    _field(
+        "transport.seal_number",
+        "Seal number",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_seal_number",
+    ),
+    _field(
+        "reference.customs_manifest_number",
+        "Customs manifest number",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.DISPATCH_INSTRUCTION],
+        form_field="field_customs_manifest_number",
+    ),
+]
+
+
+_TIR_CARNET_FIELDS = [
+    _field(
+        "reference.tir_carnet_number",
+        "TIR carnet number",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.TIR_CARNET],
+        form_field="field_tir_carnet_number",
+    ),
+    _field(
+        "transport.vehicle_plates",
+        "Vehicle plates",
+        ReviewFieldType.IDENTIFIER,
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.TIR_CARNET],
+        form_field="field_vehicle_plates",
+    ),
 ]
 
 
@@ -716,7 +866,7 @@ _PACKING_FIELDS = [
         ReviewFieldType.QUANTITY,
         material=True,
         section=ReviewUiSection.PACKING,
-        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.CMR, DocumentType.BILL_OF_LADING],
         form_field="field_gross_weight",
     ),
     _field(
@@ -725,7 +875,7 @@ _PACKING_FIELDS = [
         ReviewFieldType.QUANTITY,
         material=True,
         section=ReviewUiSection.PACKING,
-        source_priority=[DocumentType.PACKING_LIST],
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.CMR, DocumentType.BILL_OF_LADING],
         form_field="field_net_weight",
     ),
     _field(
@@ -1107,19 +1257,34 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.NOTICE_OF_ARRIVAL,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Notice of arrival",
-        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+        fields=[
+            *_NOTICE_OF_ARRIVAL_FIELDS,
+            *_TRANSPORT_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
     ),
     DocumentType.DISPATCH_INSTRUCTION: DocumentReviewSchema(
         document_type=DocumentType.DISPATCH_INSTRUCTION,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Dispatch instruction",
-        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+        fields=[
+            *_DISPATCH_TRANSPORT_FIELDS,
+            *_DISPATCH_EXTRA_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
     ),
     DocumentType.BILL_OF_LADING: DocumentReviewSchema(
         document_type=DocumentType.BILL_OF_LADING,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Bill of lading",
-        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+        fields=[
+            *_BILL_OF_LADING_FIELDS,
+            *_TRANSPORT_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
     ),
     DocumentType.CMR: DocumentReviewSchema(
         document_type=DocumentType.CMR,
@@ -1240,6 +1405,219 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         role=DocumentRole.SUPPORTING_GOODS_DETAIL,
         title="Health certificate",
         fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
+    DocumentType.VETERINARY_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.VETERINARY_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Veterinary certificate",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
+    DocumentType.PHYTOSANITARY_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.PHYTOSANITARY_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Phytosanitary certificate",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
+    DocumentType.CITES_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.CITES_CERTIFICATE,
+        role=DocumentRole.IGNORE,
+        title="CITES certificate",
+        fields=_CERTIFICATE_ORIGIN_HEADER_FIELDS,
+    ),
+    DocumentType.FUMIGATION_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.FUMIGATION_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_PACKING,
+        title="Fumigation certificate",
+        fields=_PACKING_FIELDS,
+    ),
+    DocumentType.CERTIFICATE_OF_CONFORMITY: DocumentReviewSchema(
+        document_type=DocumentType.CERTIFICATE_OF_CONFORMITY,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Certificate of conformity",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
+    DocumentType.MILL_TEST_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.MILL_TEST_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Mill test certificate",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+        line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
+    ),
+    DocumentType.SAFETY_DATA_SHEET: DocumentReviewSchema(
+        document_type=DocumentType.SAFETY_DATA_SHEET,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Safety data sheet",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
+    DocumentType.PROFORMA_INVOICE: DocumentReviewSchema(
+        document_type=DocumentType.PROFORMA_INVOICE,
+        role=DocumentRole.SUPPORTING_VALUATION,
+        title="Proforma invoice",
+        fields=_COMMERCIAL_FIELDS,
+    ),
+    DocumentType.CUSTOMS_VALUE_DECLARATION: DocumentReviewSchema(
+        document_type=DocumentType.CUSTOMS_VALUE_DECLARATION,
+        role=DocumentRole.SUPPORTING_VALUATION,
+        title="Customs value declaration",
+        fields=_COMMERCIAL_FIELDS,
+    ),
+    DocumentType.LETTER_OF_CREDIT: DocumentReviewSchema(
+        document_type=DocumentType.LETTER_OF_CREDIT,
+        role=DocumentRole.IGNORE,
+        title="Letter of credit",
+        fields=[],
+    ),
+    DocumentType.PURCHASE_ORDER: DocumentReviewSchema(
+        document_type=DocumentType.PURCHASE_ORDER,
+        role=DocumentRole.IGNORE,
+        title="Purchase order",
+        fields=_COMMERCIAL_FIELDS,
+    ),
+    DocumentType.SALES_CONTRACT: DocumentReviewSchema(
+        document_type=DocumentType.SALES_CONTRACT,
+        role=DocumentRole.IGNORE,
+        title="Sales contract",
+        fields=_COMMERCIAL_FIELDS,
+    ),
+    DocumentType.DELIVERY_NOTE: DocumentReviewSchema(
+        document_type=DocumentType.DELIVERY_NOTE,
+        role=DocumentRole.SUPPORTING_PACKING,
+        title="Delivery note",
+        fields=[*_PACKING_FIELDS, *_TRANSPORT_GOODS_FIELDS],
+    ),
+    DocumentType.WEIGHT_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.WEIGHT_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_PACKING,
+        title="Weight certificate",
+        fields=_PACKING_FIELDS,
+    ),
+    DocumentType.SEA_WAYBILL: DocumentReviewSchema(
+        document_type=DocumentType.SEA_WAYBILL,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Sea waybill",
+        fields=[
+            *_BILL_OF_LADING_FIELDS,
+            *_TRANSPORT_FIELDS,
+            *_TRANSPORT_GOODS_FIELDS,
+            *_PACKING_FIELDS,
+        ],
+    ),
+    DocumentType.RAIL_WAYBILL: DocumentReviewSchema(
+        document_type=DocumentType.RAIL_WAYBILL,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Rail waybill",
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+    ),
+    DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT: DocumentReviewSchema(
+        document_type=DocumentType.MULTIMODAL_TRANSPORT_DOCUMENT,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Multimodal transport document",
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+    ),
+    DocumentType.CARGO_MANIFEST: DocumentReviewSchema(
+        document_type=DocumentType.CARGO_MANIFEST,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Cargo manifest",
+        fields=[*_TRANSPORT_FIELDS, *_PACKING_FIELDS],
+    ),
+    DocumentType.DANGEROUS_GOODS_DECLARATION: DocumentReviewSchema(
+        document_type=DocumentType.DANGEROUS_GOODS_DECLARATION,
+        role=DocumentRole.IGNORE,
+        title="Dangerous goods declaration",
+        fields=_TRANSPORT_GOODS_FIELDS,
+    ),
+    DocumentType.ATA_CARNET: DocumentReviewSchema(
+        document_type=DocumentType.ATA_CARNET,
+        role=DocumentRole.IGNORE,
+        title="ATA carnet",
+        fields=_TRANSPORT_FIELDS,
+    ),
+    DocumentType.TIR_CARNET: DocumentReviewSchema(
+        document_type=DocumentType.TIR_CARNET,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="TIR carnet",
+        fields=[*_TIR_CARNET_FIELDS, *_TRANSPORT_FIELDS],
+    ),
+    DocumentType.EUR1_MOVEMENT_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_ORIGIN,
+        title="EUR.1 movement certificate",
+        fields=_ATR_MOVEMENT_FIELDS,
+    ),
+    DocumentType.EUR_MED_MOVEMENT_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.EUR_MED_MOVEMENT_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_ORIGIN,
+        title="EUR-MED movement certificate",
+        fields=_ATR_MOVEMENT_FIELDS,
+    ),
+    DocumentType.ENTRY_SUMMARY_DECLARATION: DocumentReviewSchema(
+        document_type=DocumentType.ENTRY_SUMMARY_DECLARATION,
+        role=DocumentRole.IGNORE,
+        title="Entry summary declaration",
+        fields=[],
+    ),
+    DocumentType.IMPORT_LICENCE: DocumentReviewSchema(
+        document_type=DocumentType.IMPORT_LICENCE,
+        role=DocumentRole.IGNORE,
+        title="Import licence",
+        fields=_CERTIFICATE_ORIGIN_HEADER_FIELDS,
+    ),
+    DocumentType.BILL_OF_MATERIALS: DocumentReviewSchema(
+        document_type=DocumentType.BILL_OF_MATERIALS,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Bill of materials",
+        fields=_GOODS_CLASSIFICATION_FIELDS,
+    ),
+    DocumentType.TECHNICAL_SHEET: DocumentReviewSchema(
+        document_type=DocumentType.TECHNICAL_SHEET,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Technical sheet",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
+    DocumentType.CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.CERTIFICATE,
+        role=DocumentRole.UNKNOWN,
+        title="Certificate",
+        fields=_CERTIFICATE_ORIGIN_HEADER_FIELDS,
+    ),
+    DocumentType.TARIFF_NOTICE: DocumentReviewSchema(
+        document_type=DocumentType.TARIFF_NOTICE,
+        role=DocumentRole.IGNORE,
+        title="Tariff notice",
+        fields=[],
+    ),
+    DocumentType.PRIOR_CUSTOMS_CALCULATION: DocumentReviewSchema(
+        document_type=DocumentType.PRIOR_CUSTOMS_CALCULATION,
+        role=DocumentRole.IGNORE,
+        title="Prior customs calculation",
+        fields=[],
+    ),
+    DocumentType.OTHER: DocumentReviewSchema(
+        document_type=DocumentType.OTHER,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Other document",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+        line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
+    ),
+    DocumentType.UNKNOWN: DocumentReviewSchema(
+        document_type=DocumentType.UNKNOWN,
+        role=DocumentRole.UNKNOWN,
+        title="Unknown document",
+        fields=[
+            _field(
+                "invoice.invoice_number",
+                "Reference number",
+                source_priority=[DocumentType.UNKNOWN],
+                form_field="field_invoice_number",
+            ),
+            _field(
+                "invoice.invoice_date",
+                "Document date",
+                ReviewFieldType.DATE,
+                source_priority=[DocumentType.UNKNOWN],
+                form_field="field_invoice_date",
+            ),
+        ],
     ),
     DocumentType.PAYMENT_ORDER: DocumentReviewSchema(
         document_type=DocumentType.PAYMENT_ORDER,

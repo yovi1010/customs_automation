@@ -258,6 +258,42 @@ def build_extraction_evidence_pack(
     )
 
 
+def join_evidence_chunk_prompts(
+    pack: ExtractionEvidencePack,
+    *,
+    max_chars: int,
+) -> tuple[str, bool]:
+    """Join evidence-chunk prompts that fit in ``max_chars``.
+
+    Args:
+        pack: Evidence pack whose chunks should be rendered.
+        max_chars: Maximum characters the downstream LLM prompt may receive.
+
+    Returns:
+        The joined prompt and whether later chunks were dropped or sliced.
+    """
+
+    if max_chars < 1:
+        return "", True
+    separator = "\n\n"
+    selected: list[str] = []
+    used = 0
+    dropped = False
+    for chunk in pack.chunks:
+        rendered = render_evidence_chunk_prompt(pack, chunk)
+        extra = len(rendered) if not selected else len(separator) + len(rendered)
+        if not selected and len(rendered) > max_chars:
+            return rendered[:max_chars], True
+        if used + extra > max_chars:
+            dropped = True
+            break
+        selected.append(rendered)
+        used += extra
+    if not selected:
+        return "", True
+    return separator.join(selected), dropped
+
+
 def render_evidence_chunk_prompt(
     pack: ExtractionEvidencePack,
     chunk: ExtractionEvidenceChunk,
@@ -471,7 +507,16 @@ def _table_regions(
         )
         observation_ids.insert(0, build_extraction_observation_id(row_identity))
         text = " | ".join(parts)
-        header_signal = row_index == first_row and (bool(_TABLE_HEADER_RE.search(text)) or bool(table.columns))
+        # Column metadata labels every data cell too. Inspect printed cell values,
+        # otherwise a headerless/continuation table loses its first goods row.
+        header_values = [cell.text.strip() for cell in cells if cell.text.strip()]
+        header_signal = row_index == first_row and (
+            not cells or (
+                len(header_values) >= 2
+                and all(_TABLE_HEADER_RE.search(value.replace("_", " ")) or value.casefold() == "currency" for value in header_values)
+                and not any(re.search(r"\d", value) for value in header_values)
+            )
+        )
         kind = EvidenceRegionKind.TABLE_HEADER if header_signal else EvidenceRegionKind.TABLE_ROW
         local_identity = f"table:{page.page_id}:{table.table_id}:row:{row_index}"
         regions.append(

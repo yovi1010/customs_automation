@@ -287,18 +287,54 @@ def line_set_snapshot_from_goods_candidates(
     identity so its disappearance remains visible to the cross-stage gate.
     """
 
+    from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+        duplicate_parser_view_groups,
+    )
+
+    # Replay the same source-evidence identity rule for saved packets created
+    # before fusion recognized these parser views. Raw candidates stay intact.
+    redundant_indexes: set[int] = set()
+    for indexes in duplicate_parser_view_groups(candidates):
+        selected = min(indexes, key=lambda index: (
+            -candidates[index].confidence, candidates[index].candidate_id,
+        ))
+        redundant_indexes.update(index for index in indexes if index != selected)
+    candidates = tuple(candidate for index, candidate in enumerate(candidates) if index not in redundant_indexes)
+
     unmatched_line_indexes = set(range(len(declaration_lines)))
     entries: list[LineSetEntry] = []
     for sequence, candidate in enumerate(candidates, start=1):
         candidate_signature = _candidate_measure_signature(candidate)
-        matched_index = next(
-            (
-                index
-                for index in sorted(unmatched_line_indexes)
-                if _goods_line_measure_signature(declaration_lines[index]) == candidate_signature
-            ),
-            None,
+        lineage_matches = [
+            index for index in sorted(unmatched_line_indexes)
+            if _candidate_has_lineage(candidate, declaration_lines[index])
+        ]
+        matched_index = (
+            lineage_matches[0]
+            if len(lineage_matches) == 1 and sum(
+                _candidate_has_lineage(other, declaration_lines[lineage_matches[0]])
+                for other in candidates
+            ) == 1 else None
         )
+        if matched_index is None:
+            # A minified HTML table can put every row on one physical text
+            # line. Recover legacy anchors only when commercial facts identify
+            # exactly one row in both directions, never by list order.
+            measure_matches = [
+                index for index in (lineage_matches or sorted(unmatched_line_indexes))
+                if _goods_line_measure_signature(declaration_lines[index]) == candidate_signature
+            ]
+            if len(measure_matches) == 1 and sum(
+                _candidate_measure_signature(other) == candidate_signature for other in candidates
+            ) == 1:
+                matched_index = measure_matches[0]
+        if (
+            matched_index is None
+            and len(candidates) == 1
+            and len(declaration_lines) == 1
+            and unmatched_line_indexes == {0}
+        ):
+            matched_index = 0
         if matched_index is not None:
             unmatched_line_indexes.remove(matched_index)
             source_line_id = declaration_lines[matched_index].line_id
@@ -319,6 +355,41 @@ def line_set_snapshot_from_goods_candidates(
             )
         )
     return LineSetSnapshot.build(stage=stage, entries=tuple(entries))
+
+
+def _candidate_has_lineage(candidate: GoodsLineCandidate, line: DeclarationGoodsLine) -> bool:
+    """Match immutable IDs or a precise source location, never edited values."""
+    if candidate.candidate_id and candidate.candidate_id in line.source_candidate_ids:
+        return True
+    if set(candidate.observation_ids) & set(line.observation_ids):
+        return True
+    for provenance in candidate.provenance:
+        source = provenance.source_document_id or provenance.source_segment_id
+        if not source:
+            continue
+        for fact in line.facts():
+            for anchor in fact.anchors:
+                if source != (anchor.source_document_id or anchor.source_segment_id):
+                    continue
+                if provenance.page_number != anchor.page_number:
+                    continue
+                if (
+                    provenance.table_id and provenance.table_id == anchor.table_id
+                    and provenance.row_number is not None and anchor.row_number is not None
+                    and anchor.row_number != anchor.line_number
+                ):
+                    # Table rows remain distinct even when all HTML shares one
+                    # physical line. Legacy anchors copied line_number into row_number.
+                    if provenance.row_number == anchor.row_number:
+                        return True
+                    continue
+                if provenance.line_number is not None and anchor.line_number is not None:
+                    if provenance.line_number == anchor.line_number:
+                        return True
+                elif provenance.table_id and provenance.table_id == anchor.table_id:
+                    if provenance.row_number is not None and provenance.row_number == anchor.row_number:
+                        return True
+    return False
 
 
 def line_set_snapshot_from_reviewed_rows(
@@ -640,6 +711,8 @@ def apply_reviewed_rows_to_normalized_lines(
                 updates["quantity"] = float(row.quantity.value)
         if row.unit_price is not None:
             updates["exact_unit_price"] = row.unit_price
+        if row.unit_price_unit is not None:
+            updates["unit_price_unit"] = row.unit_price_unit
         if row.unit is not None and (existing is None or row.unit != existing.unit):
             updates["unit"] = row.unit
         reviewed_currency = row.currency or getattr(row.line_value, "currency", None)
@@ -672,6 +745,15 @@ def apply_reviewed_rows_to_normalized_lines(
             existing is None or row.origin_country != existing.origin_country
         ):
             updates["origin_country"] = row.origin_country
+        for field_name in ("package_count", "net_mass", "gross_mass"):
+            row_value = getattr(row, field_name)
+            if field_name in row.cleared_fields:
+                if existing is not None and getattr(existing, field_name) is not None:
+                    updates[field_name] = None
+            elif row_value is not None and (
+                existing is None or row_value != getattr(existing, field_name)
+            ):
+                updates[field_name] = row_value
         if existing is not None:
             reviewed.append(existing.model_copy(update=updates, deep=True))
             continue
@@ -783,9 +865,45 @@ def _authoritative_extraction_candidates(
 ) -> tuple[GoodsLineCandidate, ...]:
     """Return primary-invoice candidates before downstream fact filtering."""
 
-    candidates = tuple(bundle.invoice_line_extraction.candidates)
+    promoted_ids = {candidate_id for line in bundle.declaration_facts.goods.lines
+                    for candidate_id in line.source_candidate_ids}
+    # Coverage acceptance inventories a proposal; it does not promote it into
+    # the commercial ledger. Keep proposals in the extraction artifact and
+    # let the extraction-state gate request review, rather than alleging that
+    # an unpromoted row disappeared during normalization.
+    candidates = tuple(candidate for candidate in bundle.invoice_line_extraction.candidates
+                       if candidate.strategy_name != "schema_agent_candidate_r4"
+                       or candidate.candidate_id in promoted_ids)
     if not candidates:
         return ()
+    coverage = bundle.invoice_line_extraction.coverage
+    by_candidate_id = {
+        candidate.candidate_id: candidate
+        for candidate in candidates
+        if candidate.candidate_id
+    }
+    duplicate_ids = set(coverage.duplicate_candidate_ids)
+    accepted_ids = [
+        candidate_id
+        for candidate_id in coverage.accepted_candidate_ids
+        if candidate_id not in duplicate_ids
+    ]
+    if accepted_ids:
+        accepted = tuple(
+            by_candidate_id[candidate_id]
+            for candidate_id in accepted_ids
+            if candidate_id in by_candidate_id
+        )
+        if accepted:
+            return accepted
+    if duplicate_ids:
+        deduped = tuple(
+            candidate
+            for candidate in candidates
+            if candidate.candidate_id not in duplicate_ids
+        )
+        if deduped:
+            candidates = deduped
     scope_documents = set(bundle.primary_invoice_scope_documents(include_adjustments=False))
     if not scope_documents:
         return candidates

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
@@ -219,6 +220,7 @@ def fuse_invoice_line_candidates(
     *,
     document_id: str,
     segment_id: str | None = None,
+    source_text: str = "",
 ) -> InvoiceLineCandidateFusionResult:
     """Fuse source-tagged invoice proposals without deciding completeness.
 
@@ -233,6 +235,7 @@ def fuse_invoice_line_candidates(
             or reviewer strategies.
         document_id: Authoritative document identity for this fusion scope.
         segment_id: Optional authoritative invoice segment identity.
+        source_text: Complete OCR text for this scope, never a truncated prompt.
 
     Returns:
         Coverage-neutral selected rows, alternatives, and merge diagnostics.
@@ -242,6 +245,7 @@ def fuse_invoice_line_candidates(
         strategy_batches,
         document_id=document_id,
         segment_id=segment_id,
+        source_text=source_text,
     )
     grouped: dict[str, list[_PreparedProposal]] = defaultdict(list)
     for proposal in prepared:
@@ -1024,6 +1028,7 @@ def _prepare_proposals(
     *,
     document_id: str,
     segment_id: str | None,
+    source_text: str = "",
 ) -> list[_PreparedProposal]:
     """Flatten and deterministically identify all available proposals."""
 
@@ -1049,6 +1054,7 @@ def _prepare_proposals(
             if batch.reason and not normalized.strategy_reason:
                 normalized.strategy_reason = batch.reason
             _canonicalize_candidate_history(normalized)
+            _reconcile_metric_ton_decimal_quantity(normalized)
             identity = _candidate_source_identity(
                 normalized,
                 document_id=document_id,
@@ -1214,6 +1220,30 @@ def _prepare_proposals(
                 for right in right_members
             ):
                 union(aligned[0], index)
+
+    for indexes in duplicate_parser_view_groups(
+        [item[7] for item in identified],
+        strategies=[item[2] for item in identified],
+        source_text=source_text,
+    ):
+        for index in indexes[1:]:
+            union(indexes[0], index)
+
+    for left_index in range(len(identified)):
+        for right_index in range(left_index + 1, len(identified)):
+            if find(left_index) == find(right_index):
+                continue
+            left = identified[left_index]
+            right = identified[right_index]
+            if left[2] == right[2]:
+                continue
+            if _probable_reconciled_metric_ton_duplicate(
+                left[7],
+                right[7],
+                document_id=document_id,
+                segment_id=segment_id,
+            ):
+                union(left_index, right_index)
 
     # Exact values are only a secondary representation link. Pair proposals by
     # occurrence across distinct strategies; never collapse repeated rows
@@ -1557,6 +1587,199 @@ def _material_conflicts(
     ]
 
 
+_METRIC_TON_UNITS = frozenset({"mt", "t", "ton", "tons", "tonne", "tonnes"})
+_METRIC_TON_RECONCILED_REASON = "metric_ton_decimal_quantity_reconciled"
+_ARITHMETIC_TOLERANCE = Decimal("0.005")
+
+
+def _reconcile_metric_ton_decimal_quantity(candidate: GoodsLineCandidate) -> None:
+    """Repair a 1000x metric-ton quantity when row arithmetic proves it."""
+
+    if _normalized_text(candidate.unit or "") not in _METRIC_TON_UNITS:
+        return
+    if candidate.unit_price_unit and candidate.unit_price_unit.casefold() != (candidate.unit or "").casefold():
+        return
+    quantity = _candidate_decimal(candidate.exact_quantity, candidate.quantity)
+    unit_price = _candidate_decimal(candidate.exact_unit_price, candidate.unit_price)
+    value = _candidate_decimal(candidate.exact_value, candidate.value)
+    if quantity is None or unit_price is None or value is None or unit_price <= 0:
+        return
+    if _amounts_equal(quantity * unit_price, value):
+        return
+    corrected = quantity / Decimal("1000")
+    if not _amounts_equal(corrected * unit_price, value):
+        return
+    candidate.quantity = float(corrected)
+    corrected_exact = ExactCustomsNumber.parse(format(corrected, "f"), locale="en")
+    if candidate.exact_quantity is not None:
+        corrected_exact = corrected_exact.model_copy(
+            update={
+                "raw_token": candidate.exact_quantity.raw_token,
+                "locale": candidate.exact_quantity.locale,
+            }
+        )
+    candidate.exact_quantity = corrected_exact
+    reasons = [
+        reason
+        for reason in (candidate.strategy_reason or "").split("; ")
+        if reason
+    ]
+    if _METRIC_TON_RECONCILED_REASON not in reasons:
+        reasons.append(_METRIC_TON_RECONCILED_REASON)
+    candidate.strategy_reason = "; ".join(reasons)
+
+
+def duplicate_parser_view_groups(
+    candidates: Sequence[GoodsLineCandidate],
+    *,
+    strategies: Sequence[str] | None = None,
+    source_text: str = "",
+) -> tuple[tuple[int, ...], ...]:
+    """Identify unique parser views sharing exact values and printed evidence.
+
+    Parser-generated table and row coordinates can differ for the same printed
+    row. Require identical document/segment/page and excerpt, and complete
+    matching commercial values. Multiple proposals from one strategy require
+    proof of a unique occurrence in the complete source text; without that,
+    require distinct strategies and tables. Repeated rows remain separate.
+    Returned indexes preserve the original candidates for audit.
+    """
+    groups: dict[tuple[object, ...], list[int]] = defaultdict(list)
+    for index, candidate in enumerate(candidates):
+        material = _material_values(candidate)
+        if any(material.get(key) is None for key in ("description", "quantity", "unit", "value", "currency")):
+            continue
+        anchors = {
+            (p.source_document_id, p.source_segment_id, p.page_number, p.excerpt.strip())
+            for p in candidate.provenance
+        }
+        if len(anchors) != 1:
+            continue
+        anchor = next(iter(anchors))
+        if not all(anchor):
+            continue
+        groups[(*anchor, _material_fingerprint(candidate))].append(index)
+    result: list[tuple[int, ...]] = []
+    for indexes in groups.values():
+        names = [strategies[i] if strategies is not None else candidates[i].strategy_name for i in indexes]
+        # Some schema runs point the same goods excerpt at multiple header
+        # table rows. Collapse only with proof of ONE occurrence in the full
+        # source and agreement between independent parsing strategies.
+        excerpt = candidates[indexes[0]].provenance[0].excerpt
+        source_key = _source_occurrence_key(source_text)
+        excerpt_key = _source_occurrence_key(excerpt)
+        if (len(indexes) > 1 and len(set(names)) > 1 and all(names)
+                and len(excerpt_key) >= 32 and source_key.count(excerpt_key) == 1):
+            result.append(tuple(indexes))
+            continue
+        # Identical text on distinct rows of the same table is still two goods
+        # rows. This rule is only for differing parser coordinate systems.
+        tables = [
+            {p.table_id for p in candidates[i].provenance if p.table_id}
+            for i in indexes
+        ]
+        if any(tables[left] & tables[right] for left in range(len(tables)) for right in range(left)):
+            continue
+        if len(indexes) > 1 and all(names) and len(set(names)) == len(names):
+            result.append(tuple(indexes))
+    return tuple(result)
+
+
+def _source_occurrence_key(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    folded = folded.replace("ı", "i").casefold()
+    return re.sub(r"[_\W]+", " ", folded, flags=re.UNICODE).strip()
+
+
+def _probable_reconciled_metric_ton_duplicate(
+    left: GoodsLineCandidate,
+    right: GoodsLineCandidate,
+    *,
+    document_id: str,
+    segment_id: str | None,
+) -> bool:
+    """Return whether a repaired schema row is a duplicate parser view."""
+
+    if _METRIC_TON_RECONCILED_REASON not in {
+        reason
+        for candidate in (left, right)
+        for reason in (candidate.strategy_reason or "").split("; ")
+    }:
+        return False
+    if not _candidate_source_scopes_compatible(
+        left,
+        right,
+        document_id=document_id,
+        segment_id=segment_id,
+    ):
+        return False
+    left_values = _material_values(left)
+    right_values = _material_values(right)
+    for field in ("description", "unit", "value", "currency"):
+        if left_values[field] is None or right_values[field] is None:
+            return False
+        if left_values[field] != right_values[field]:
+            return False
+    return left_values["quantity"] is not None and left_values["quantity"] == right_values["quantity"]
+
+
+def _candidate_source_scopes_compatible(
+    left: GoodsLineCandidate,
+    right: GoodsLineCandidate,
+    *,
+    document_id: str,
+    segment_id: str | None,
+) -> bool:
+    """Compare document/page/table scope while ignoring row coordinates."""
+
+    def values(candidate: GoodsLineCandidate, field: str) -> set[str | int]:
+        return {
+            value
+            for provenance in (candidate.provenance or [EvidenceProvenance()])
+            if (value := getattr(provenance, field)) not in {None, "", 0}
+        }
+
+    left_documents = values(left, "source_document_id") | values(left, "source_document")
+    right_documents = values(right, "source_document_id") | values(right, "source_document")
+    if not left_documents and document_id:
+        left_documents = {document_id}
+    if not right_documents and document_id:
+        right_documents = {document_id}
+    if left_documents and right_documents and left_documents.isdisjoint(right_documents):
+        return False
+    for field, fallback in (
+        ("source_segment_id", segment_id or ""),
+        ("page_id", ""),
+        ("page_number", 0),
+        ("table_id", ""),
+    ):
+        left_values = values(left, field)
+        right_values = values(right, field)
+        if not left_values and fallback:
+            left_values = {fallback}
+        if not right_values and fallback:
+            right_values = {fallback}
+        if left_values and right_values and left_values.isdisjoint(right_values):
+            return False
+    return True
+
+
+def _candidate_decimal(
+    exact: ExactCustomsNumber | None,
+    legacy: float | None,
+) -> Decimal | None:
+    if exact is not None and exact.value is not None:
+        return exact.value
+    if legacy is None:
+        return None
+    return Decimal(str(legacy))
+
+
+def _amounts_equal(left: Decimal, right: Decimal) -> bool:
+    return abs(left - right) <= _ARITHMETIC_TOLERANCE
+
+
 def _merge_complementary_candidate(
     target: GoodsLineCandidate,
     source: GoodsLineCandidate,
@@ -1590,7 +1813,7 @@ def _merge_complementary_candidate(
             filled.append(field)
         elif target_exact is None and source_exact is not None:
             setattr(target, exact_field, source_exact.model_copy(deep=True))
-    for field in ("unit", "currency", "origin_country"):
+    for field in ("unit", "unit_price_unit", "currency", "origin_country"):
         if not str(getattr(target, field) or "").strip() and str(
             getattr(source, field) or ""
         ).strip():
@@ -1653,6 +1876,7 @@ def _material_values(candidate: GoodsLineCandidate) -> dict[str, object | None]:
         "quantity": _exact_number_signature(candidate.exact_quantity, candidate.quantity),
         "unit": _normalized_text(candidate.unit or "") or None,
         "unit_price": _exact_number_signature(candidate.exact_unit_price, candidate.unit_price),
+        "unit_price_unit": candidate.unit_price_unit,
         "value": _exact_number_signature(candidate.exact_value, candidate.value),
         "currency": effective_candidate_currency(candidate),
         "origin_country": (candidate.origin_country or "").strip().upper() or None,

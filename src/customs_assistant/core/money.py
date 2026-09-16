@@ -250,7 +250,8 @@ _UNIT_LIKE_CURRENCY_TOKENS: Final[frozenset[str]] = frozenset(
     {
         "KG",
         "KGS",
-        "KGM",
+        "CBM",
+        "M3",
         "MT",
         "T",
         "TON",
@@ -382,6 +383,25 @@ def parse_money_amount(
         currency = default_currency.upper() if default_currency else None
 
     return MoneyAmount(amount=amount, currency=currency, original_text=original_text)
+
+
+_MONEY_ONLY_REMAINDER_RE = re.compile(
+    r"(?i)[\d\s.,'’\u00a0]|eur|usd|gbp|bgn|try|jpy|chf|ron|pln|czk|huf|"
+    r"euro|лева?|лв\.?|[€$£¥]"
+)
+
+
+def looks_like_money_only_text(value: str | None) -> bool:
+    """Return whether text is an amount-plus-currency with no goods wording."""
+
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        return False
+    parsed = parse_money_amount(text)
+    if parsed is None or parsed.currency is None:
+        return False
+    remainder = _MONEY_ONLY_REMAINDER_RE.sub("", text)
+    return not remainder.strip(" -/&()")
 
 
 def money_candidate_rejection_reason(
@@ -543,6 +563,6 @@ def _single_separator_role(value: str, separator: str) -> str | None:
     if len(parts) > 2:
         return None if all(len(part) == 3 for part in parts[1:]) else separator
     fractional_length = len(parts[-1])
-    if fractional_length in {1, 2}:
+    if fractional_length in {1, 2} or fractional_length > 3 or parts[0] == "0":
         return separator
     return None

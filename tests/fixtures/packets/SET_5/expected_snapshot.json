@@ -4,14 +4,19 @@
       {
         "line_id": "decl-line-001",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
-          "taric_duty"
+          "taric.applicability"
         ],
         "status": "requires_input"
       }
     ],
     "validation": [
+      {
+        "document": "SET_5_synthetic_packet.pdf#pages=1",
+        "field_key": "package.net_weight",
+        "issue_id": "packet_consistency:single_source:package.net_weight",
+        "severity": "info"
+      },
       {
         "document": "SET_5_synthetic_packet.pdf#pages=1",
         "field_key": "origin.proof_type",
@@ -25,7 +30,7 @@
       "bg415a_mapping": "not_checked",
       "classification": "needs_review",
       "declaration_lines": "blocked",
-      "duty": "ready",
+      "duty": "blocked",
       "external_business_rules": "not_checked",
       "extraction": "ready",
       "origin": "needs_review",
@@ -41,10 +46,14 @@
       "completeness.decl-line-001.classification.approval",
       "completeness.decl-line-001.origin.action.origin:agreement_selection",
       "completeness.decl-line-001.origin.evidence",
+      "completeness.decl-line-001.valuation.approval",
       "completeness.shipment.shipment.valuation",
+      "duty.decl-line-001.manual_required",
       "filing.origin.decl-line-001.0",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
+      "packet_consistency:single_source:package.net_weight",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
+      "packet_consistency:single_source:package.net_weight",
       "filing.taric_ntm.decl-line-001.0",
       "taric_enrichment:missing:effective_date:decl-line-001",
       "filing.valuation.decl-line-001.0",
@@ -92,10 +101,10 @@
       "customs_value_currency": "EUR",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "0.00",
+      "duty_amount": null,
       "duty_currency": "EUR",
-      "duty_rate_percent": "0",
-      "duty_state": "needs_review",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-001",
       "origin_country_code": "BE",
       "origin_state": "requires_input",
@@ -214,7 +223,7 @@
   "job_status": "complete",
   "normalized_declaration_lines": [
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "EUR",
       "description": "PVC INOVYN 267RC",
       "hs_code": "3904100080",
@@ -223,7 +232,7 @@
       "quantity": 900.0,
       "source_line_id": "goods-001",
       "unit": "KG",
-      "value": "20250.0 EUR"
+      "value": "20250.0"
     }
   ],
   "origin_result": [
@@ -351,19 +360,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "42050.35",
-          "duty_amount": "0.00",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "42050.35"
+          "total_landed_cost": null
         },
         "description": "PVC INOVYN 267RC",
-        "duty_amount": "0.00",
+        "duty_amount": null,
         "duty_rate": "0",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": null,
         "finality": "final",
         "line_id": "decl-line-001",
@@ -402,10 +411,10 @@
     "shipment_id": "docbundle-c4d32de1eb54",
     "total_customs_value_declaration_currency": "42050.35",
     "total_customs_value_eur": "21500.00",
-    "total_duty_amount_declaration_currency": "0.00",
-    "total_duty_amount_eur": "0.00",
-    "total_landed_cost_declaration_currency": "42050.35",
-    "total_landed_cost_eur": "21500.00"
+    "total_duty_amount_declaration_currency": null,
+    "total_duty_amount_eur": null,
+    "total_landed_cost_declaration_currency": null,
+    "total_landed_cost_eur": null
   },
   "workflow": {
     "allowed_actions": [],
@@ -417,7 +426,8 @@
         "classification.approval",
         "origin.action.origin:agreement_selection",
         "origin.evidence",
-        "shipment.valuation"
+        "shipment.valuation",
+        "valuation.approval"
       ],
       "confirm_classification": [
         "approved_handoff.line_not_in_snapshot",
@@ -427,14 +437,12 @@
       "confirm_origin": [
         "approved_handoff.line_not_in_snapshot",
         "approved_handoff.not_available",
-        "approved_handoff.snapshot_not_approved",
-        "origin.not_ready"
+        "approved_handoff.snapshot_not_approved"
       ],
       "confirm_valuation": [
         "approved_handoff.line_not_in_snapshot",
         "approved_handoff.not_available",
-        "approved_handoff.snapshot_not_approved",
-        "valuation.not_ready"
+        "approved_handoff.snapshot_not_approved"
       ],
       "create_bg415a_snapshot": [
         "approved_handoff.not_available",

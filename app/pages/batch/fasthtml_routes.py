@@ -56,22 +56,15 @@ from customs_assistant.batch.document_intelligence import (
     ReviewFieldSpec,
     get_review_schema,
 )
-from customs_assistant.batch.document_intelligence.approval_gate import (
-    build_material_approval_gate,
-)
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
     MATERIAL_FIELD_VERIFICATION_ISSUE_KEY,
 )
-from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueue,
     ReviewQueueItem as PacketReviewQueueItem,
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
     rebuild_review_queue_after_validation,
-)
-from customs_assistant.batch.document_intelligence.review_state import (
-    initialize_packet_review_state,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     packet_review_issue_identity,
@@ -1657,7 +1650,7 @@ def WorkflowHeader(
         }
     destinations = {
         "documents": "/batch",
-        "goods": f"/batch/packet-review/{job_id}/surface" if job_id else None,
+        "goods": f"/batch/flow/{job_id}/diffs" if job_id else None,
         "customs_decisions": f"/batch/review/{job_id}" if job_id else None,
         "declaration": f"/batch/workflow/{job_id}/declaration" if job_id else None,
     }
@@ -1759,7 +1752,7 @@ def WorkflowIssueBanner(
         ),
         A(
             "Resolve issues",
-            href=f"/batch/packet-review/{job.job_id}/surface",
+            href=f"/batch/flow/{job.job_id}/diffs",
             cls="btn btn-sm btn-outline-secondary mt-2",
         ),
         cls="alert alert-warning d-flex justify-content-between align-items-center gap-3 mb-3",
@@ -1844,7 +1837,7 @@ def DeclarationWorkflowStage(job_id: str, job: BatchJob) -> object:
                 cls="text-muted mb-3",
             ),
             WorkflowPrimaryAction(job, navigation),
-            A("View source", href=f"/batch/packet-review/{job_id}/surface", cls="small"),
+            A("View source", href=f"/batch/flow/{job_id}/diffs", cls="small"),
             cls="review-table-card p-4",
             id="declaration-workflow-stage",
         ),
@@ -5083,7 +5076,7 @@ def CustomsDecisionTable(job_id: str, job: BatchJob) -> object | None:
             ),
             A(
                 "View source",
-                href=f"/batch/packet-review/{job_id}/surface",
+                href=f"/batch/flow/{job_id}/diffs",
                 cls="btn btn-sm btn-outline-secondary",
             ),
             cls="d-flex justify-content-between align-items-start gap-3 mb-3",
@@ -8556,7 +8549,7 @@ def PacketBlockerResolutionCards(
     job_id: str,
     validation_report: DocumentValidationReport | None,
 ) -> object:
-    """Route every blocker to the canonical packet-review decision surface."""
+    """Route every blocker to the current differences review flow."""
 
     del validation_report
 
@@ -8569,7 +8562,7 @@ def PacketBlockerResolutionCards(
             ),
             A(
                 t("batch.blocked_packet_open_review_action"),
-                href=f"/batch/packet-review/{job_id}/surface",
+                href=f"/batch/flow/{job_id}/diffs",
                 cls="btn btn-primary btn-sm",
             ),
             cls="vibe-packet-blocker-resolution-card",
@@ -10813,41 +10806,12 @@ def _candidate_value_text(candidate: GoodsLineCandidate) -> str:
     return _money_text(amount, _line_item_cell_value(candidate.currency))
 
 
-def _candidate_token_fingerprint(candidate: GoodsLineCandidate) -> set[str]:
-    """Return comparable content tokens for a goods candidate."""
-
-    text = re.sub(r"[|,.;:/\\()\[\]{}_-]+", " ", candidate.description.casefold())
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]{3,}", text)
-        if token not in {"cad", "eur", "usd", "amount", "total", "description"}
-    }
-
-
 def _display_goods_candidates(bundle: DocumentBundle) -> list[GoodsLineCandidate]:
-    """Return goods candidates de-duplicated for human verification."""
+    """Preserve the reconciler's source rows and order for human verification."""
 
-    display_candidates: list[GoodsLineCandidate] = []
-    fingerprints: list[tuple[Decimal | None, str, set[str]]] = []
-    for candidate in bundle.goods_candidates:
-        amount = _decimal_from_text(candidate.value)
-        currency = candidate.currency
-        tokens = _candidate_token_fingerprint(candidate)
-        is_duplicate = False
-        for seen_amount, seen_currency, seen_tokens in fingerprints:
-            if amount != seen_amount or currency != seen_currency:
-                continue
-            if not tokens or not seen_tokens:
-                continue
-            overlap = len(tokens & seen_tokens) / max(len(tokens), len(seen_tokens))
-            if overlap >= 0.5:
-                is_duplicate = True
-                break
-        if is_duplicate:
-            continue
-        display_candidates.append(candidate)
-        fingerprints.append((amount, currency, tokens))
-    return display_candidates
+    # Candidate fusion owns parser-duplicate detection and its audit trail.
+    # Equal amounts or similar descriptions do not establish row identity.
+    return list(bundle.goods_candidates)
 
 
 def _invoice_currency(bundle: DocumentBundle) -> str:
@@ -11008,6 +10972,10 @@ def _schema_field_value(bundle: DocumentBundle, key: str) -> tuple[str, str]:
         None,
     )
     if alternative is not None:
+        if not alternative.material:
+            # Rejected/audit-only evidence must not become an implicit approval
+            # when an unchanged review form is submitted.
+            return "", _fact_excerpt(alternative)
         value = _fact_text(alternative)
         if _review_value_is_prompt_noise(key, value):
             return "", _fact_excerpt(alternative)
@@ -14352,11 +14320,7 @@ def _packet_review_filter_script() -> object:
             return;
         }
         if (jobId && packetSurfaceAvailable === true) {
-            window.htmx.ajax(
-                'GET',
-                '/batch/packet-review/' + encodeURIComponent(jobId) + '/surface',
-                { target: '#packet-review-summary', swap: 'outerHTML' }
-            );
+            window.location.assign('/batch/flow/' + encodeURIComponent(jobId) + '/diffs');
         }
     };
 
@@ -15588,7 +15552,7 @@ def _packet_review_source_action(
     """Return a source-review action only when its destination is available."""
 
     if _packet_review_surface_available(job):
-        target = f"/batch/packet-review/{job.job_id}/surface"
+        target = f"/batch/flow/{job.job_id}/diffs"
         return A(
             t("batch.packet_review_open_surface"),
             href=target,
@@ -15607,68 +15571,14 @@ def _packet_review_source_action(
     )
 
 
-def _packet_review_approval_action(job: BatchJob) -> object | None:
-    """Render the explicit approval handoff when the reviewed revision is ready."""
-
-    ledger = job.packet_snapshot_ledger
-    if packet_review_has_unresolved_actions(job):
+def _packet_review_continue_action(job: BatchJob) -> object | None:
+    """Continue review through the current flow and its explicit approval gate."""
+    if job.document_bundle is None:
         return None
-    if ledger is None or not ledger.snapshots:
-        if job.document_bundle is None:
-            return None
-        preview = job.model_copy(deep=True)
-        preview_ledger, preview_command_log = initialize_packet_review_state(
-            packet_id=preview.job_id,
-            owner_id=preview.owner_id,
-            bundle=preview.document_bundle,
-            validation_report=preview.document_validation_report,
-            actor_id="pre-snapshot-review-preview",
-        )
-        preview.packet_snapshot_ledger = preview_ledger
-        preview.packet_review_command_log = preview_command_log
-        if not build_material_approval_gate(preview).can_approve:
-            return None
-        expected_revision = 0
-    else:
-        if ledger.active_approval is not None:
-            return A(
-                f"{t('batch.packet_workspace_continue_to_decisions')} →",
-                href=f"/batch/review/{job.job_id}",
-                cls="btn btn-primary",
-                data_packet_approval_state="approved",
-            )
-        gate = build_material_approval_gate(job)
-        if not gate.can_approve:
-            return None
-        snapshot = ledger.current_snapshot
-        expected_revision = (
-            job.packet_review_command_log.revision
-            if job.packet_review_command_log is not None
-            else snapshot.command_log_position
-        )
-    return Form(
-        Input(type="hidden", name="expected_revision", value=str(expected_revision)),
-        Input(
-            type="hidden",
-            name="command_type",
-            value=ReviewCommandType.APPROVE_DOMAIN.value,
-        ),
-        Input(type="hidden", name="target_id", value="packet"),
-        Input(
-            type="hidden",
-            name="reason",
-            value="Reviewer approved the current packet revision.",
-        ),
-        Button(
-            t("batch.packet_approval_continue_action"),
-            type="submit",
-            cls="btn btn-primary",
-        ),
-        hx_post=f"/batch/packet-review/{job.job_id}/commands",
-        hx_target="#packet-review-summary",
-        hx_swap="outerHTML",
-        cls="vibe-packet-summary-primary-action",
-        data_packet_approval_action="true",
+    return A(
+        t("flow.source_compare"),
+        href=f"/batch/flow/{job.job_id}/diffs",
+        cls="btn btn-primary",
     )
 
 
@@ -15776,7 +15686,7 @@ def PacketReviewSummaryPanel(
                     _packet_review_status_label(status_token),
                     cls=f"vibe-validation-badge {_packet_review_status_badge_class(status_token)}",
                 ),
-                _packet_review_approval_action(job),
+                _packet_review_continue_action(job),
                 cls="d-flex align-items-center gap-2",
             ),
             cls="vibe-validation-header vibe-packet-review-header",

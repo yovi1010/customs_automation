@@ -251,6 +251,10 @@ async def test_set8_preview_and_confirmation_preserve_exactly_two_rows(
 
     assert active_file_id == file_id
     assert len(confirmed.goods_candidates) == 2
+    assert [row.description for row in confirmed.goods_candidates] == [
+        "PHOSPHORIC ACID 85% FOOD GRADE",
+        "PHOSPHORIC ACID 85% FOOD GRADE",
+    ]
     assert [candidate.quantity for candidate in confirmed.goods_candidates] == [13.3, 39.6]
     assert [candidate.value for candidate in confirmed.goods_candidates] == [10773.0, 31086.0]
     assert sum(Decimal(str(candidate.value)) for candidate in confirmed.goods_candidates) == Decimal("41859")
@@ -286,6 +290,40 @@ async def test_set8_preview_and_confirmation_preserve_exactly_two_rows(
         for fact in line.facts()
         if fact.material
     )
+
+
+@pytest.mark.parametrize("segmented", [False, True])
+@pytest.mark.parametrize("description", [
+    "PHOSPHORIC ACID 85% FOOD GRADE",
+    "WOVEN FABRIC 65% COTTON 35% POLYESTER",
+    "INDUSTRIAL PUMP MODEL AX-85 240V",
+    "EMPTY PLASTIC IBC CONTAINERS MODEL C-24",
+])
+def test_confirmation_without_row_overrides_preserves_shared_product(
+    segmented: bool, description: str,
+) -> None:
+    """Confirmation must preserve OCR structure without relying on form row copies."""
+    file_id = 88990
+    filename = "synthetic-shared-cells.pdf"
+    text = _set8_fixture_text().replace("PHOSPHORIC ACID 85% FOOD GRADE", description)
+    form = {
+        "document_file_id": str(file_id),
+        "document_filename": filename,
+        "field_document_review_confirmed": "true",
+        "field_document_type": "commercial_invoice",
+        "field_document_role": "primary_goods_invoice",
+        "field_primary_goods_invoice": "true",
+    }
+    _, _, bundle = app_main._build_verified_documents_context(
+        [{"id": file_id, "filename": filename, "is_primary": True}],
+        form, text, {file_id: text},
+        triage_cache={} if segmented else None,
+        ocr_page_text_cache={} if segmented else None,
+        packet_id=f"synthetic-confirmation-{segmented}",
+        tenant_id="test",
+    )
+    assert [row.description for row in bundle.goods_candidates] == [description, description]
+    assert [row.quantity for row in bundle.goods_candidates] == [13.3, 39.6]
 
 
 @pytest.mark.asyncio

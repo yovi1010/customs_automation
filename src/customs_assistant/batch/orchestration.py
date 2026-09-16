@@ -5,16 +5,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import sqlite3
 from collections.abc import Iterator, MutableMapping
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from customs_assistant.batch.document_intelligence.review_commands import ReviewRevisionConflict
 from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem
+
+logger = logging.getLogger(__name__)
 
 
 class StageState(StrEnum):
@@ -54,6 +57,14 @@ class StageAttempt(BaseModel):
     artifact_digest: str | None = None
     next_attempt_at: datetime | None = None
     diagnostic: str | None = None
+
+
+class UnreadableBatchJobError(ValueError):
+    """Persisted job JSON does not match the current ``BatchJob`` schema."""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(f"persisted batch job is unreadable: {job_id}")
 
 
 class LeaseLostError(RuntimeError):
@@ -185,7 +196,23 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             r = c.execute("SELECT payload FROM batch_jobs WHERE job_id=?", (key,)).fetchone()
         if r is None:
             raise KeyError(key)
-        return BatchJob.model_validate_json(r[0])
+        return self._job_from_payload(key, r[0])
+
+    def try_get(self, job_id: str) -> BatchJob | None:
+        """Return a job, or ``None`` when it is missing or schema-incompatible."""
+
+        try:
+            return self[job_id]
+        except (KeyError, UnreadableBatchJobError):
+            return None
+
+    @staticmethod
+    def _job_from_payload(job_id: str, payload: str) -> BatchJob:
+        try:
+            return BatchJob.model_validate_json(payload)
+        except ValidationError as exc:
+            logger.debug("Persisted batch job is unreadable; skipping job_id=%s", job_id)
+            raise UnreadableBatchJobError(job_id) from exc
 
     def __setitem__(self, key: str, value: BatchJob) -> None:
         if key != value.job_id:
@@ -210,7 +237,12 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
                 (job_id, owner_id, tenant_id),
             ).fetchone()
-        return BatchJob.model_validate_json(row[0]) if row is not None else None
+        if row is None:
+            return None
+        try:
+            return self._job_from_payload(job_id, row[0])
+        except UnreadableBatchJobError:
+            return None
 
     def touch_scoped(
         self,
@@ -711,8 +743,11 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 ),
             )
 
-    def save_item(self, job: BatchJob, *, item_index: int) -> None:
-        """Atomically replace one authorized item without overwriting job audit state."""
+    def save_item(
+        self, job: BatchJob, *, item_index: int,
+        expected_item: ProcessedLineItem | None = None,
+    ) -> bool:
+        """Replace an item, rejecting stale lookup results when an expected item is supplied."""
 
         with self._connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -731,6 +766,13 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 raise IndexError("batch item is not available")
             persisted_item = persisted.items[item_index]
             incoming_item = job.items[item_index]
+            if expected_item is not None and (
+                persisted_item.model_dump() != expected_item.model_dump()
+                or persisted.regulatory_context != job.regulatory_context
+                or persisted.regulatory_effective_date != job.regulatory_effective_date
+                or persisted.packet_snapshot_ledger != job.packet_snapshot_ledger
+            ):
+                return False
             has_source_identity = bool(
                 persisted_item.source_line_id or incoming_item.source_line_id
             )
@@ -759,6 +801,8 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             items = [item.model_copy(deep=True) for item in persisted.items]
             items[item_index] = incoming_item.model_copy(deep=True)
             persisted.items = items
+            from customs_assistant.batch.declaration_classification import synchronize_manual_classification
+            synchronize_manual_classification(persisted, item_index=item_index)
             c.execute(
                 "UPDATE batch_jobs SET payload=?,updated_at=? "
                 "WHERE job_id=? AND owner_id=? AND tenant_id=?",
@@ -770,6 +814,42 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                     job.tenant_id,
                 ),
             )
+
+        return True
+
+    def save_draft_values(self, job: BatchJob, *, expected_job: BatchJob) -> bool:
+        """Atomically replace reviewed draft values across all invoice lines."""
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job.job_id, job.owner_id, job.tenant_id),
+            ).fetchone()
+            if row is None:
+                raise PermissionError("batch job is not accessible")
+            persisted = BatchJob.model_validate_json(row["payload"])
+            if (persisted.items != expected_job.items
+                    or persisted.regulatory_context != expected_job.regulatory_context
+                    or persisted.regulatory_effective_date != expected_job.regulatory_effective_date
+                    or persisted.packet_snapshot_ledger != expected_job.packet_snapshot_ledger):
+                return False
+            if len(persisted.items) != len(job.items) or any(
+                not _same_processed_source(before, after)
+                or (before.source_line_id, before.line_id, before.line_number) != (after.source_line_id, after.line_id, after.line_number)
+                for before, after in zip(persisted.items, job.items)
+            ):
+                raise ValueError("batch item identity changed")
+            for before, after in zip(persisted.items, job.items):
+                before.draft_valuation_state = after.draft_valuation_state
+                before.draft_valuation_override_records = after.draft_valuation_override_records
+                before.customs_value = after.customs_value
+                before.duty_amount = after.duty_amount
+                before.user_edited = after.user_edited
+            c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (persisted.model_dump_json(exclude_none=False), _iso(_now()), job.job_id, job.owner_id, job.tenant_id),
+            )
+        return True
 
     def clear_unprotected(self) -> int:
         removed = 0
@@ -790,7 +870,10 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             cutoff = cutoff.replace(tzinfo=UTC)
         removed = 0
         for job_id in list(self):
-            job = self[job_id]
+            try:
+                job = self[job_id]
+            except UnreadableBatchJobError:
+                continue
             last_accessed = job.last_accessed
             if last_accessed.tzinfo is None:
                 last_accessed = last_accessed.astimezone(UTC)
@@ -989,6 +1072,10 @@ class DurableStageOrchestrator:
                 raise ApprovalChangedError(
                     "approved packet revision changed before decision commit"
                 )
+            job.items = _preserve_manual_draft_overrides(
+                persisted.items,
+                job.items,
+            )
             connection.execute(
                 "INSERT OR IGNORE INTO artifacts VALUES(?,?,?)",
                 (digest, payload, now),
@@ -1024,6 +1111,7 @@ class DurableStageOrchestrator:
                 ),
             )
         return self.get(a.job_id, a.stage, a.input_key)
+
 
     def fail(self, a: StageAttempt, diagnostic: str, *, backoff_seconds: int = 0) -> StageAttempt:
         state = StageState.BLOCKED if a.attempt_count >= a.max_attempts else StageState.RETRYABLE_FAILURE
@@ -1183,6 +1271,112 @@ def _attempt(r: sqlite3.Row) -> StageAttempt:
         next_attempt_at=_parse(r["next_attempt_at"]),
         diagnostic=r["diagnostic"],
     )
+
+
+def _preserve_manual_draft_overrides(
+    persisted_items: list[ProcessedLineItem],
+    refreshed_items: list[ProcessedLineItem],
+) -> list[ProcessedLineItem]:
+    """Carry attributable reviewer overrides across an approval-bound refresh.
+
+    A worker may start before a reviewer changes one displayed line. The
+    approval is still current in that case, so committing its result must not
+    overwrite the later reviewer-owned values. Matching is strictly by the
+    source-row identity introduced for reviewed Draft rows; ambiguous or
+    legacy-unidentified rows are left untouched.
+    """
+
+    persisted_by_identity = _unique_processed_items_by_source_identity(persisted_items)
+    refreshed: list[ProcessedLineItem] = []
+    for item in refreshed_items:
+        identity = _processed_source_identity(item)
+        prior = persisted_by_identity.get(identity) if identity is not None else None
+        refreshed.append(
+            _apply_manual_draft_override_values(item, prior)
+            if prior is not None
+            else item
+        )
+    return refreshed
+
+
+def _unique_processed_items_by_source_identity(
+    items: list[ProcessedLineItem],
+) -> dict[str, ProcessedLineItem]:
+    """Return only source identities that map to exactly one persisted row."""
+
+    by_identity: dict[str, list[ProcessedLineItem]] = {}
+    for item in items:
+        identity = _processed_source_identity(item)
+        if identity is not None:
+            by_identity.setdefault(identity, []).append(item)
+    return {
+        identity: rows[0]
+        for identity, rows in by_identity.items()
+        if len(rows) == 1
+    }
+
+
+def _processed_source_identity(item: ProcessedLineItem) -> str | None:
+    """Return the exact stable identity usable for a refresh-time merge."""
+
+    source_line_id = str(item.source_line_id or "").strip()
+    if source_line_id:
+        return f"source:{source_line_id}"
+    line_id = str(item.line_id or "").strip()
+    return f"line:{line_id}" if line_id else None
+
+
+def _apply_manual_draft_override_values(
+    refreshed: ProcessedLineItem,
+    prior: ProcessedLineItem,
+) -> ProcessedLineItem:
+    """Apply only explicitly recorded reviewer-owned line values.
+
+    This is intentionally not an origin-precedence engine. It preserves the
+    existing per-line audit records and their exact source identity so ABF-006
+    can later define packet-default versus line-origin precedence separately.
+    """
+
+    origin_records = list(prior.origin_override_records)
+    valuation_records = list(prior.valuation_override_records)
+    draft_records = list(prior.draft_valuation_override_records)
+    field_paths = {record.field_path for record in (*origin_records, *valuation_records, *draft_records)}
+    if not field_paths:
+        return refreshed
+    updates: dict[str, object] = {
+        "user_edited": prior.user_edited or refreshed.user_edited,
+        "origin_override_records": origin_records,
+        "valuation_override_records": valuation_records,
+        "draft_valuation_override_records": draft_records,
+    }
+    if draft_records:
+        updates["draft_valuation_state"] = prior.draft_valuation_state
+    if field_paths & {
+        "draft_valuation_state.invoice_amount", "draft_valuation_state.invoice_eur",
+    }:
+        # A worker can still carry values calculated before the invoice edit.
+        # Preserve the persisted invalidation, or a later explicit filing edit.
+        updates["customs_value"] = prior.customs_value
+        updates["duty_amount"] = prior.duty_amount
+        updates["duty_amount_override"] = prior.duty_amount_override
+    if "origin_country" in field_paths:
+        updates["origin_country"] = prior.origin_country
+    if "taric_code" in field_paths:
+        updates["taric_code"] = prior.taric_code
+        updates["classification_candidate_confirmed"] = prior.classification_candidate_confirmed
+    if "customs_value" in field_paths:
+        updates["customs_value"] = prior.customs_value
+    if "duty_rate_override" in field_paths:
+        updates.update(
+            {
+                "duty_rate": prior.duty_rate,
+                "duty_rate_override": prior.duty_rate_override,
+                "duty_amount": prior.duty_amount,
+                "duty_amount_override": prior.duty_amount_override,
+                "duty_treatment_review_required": prior.duty_treatment_review_required,
+            }
+        )
+    return refreshed.model_copy(update=updates, deep=True)
 
 
 def _canon(value: object) -> bytes:

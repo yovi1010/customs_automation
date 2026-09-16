@@ -20,6 +20,7 @@ from customs_assistant.batch.ocr_quality import (
     OcrPageQualityIssue,
     OcrPageResult,
     OcrSelectedSource,
+    assess_text_lexical_quality,
     detect_page_quality_issues,
     embedded_text_quality_issues,
 )
@@ -114,6 +115,50 @@ def test_pdf_intake_routes_reliable_text_page_to_embedded_text() -> None:
     assert plan.page_plans[0].page_kind == OcrPageKind.EMBEDDED_TEXT
     assert plan.page_plans[0].selected_source == OcrSelectedSource.EMBEDDED_TEXT
     assert plan.routing_summary.embedded_text_pages == 1
+
+
+def test_pdf_intake_routes_greek_invoice_text_to_embedded_text() -> None:
+    """Clean uncovered-script invoice text should not be force-routed to OCR."""
+
+    greek_invoice = (
+        "ΕΜΠΟΡΙΚΟ ΤΙΜΟΛΟΓΙΟ Αριθμός 1001 πωλητής αγοραστής "
+        "περιγραφή εμπορευμάτων πολυπροπυλένιο κόκκοι ποσότητα "
+        "20 κιβώτια καθαρό βάρος 100 kg συνολική αξία 1000 EUR "
+        "χώρα προέλευσης Ελλάδα όροι παράδοσης πληρωμής μονάδα"
+    )
+    metrics = assess_text_lexical_quality(greek_invoice)
+    issues = embedded_text_quality_issues(greek_invoice)
+    planner = OcrIntakePlanner()
+    reliable = planner._is_reliable_text(
+        greek_invoice,
+        len(greek_invoice.strip()),
+        metrics.token_count,
+        lexical_metrics=metrics,
+        lexical_issues=issues,
+    )
+    plan = planner._plan_pdf_without_fitz([greek_invoice])
+
+    assert metrics.script_family == "other"
+    assert metrics.quality_score >= 0.65
+    assert issues == []
+    assert reliable is True
+    assert plan.page_plans[0].selected_source == OcrSelectedSource.EMBEDDED_TEXT
+    assert OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT not in plan.page_plans[0].issues
+    assert OcrPageQualityIssue.GARBAGE_TEXT not in plan.page_plans[0].issues
+
+
+def test_pdf_intake_routes_turkish_invoice_text_to_embedded_text() -> None:
+    """Clean Turkish invoice text should remain on the reliable-text path."""
+
+    turkish_invoice = (
+        "TICARI FATURA No 1001 satici alici mal tanimi polipropilen granül "
+        "miktar 20 koli net 100 kg toplam 1000 EUR mensei ulke teslimat DAP "
+        "odeme birim fiyat gumruk degeri sevkiyat 12 karton"
+    )
+    plan = OcrIntakePlanner().plan_document(_text_pdf(turkish_invoice), "pdf")
+
+    assert plan.page_plans[0].selected_source == OcrSelectedSource.EMBEDDED_TEXT
+    assert OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT not in plan.page_plans[0].issues
 
 
 def test_pdf_intake_routes_dense_mojibake_embedded_text_to_ocr() -> None:

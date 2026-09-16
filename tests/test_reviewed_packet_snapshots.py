@@ -3,9 +3,13 @@ from datetime import UTC, datetime
 import pytest
 
 from customs_assistant.batch.document_intelligence.snapshots import (
+    DerivedArtifact,
+    DerivedArtifactKind,
     PacketSnapshotLedger,
+    ReviewedDocumentInclusionDecision,
     ReviewedPacketSnapshot,
     SnapshotIssue,
+    invalidate_for_snapshot_change,
 )
 
 NOW = datetime(2026, 7, 11, tzinfo=UTC)
@@ -19,7 +23,7 @@ def _snapshot(*, revision: int = 0, values: dict[str, str] | None = None) -> Rev
         revision=revision,
         base_artifact_hashes={"ocr": "a" * 64},
         command_log_position=revision,
-        reviewed_values=values or {"invoice.currency": "EUR"},
+        reviewed_values=values if values is not None else {"invoice.currency": "EUR"},
         actor_id="reviewer-1",
         created_at=NOW,
     )
@@ -77,6 +81,60 @@ def test_empty_optional_sections_are_stable() -> None:
     assert restored.content_sha256 == snapshot.content_sha256
     assert restored.reviewed_rows == ()
     assert restored.reviewed_links == ()
+
+
+def test_legacy_snapshot_payload_without_document_inclusions_round_trips() -> None:
+    """The append-only inclusion field preserves hashes for older snapshots."""
+
+    snapshot = _snapshot(values={})
+    payload = snapshot.model_dump(mode="json")
+    restored = ReviewedPacketSnapshot.model_validate(payload)
+
+    assert restored.reviewed_document_inclusions == ()
+    assert restored.content_sha256 == snapshot.content_sha256
+
+
+def test_document_inclusion_changes_snapshot_hash_and_stales_all_outputs() -> None:
+    """Excluding evidence is a new effective input for every derived domain."""
+
+    before = _snapshot(values={})
+    after = ReviewedPacketSnapshot.build(
+        snapshot_id="snapshot-1",
+        packet_id="packet-1",
+        owner_id="tenant-1",
+        revision=1,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=1,
+        reviewed_values={},
+        reviewed_document_inclusions=(
+            ReviewedDocumentInclusionDecision(
+                document_id="segment-1",
+                included=False,
+                actor_id="reviewer-1",
+                reason="Synthetic source is unrelated.",
+                command_id="review:segment-1",
+            ),
+        ),
+        actor_id="reviewer-1",
+        created_at=NOW,
+    )
+    artifacts = tuple(
+        DerivedArtifact(
+            artifact_id=f"artifact-{kind.value}",
+            kind=kind,
+            input_snapshot_id=before.snapshot_id,
+            input_snapshot_sha256=before.content_sha256,
+            dependency_sha256="b" * 64,
+            algorithm_version="test",
+        )
+        for kind in DerivedArtifactKind
+    )
+
+    invalidation = invalidate_for_snapshot_change(before, after, artifacts)
+
+    assert before.content_sha256 != after.content_sha256
+    assert invalidation.changed_field_keys == ("document.inclusion",)
+    assert {artifact.kind for artifact in invalidation.stale_artifacts} == set(DerivedArtifactKind)
 
 
 def test_unresolved_blocker_cannot_be_approved() -> None:

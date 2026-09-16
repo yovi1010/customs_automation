@@ -68,6 +68,7 @@ from customs_assistant.batch.models import (
     UploadedInvoice,
 )
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.duty_service import DutyResult
 from customs_assistant.core.models import (
     Alternative,
     ClassificationResult,
@@ -126,6 +127,22 @@ class FakeDeclarationClassifier:
                 )
             ],
         )
+
+
+class FakeTaricRiskProvider:
+    """Deterministic TARIC fake that prevents unit-test network traffic."""
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        *,
+        reference_date: date | str | None = None,
+    ) -> DutyResult:
+        """Return a synthetic zero-duty result for pipeline isolation."""
+
+        _ = taric_code, origin_country, reference_date
+        return DutyResult(rate=0.0)
 
 
 class FakePipeDeclarationClassifier(FakeDeclarationClassifier):
@@ -453,7 +470,10 @@ async def _run_processor_with_invoice(
 ) -> tuple[BatchProcessor, BatchJob]:
     """Run a mocked batch processor without live classification or valuation."""
 
-    processor = BatchProcessor(requests_per_minute=999)
+    processor = BatchProcessor(
+        requests_per_minute=999,
+        declaration_taric_risk_provider=FakeTaricRiskProvider(),
+    )
     processor.declaration_classifier = FakeDeclarationClassifier()
     processor.document_code_expansion_provider = FakeExpansionProvider()
     processor.declaration_valuation_provider = FakeValuationProvider()
@@ -557,9 +577,10 @@ async def test_batch_processing_with_confirmed_primary_commercial_invoice_can_pr
     assert job.normalized_declaration_lines
     assert job.classification_workbenches
     assert job.declaration_classification_workbenches
-    assert len(job.declaration_taric_enrichments) == 1
-    assert job.declaration_taric_enrichments[0].status == "not_checked"
-    assert "effective date" in job.declaration_taric_enrichments[0].failure_reason
+    assert job.declaration_taric_enrichments
+    assert all(
+        enrichment.status != "checked" for enrichment in job.declaration_taric_enrichments
+    )
     assert job.declaration_valuation_worksheet is not None
     assert job.decision_synthesis is not None
     assert job.decision_synthesis.line_summaries[0].selected_taric_code == "3901209000"
@@ -951,8 +972,11 @@ def test_freight_invoice_supports_only_freight_specific_fields() -> None:
         (
             DocumentType.OTHER,
             DocumentRole.SUPPORTING_PACKING,
-            "notification_audit",
-            [DocumentEvidenceUse.REVIEW_ONLY],
+            "reviewer_other_goods_context",
+            [
+                DocumentEvidenceUse.CLASSIFICATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ],
         ),
         (
             DocumentType.UNKNOWN,
@@ -1086,9 +1110,15 @@ def test_supporting_extractors_expose_only_legal_function_fields() -> None:
         ),
         (
             DocumentType.OTHER,
-            DocumentRole.IGNORE,
-            "document.legal_function",
-            SupportingFactReliability.AUDIT_ONLY,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "goods.description",
+            SupportingFactReliability.CORROBORATING,
+        ),
+        (
+            DocumentType.OTHER,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "invoice.total_amount",
+            SupportingFactReliability.REVIEW_ONLY,
         ),
         (
             DocumentType.CUSTOMS_DECLARATION,

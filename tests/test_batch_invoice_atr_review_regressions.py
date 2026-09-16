@@ -224,6 +224,28 @@ CITY HASKOVO, BULGARIA
 """
 
 
+SET4_CMR_FILLED_ENGLISH_BOXES = """
+INTERNATIONAL CONSIGNMENT NOTE NO: CMR
+1 Sender (name, adress, country)
+PLASMAR PLASTIK VE KIMYA SAN VE DIS
+FULYA MAH. BUYUKDERE CAD. ISTANBUL / TURKIYE
+2 Consignee (name, adress, country)
+SAIPOL LTD
+98 GOSTE DELCHEV BLVD.BUSINES CENTER
+068 BULGARIA SOFIA
+SOFIA / BULGARIA
+3 Place of delivery of the goods
+SOFIA / BULGARIA
+4 Place and Date of taking over the goods
+ISTANBUL TURKIYE 12.02.2024
+16 Carrier (name, adress, country)
+RUYA TRANS ULUSLARASI NAKLIYAT VE DIS TICARET LTD.STI.
+ISTANBUL
+18 Carriers reservations and observations
+34 HLB 912
+"""
+
+
 SET4_PACKING_LIST = """
 PACKING LIST
 SHIPPER/EXPORTER
@@ -1182,6 +1204,8 @@ def test_set6_image_only_page_is_ignored_before_llm_triage() -> None:
     assert decision.document_type == DocumentType.OTHER
     assert decision.role == DocumentRole.IGNORE
     assert decision.recommended_extraction_profile.value == "ignore"
+    assert decision.needs_human_review is True
+    assert "ocr_text_missing" in decision.missing_signals
     assert classifier._should_use_llm(SET6_IMAGE_ONLY_OCR_ARTIFACT, decision) is False
 
 
@@ -1829,6 +1853,184 @@ def test_cmr_party_label_placeholders_are_rejected() -> None:
     assert consignee is not None
     assert str(consignee.value).startswith("BULTEM LTD")
     assert "Name, Anschrift, Land" not in str(consignee.value)
+
+
+def test_cmr_filled_english_consignee_box_is_not_caption() -> None:
+    """Filled CMR Box 2 must yield the printed consignee, not the box caption."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET4_CMR_FILLED_ENGLISH_BOXES,
+        filename="CMR.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.CMR,
+    )
+
+    parties = bundle.declaration_facts.parties
+    consignee = parties.consignee
+    assert consignee is not None
+    assert str(consignee.value).upper().startswith("SAIPOL")
+    assert "adress" not in str(consignee.value).casefold()
+    assert "(name" not in str(consignee.value).casefold()
+    carrier = parties.carrier
+    if carrier is not None:
+        assert "RUYA" in str(carrier.value).upper()
+        assert "adress" not in str(carrier.value).casefold()
+    transport_carrier = bundle.declaration_facts.transport.carrier
+    if transport_carrier is not None:
+        assert "adress" not in str(transport_carrier.value).casefold()
+
+
+SET4_CMR_TURKISH_CAPTIONS = """
+INTERNATIONAL CONSIGNMENT NOTE NO: CMR
+1 Gönderen (isim, adress, memleket)
+PLASMAR PLASTIK VE KIMYA SAN VE DIS
+FULYA MAH. BUYUKDERE CAD. ISTANBUL / TURKIYE
+2 Alacak (isim, adress, memleket)
+SAIPOL LTD
+98 GOSTE DELCHEV BLVD.BUSINES CENTER
+068 BULGARIA SOFIA
+SOFIA / BULGARIA
+3 Place of delivery of the goods
+SOFIA / BULGARIA
+"""
+
+
+def test_cmr_turkish_consignee_caption_is_stripped() -> None:
+    """Turkish CMR box captions must not prefix the printed consignee."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET4_CMR_TURKISH_CAPTIONS,
+        filename="CMR.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.CMR,
+    )
+
+    consignee = bundle.declaration_facts.parties.consignee
+    assert consignee is not None
+    assert str(consignee.value).upper().startswith("SAIPOL")
+    assert "isim" not in str(consignee.value).casefold()
+    assert "alacak" not in str(consignee.value).casefold()
+    shipper = bundle.declaration_facts.parties.shipper
+    if shipper is not None:
+        assert "PLASMAR" in str(shipper.value).upper()
+        assert "isim" not in str(shipper.value).casefold()
+
+
+def test_packing_list_kgs_weight_is_not_transaction_currency() -> None:
+    """Packing-list kilogram tokens must not become the packet currency."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET4_PACKING_LIST,
+        filename="packing_list.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    currency = bundle.declaration_facts.currencies.transaction_currency
+    assert currency is None or str(currency.value).upper() not in {"KG", "KGS", "KGM"}
+
+
+def test_packing_list_column_weights_are_extracted() -> None:
+    """Packing-list net/gross columns become shipment weight facts."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET4_PACKING_LIST,
+        filename="packing_list.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    packages = bundle.declaration_facts.packages
+    assert packages.net_weight is not None
+    assert "22.500" in str(packages.net_weight.value)
+    assert packages.gross_weight is not None
+    assert "22.840" in str(packages.gross_weight.value)
+
+
+def test_incomplete_bl_rows_do_not_wipe_packing_list_weights() -> None:
+    """B/L package rows without mass must not clear packing-list weights."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="packing_list.pdf",
+                text=SET4_PACKING_LIST,
+                confirmed_document_type=DocumentType.PACKING_LIST,
+                confirmed_role=DocumentRole.SUPPORTING_PACKING,
+            ),
+            DocumentInput(
+                filename="bill_of_lading.pdf",
+                text=(
+                    "BILL OF LADING\n"
+                    "SHIPPER PLASMAR PLASTIK\n"
+                    "CONSIGNEE SAIPOL LTD\n"
+                    "SHIPMENT TOTAL | 990 BAGS\n"
+                    "SHIPPER'S LOAD, STOW, WEIGHT AND COUNT\n"
+                ),
+                confirmed_document_type=DocumentType.BILL_OF_LADING,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ]
+    )
+
+    packages = bundle.declaration_facts.packages
+    assert packages.net_weight is not None
+    assert "22.500" in str(packages.net_weight.value)
+    assert packages.gross_weight is not None
+    assert "22.840" in str(packages.gross_weight.value)
+
+
+def test_bl_load_stow_clause_is_not_the_shipper() -> None:
+    """A B/L load/stow clause must not become the shipper name."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        (
+            "BILL OF LADING\n"
+            "SHIPPER\n"
+            "'S LOAD, STOW, WEIGHT AND COUNT\n"
+            "CONSIGNEE\n"
+            "SAIPOL LTD\n"
+        ),
+        filename="bill_of_lading.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.BILL_OF_LADING,
+    )
+
+    shipper = bundle.declaration_facts.parties.shipper
+    if shipper is not None:
+        assert "STOW" not in str(shipper.value).upper()
+        assert "LOAD" not in str(shipper.value).upper()
+
+
+def test_invoice_goods_value_amount_is_not_goods_description() -> None:
+    """Invoice totals such as 25.712,50 EUR must stay off the description field."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        (
+            "COMMERCIAL INVOICE\n"
+            "Seller Plasmar Plastik\n"
+            "Buyer SAIPOL LTD\n"
+            "Currency EUR\n"
+            "Description Quantity Amount\n"
+            "PE - HDPE PIPE - HOSTALEN CRP100 BLACK 1000 KG 25.712,50 EUR\n"
+            "Goods value 25.712,50 EUR\n"
+            "Invoice total 25.712,50 EUR\n"
+        ),
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    descriptions = [
+        str(line.description.value)
+        for line in bundle.declaration_facts.goods.lines
+        if line.description is not None
+    ]
+    assert any("HDPE" in description.upper() for description in descriptions)
+    assert all(
+        "HDPE" in description.upper() or "25.712,50" not in description
+        for description in descriptions
+    )
 
 
 def test_origin_certificate_table_extracts_parties_from_boxes_without_invoice_roles() -> None:

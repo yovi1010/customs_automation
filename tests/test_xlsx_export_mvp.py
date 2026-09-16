@@ -330,3 +330,22 @@ def test_csv_export_uses_module():
 def test_csv_empty_items():
     result = generate_csv([])
     assert result == ""
+
+
+def test_exports_preserve_candidate_duty_without_presenting_it_as_confirmed():
+    import csv
+
+    item = _make_items()[0]
+    item.candidate_duty_rate = 2.5
+    item.duty_review_reason = "taric_applicability_requires_review"
+    row = next(csv.DictReader(io.StringIO(generate_csv([item]))))
+    assert row["Candidate Duty Rate (%)"] == "2.5"
+    assert row["Duty Review Reason"] == item.duty_review_reason
+    assert row["Duty Rate (%)"] == row["Duty Amount"] == ""
+    workbook = load_workbook(io.BytesIO(generate_excel([item])))
+    sheet = workbook["Items"]
+    columns = {cell.value: cell.column for cell in sheet[1]}
+    assert sheet.cell(2, columns["Candidate Duty Rate (%)"]).value == 0.025
+    assert sheet.cell(2, columns["Duty Review Reason"]).value == item.duty_review_reason
+    assert sheet.cell(2, columns["Duty Rate (%)"]).value is None
+    workbook.close()

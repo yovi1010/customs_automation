@@ -534,13 +534,14 @@ async def test_preclassification_bti_retrieval_prefers_async_candidate_api() -> 
     classifier.bti_search = bti
     classifier.ecj_search = EmptyECJ()
 
-    evidence, _query_hash, _corpus_version, diagnostics = await classifier._retrieve_pre_classification_evidence(
+    evidence, _query_hash, _corpus_version, diagnostics, failed_sources = await classifier._retrieve_pre_classification_evidence(
         Item(description="lithium battery pack"),
         "",
     )
 
     assert evidence == []
     assert diagnostics == []
+    assert failed_sources == []
     assert bti.async_called is True
     assert bti.sync_called is False
     assert bti.product_called is False
@@ -579,13 +580,14 @@ async def test_preclassification_bti_retrieval_runs_product_search_off_active_lo
     classifier.bti_search = bti
     classifier.ecj_search = EmptyECJ()
 
-    evidence, _query_hash, _corpus_version, diagnostics = await classifier._retrieve_pre_classification_evidence(
+    evidence, _query_hash, _corpus_version, diagnostics, failed_sources = await classifier._retrieve_pre_classification_evidence(
         Item(description="lithium battery pack"),
         "",
     )
 
     assert evidence == []
     assert diagnostics == []
+    assert failed_sources == []
     assert bti.called is True
 
 

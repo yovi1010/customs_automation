@@ -11,10 +11,17 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationDecision,
     DeclarationClassificationDecisionStatus,
     DocumentCodeCandidateExpansion,
+    _item_from_line,
     approve_declaration_classification,
     build_classification_evidence_dossier,
     build_declaration_classification_workbench,
+    build_group_classification_evidence_dossier,
     classify_declaration_line,
+    classify_declaration_line_groups,
+)
+from customs_assistant.batch.declaration_line_grouping import (
+    DeclarationClassificationCandidateGroup,
+    DeclarationClassificationProductIdentity,
 )
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceIndicator,
@@ -254,7 +261,10 @@ def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_no
     assert "CIF" not in context
     assert "A.TR" not in context
     assert "insurance" not in context.casefold()
-    assert "supplier" not in context.casefold()
+    # Supplier identity remains in the audit dossier but is omitted from product narrative.
+    assert facts_by_type["supplier"].value == "ASLANKAYA KIMYA example address"
+    assert "Supplier/seller: ASLANKAYA KIMYA example address" not in context
+    assert "Quantity: 22000 KG" in context
 
 
 @pytest.mark.asyncio
@@ -317,8 +327,9 @@ async def test_review_only_code_is_visible_but_does_not_auto_promote_selection()
         comparison.source_codes_considered
     )
     assert any("3401201000" in alternative for alternative in comparison.alternatives_considered)
-    assert any("3401201000" in rejected for rejected in comparison.rejected_facts)
-    assert any("3401209000" in fact for fact in comparison.accepted_facts)
+    assert not comparison.rejected_facts
+    assert comparison.selected_reasoning
+    assert not any(fact.startswith("3401209000:") for fact in comparison.accepted_facts)
     assert not any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
     approved = approve_declaration_classification(
         workbench,
@@ -402,6 +413,160 @@ def _soap_line() -> NormalizedDeclarationLine:
             ),
         ),
     )
+
+
+def _sibling_line(index: int, description: str, hs_code: str | None = None) -> NormalizedDeclarationLine:
+    return NormalizedDeclarationLine(
+        line_id=f"decl-line-{index:03d}",
+        source_line_id=f"goods-{index:03d}",
+        description=description,
+        hs_code=hs_code,
+        value="999,00 EUR",
+    )
+
+
+def _group_for(lines: list[NormalizedDeclarationLine]) -> DeclarationClassificationCandidateGroup:
+    return DeclarationClassificationCandidateGroup(
+        group_id="group-001",
+        product_identity=DeclarationClassificationProductIdentity(
+            source_code=classification_eligible_line_hs_code(lines[0]),
+            normalized_description_family=lines[0].description.casefold(),
+            sku=lines[0].sku,
+        ),
+        representative_line_id=lines[0].line_id,
+        line_ids=[line.line_id for line in lines],
+        lines=lines,
+    )
+
+
+def test_item_from_line_populates_material_use_sku_and_candidate_codes() -> None:
+    """Chapter pre-pass and BTI term extraction read Item.material/intended_use."""
+
+    line = _soap_line().model_copy(update={"sku": "SN-8020"}, deep=True)
+    dossier = build_classification_evidence_dossier(line)
+
+    item = _item_from_line(line, language="en", dossier=dossier)
+
+    assert item.material == "soap"
+    assert item.intended_use == "80/20; TFM 78%; moisture 14%"
+    assert item.taric_code == "34012090"
+    # Review-only document codes are not offered as CN-note candidates.
+    assert item.candidate_codes == ["34012090"]
+    assert "SKU / article number: SN-8020" in (item.additional_context or "")
+    assert "Supplier/seller: ASLANKAYA KIMYA example address" not in (item.additional_context or "")
+
+
+def test_item_from_line_material_falls_back_to_family_and_polymer_type() -> None:
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-010",
+        source_line_id="goods-010",
+        description="Hostalen GC 7260 granules",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-010",
+            material_family="polyethylene",
+            polymer_type="HDPE",
+            intended_use_indicators=[
+                ClassificationEvidenceIndicator(indicator_type="intended_use", value="blow moulding"),
+                ClassificationEvidenceIndicator(
+                    indicator_type="intended_use",
+                    value="audit only use",
+                    usable_for=["review_only"],
+                ),
+            ],
+            other_document_notes=["Datasheet.pdf: HDPE grade for blow moulding"],
+        ),
+    )
+
+    item = _item_from_line(line, language="en")
+
+    assert item.material == "polyethylene (HDPE)"
+    assert item.intended_use == "blow moulding"
+    assert "Other supporting documents (reviewer-routed): Datasheet.pdf: HDPE grade for blow moulding" not in (
+        item.additional_context or ""
+    )
+
+
+def test_item_from_line_without_evidence_leaves_material_and_use_unset() -> None:
+    item = _item_from_line(_sibling_line(1, "Widget"), language="en")
+
+    assert item.material is None
+    assert item.intended_use is None
+    assert item.candidate_codes == []
+
+
+def test_group_dossier_renders_capped_sibling_lines_excluding_own_group() -> None:
+    """Sibling block is deterministic, capped, excludes group members, and carries no values."""
+
+    group_lines = [_sibling_line(1, "Hydraulic pump spare parts kit"), _sibling_line(2, "Hydraulic pump spare parts kit")]
+    packet_lines = list(group_lines) + [
+        _sibling_line(index, f"Hydraulic gear pump model {index} " + "x" * 120, hs_code="84136031")
+        for index in range(3, 20)
+    ]
+    group = _group_for(group_lines)
+
+    dossier = build_group_classification_evidence_dossier(group, packet_lines=packet_lines)
+    context = dossier.rendered_context
+
+    assert "Other goods lines on the same invoice (showing 12 of 17):" in context
+    sibling_section = context.split("Other goods lines on the same invoice", 1)[1]
+    assert sibling_section.count("\n- ") == 12
+    assert "Hydraulic pump spare parts kit" not in sibling_section
+    assert "(printed HS/CN: 84136031)" in sibling_section
+    assert "999,00" not in sibling_section
+    first_entry = sibling_section.splitlines()[1]
+    assert first_entry.startswith("- Hydraulic gear pump model 3 ")
+    assert first_entry.endswith("… (printed HS/CN: 84136031)")
+    assert len(first_entry.split(" (printed", 1)[0]) <= 2 + 80
+
+    # Deterministic regardless of input order.
+    shuffled = list(reversed(packet_lines))
+    assert build_group_classification_evidence_dossier(group, packet_lines=shuffled).rendered_context == context
+
+
+def test_group_dossier_without_siblings_has_no_sibling_block() -> None:
+    group_lines = [_sibling_line(1, "Single article")]
+    group = _group_for(group_lines)
+
+    with_only_self = build_group_classification_evidence_dossier(group, packet_lines=group_lines)
+    without_packet = build_group_classification_evidence_dossier(group)
+
+    assert "Other goods lines" not in with_only_self.rendered_context
+    assert with_only_self.rendered_context == without_packet.rendered_context
+
+
+@pytest.mark.asyncio
+async def test_classify_groups_passes_sibling_context_to_classifier() -> None:
+    classifier = RecordingClassifier(_soap_result())
+    group_lines = [_soap_line()]
+    packet_lines = group_lines + [_sibling_line(2, "Glycerine 99.5% USP drums", hs_code="29054500")]
+
+    workbenches = await classify_declaration_line_groups(
+        [_group_for(group_lines)],
+        classifier=classifier,
+        packet_lines=packet_lines,
+    )
+
+    context = classifier.items[0].additional_context or ""
+    assert "Other goods lines on the same invoice:" in context
+    assert "- Glycerine 99.5% USP drums (printed HS/CN: 29054500)" in context
+    assert workbenches[0].classification_evidence_dossier is not None
+    assert "Glycerine 99.5% USP drums" in workbenches[0].classification_evidence_dossier.rendered_context
+
+
+def test_workbench_carries_prompt_and_context_hashes() -> None:
+    result = _soap_result().model_copy(
+        update={"decision_id": "classification-abc", "prompt_sha": "deadbeef0001", "context_sha": "cafebabe0002"},
+        deep=True,
+    )
+
+    workbench = build_declaration_classification_workbench(_soap_line(), result)
+
+    assert workbench.classification_decision_id == "classification-abc"
+    assert workbench.classification_prompt_sha == "deadbeef0001"
+    assert workbench.classification_context_sha == "cafebabe0002"
+
+    bare = build_declaration_classification_workbench(_soap_line(), _soap_result())
+    assert bare.classification_context_sha is None
 
 
 def _soap_result() -> ClassificationResult:

@@ -165,6 +165,12 @@ class Bg415AReadinessResult(Bg415AReadinessBaseModel):
         return _clean_required_string(value)
 
     @property
+    def can_download(self) -> bool:
+        """Return whether unsigned local draft XML may be generated."""
+
+        return self.can_generate_draft_xml
+
+    @property
     def blocking_issues(self) -> tuple[Bg415AReadinessIssue, ...]:
         """Return issues that block local draft XML generation."""
 

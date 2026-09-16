@@ -104,6 +104,36 @@ def test_verified_context_does_not_resolve_active_document_by_filename() -> None
         )
 
 
+def test_verified_context_uses_cached_ocr_when_posted_overlay_is_empty() -> None:
+    """Agentic auto-start posts identity without editor OCR; cache must still bind."""
+
+    files = [
+        {"id": 11, "filename": "commercial_invoice.pdf", "is_primary": True},
+        {"id": 12, "filename": "cmr.pdf", "is_primary": False},
+    ]
+
+    context, active_id, bundle = _build_verified_documents_context(
+        files,
+        {
+            "document_file_id": "11",
+            "document_filename": "commercial_invoice.pdf",
+        },
+        "",
+        {
+            11: "COMMERCIAL INVOICE goods value EUR 1000",
+            12: "CMR consignment note",
+        },
+    )
+
+    assert active_id == 11
+    assert "OCR text not available" not in context
+    assert "COMMERCIAL INVOICE" in context
+    assert any(
+        str(getattr(document, "filename", "") or "") == "commercial_invoice.pdf"
+        for document in bundle.documents
+    )
+
+
 def test_source_document_id_survives_anchor_to_provenance() -> None:
     anchor = DeclarationSourceAnchor(
         source_document="commercial invoice.pdf",
@@ -129,6 +159,7 @@ def test_source_document_id_survives_anchor_to_provenance() -> None:
         artifacts={},
         reviewed_values={},
         document_ids={"commercial invoice.pdf": "mutable-filename-fallback"},
+        reviewer_confirmed_fact_keys=frozenset(),
     )
     assert projected.sources[0].document_id == "upload:11:pages:1"
 

@@ -98,7 +98,7 @@ _COUNTRIES: Final[tuple[CountryReference, ...]] = (
     CountryReference(code="MD", name="Moldova", aliases=("Молдова",)),
     CountryReference(code="ME", name="Montenegro", aliases=("Черна гора",)),  # noqa: RUF001
     CountryReference(code="MK", name="North Macedonia", aliases=("Северна Македония",)),
-    CountryReference(code="MX", name="Mexico", aliases=("Мексико",)),
+    CountryReference(code="MX", name="Mexico", aliases=("Mexican", "Мексико",)),
     CountryReference(code="MY", name="Malaysia", aliases=("Малайзия",)),
     CountryReference(code="NL", name="Netherlands", aliases=("The Netherlands", "Holland", "Нидерландия", "Холандия")),
     CountryReference(code="NO", name="Norway", aliases=("Norwegian", "Норвегия")),
@@ -184,6 +184,11 @@ def resolve_country_reference(value: str | None) -> CountryReference | None:
     if not raw_value:
         return None
 
+    eu_member = re.fullmatch(r"(?:EU|European Union)\s*\(([^()]+)\)", raw_value, re.IGNORECASE)
+    if eu_member:
+        member = resolve_country_reference(eu_member.group(1))
+        return member if member and member.code in EU_MEMBER_COUNTRY_CODES else None
+
     upper_value = raw_value.upper()
     if upper_value in _COUNTRY_BY_CODE and (
         raw_value.isupper() or raw_value.casefold() not in _AMBIGUOUS_LOWERCASE_CODES
@@ -231,3 +236,50 @@ def normalize_country_name(value: str | None) -> str | None:
 
     country = resolve_country_reference(value)
     return country.name if country is not None else None
+
+
+EU_MEMBER_COUNTRY_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "AT",
+        "BE",
+        "BG",
+        "HR",
+        "CY",
+        "CZ",
+        "DK",
+        "EE",
+        "FI",
+        "FR",
+        "DE",
+        "GR",
+        "HU",
+        "IE",
+        "IT",
+        "LV",
+        "LT",
+        "LU",
+        "MT",
+        "NL",
+        "PL",
+        "PT",
+        "RO",
+        "SK",
+        "SI",
+        "ES",
+        "SE",
+    }
+)
+
+
+def is_eu_member_country(value: str | None) -> bool:
+    """Return whether the value normalizes to an EU member state.
+
+    Args:
+        value: ISO-2 code or accepted country alias.
+
+    Returns:
+        ``True`` when the country is an EU member; otherwise ``False``.
+    """
+
+    code = normalize_country_code(value)
+    return code in EU_MEMBER_COUNTRY_CODES if code is not None else False

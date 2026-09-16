@@ -486,6 +486,35 @@ def replace_readiness_states(
     )
 
 
+def preserve_current_snapshot_readiness(
+    computed: BatchReadinessAggregate,
+    prior: BatchReadinessAggregate | None,
+) -> BatchReadinessAggregate:
+    """Retain exact prior state only where a fresh producer has no result.
+
+    Snapshot-bound reviewer approvals remain valid across a read-only projection
+    of the same immutable packet.  They must not, however, override a fresh
+    readiness result or any fresh issue emitted by a producer.
+    """
+
+    if prior is None or (
+        prior.packet_id != computed.packet_id
+        or prior.input_snapshot_id != computed.input_snapshot_id
+        or prior.input_snapshot_sha256 != computed.input_snapshot_sha256
+    ):
+        return computed
+    prior_by_dimension = {state.dimension: state for state in prior.dimensions}
+    replacements = (
+        prior_state
+        for state in computed.dimensions
+        if state.status is ReadinessStatus.NOT_CHECKED
+        and not state.issues
+        and (prior_state := prior_by_dimension.get(state.dimension)) is not None
+        and prior_state.status is not ReadinessStatus.NOT_CHECKED
+    )
+    return replace_readiness_states(computed, replacements)
+
+
 def adapt_document_bundle(
     bundle: object,
     *,

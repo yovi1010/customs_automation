@@ -151,6 +151,49 @@ def test_method_a_readiness_retains_insurance_source_evidence() -> None:
     assert any(ref.field_path == "insurance.insured_value" for ref in profile.evidence_refs)
 
 
+def test_method_a_evidence_profile_uses_any_line_item_currency_and_incoterm() -> None:
+    """Invoice value, currency, and incoterm flags must look across all lines."""
+
+    bundle = DocumentBundle(
+        bundle_id="m5-all-lines",
+        documents=[
+            DocumentRecord(
+                filename="invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            )
+        ],
+        primary_goods_document="invoice.pdf",
+    )
+    job = BatchJob(job_id="m5-all-lines", document_bundle=bundle, trade_direction="import")
+    first = ProcessedLineItem(
+        line_number=1,
+        description="line without commercial terms",
+        invoice_value=None,
+        currency="",
+        incoterm=None,
+    )
+    second = ProcessedLineItem(
+        line_number=2,
+        description="line with commercial terms",
+        invoice_value=100.0,
+        currency="EUR",
+        incoterm="FOB",
+    )
+
+    first_only = build_method_a_evidence_profile(item=first, job=job)
+    assert first_only is not None
+    assert first_only.currency_present is False
+    assert first_only.incoterm_present is False
+    assert first_only.invoice_value_present is False
+
+    profile = build_method_a_evidence_profile(items=[first, second], job=job)
+    assert profile is not None
+    assert profile.currency_present is True
+    assert profile.incoterm_present is True
+    assert profile.invoice_value_present is True
+
+
 @pytest.mark.asyncio
 async def test_set_1_like_batch_valuation_infers_method_a_without_sale_for_export_blocker() -> None:
     """Aligned invoice and transport evidence allow Method A with warning."""
@@ -245,8 +288,8 @@ async def test_declaration_valuation_uses_atr_treatment_country_for_duty_lookup(
 
 
 @pytest.mark.asyncio
-async def test_batch_item_revaluation_uses_atr_treatment_country_for_duty_lookup() -> None:
-    """Item-side recalculation must keep A.TR treatment separate from origin."""
+async def test_unverified_atr_candidate_does_not_override_origin_geography() -> None:
+    """A treatment label without dispatch/proof evidence cannot change lookup geography."""
 
     duty_service = FixedDutyService()
     item = _hostalen_item()
@@ -267,7 +310,7 @@ async def test_batch_item_revaluation_uses_atr_treatment_country_for_duty_lookup
         job=_job(document_bundle=_set1_bundle()),
     )
 
-    assert duty_service.calls == [("3901209000", "TR")]
+    assert duty_service.calls == [("3901209000", "DE")]
     assert result.duty_rate == 0.0
 
 

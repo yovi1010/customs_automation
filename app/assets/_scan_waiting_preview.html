@@ -1,0 +1,832 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Извличане на факти за пратката — waiting preview</title>
+<style>
+:root {
+  --ca-nav-bg: #1E293B;
+  --ca-canvas: #F8FAFC;
+  --ca-surface: #FFFFFF;
+  --ca-border: #E2E8F0;
+  --ca-text-strong: #0F172A;
+  --ca-text: #334155;
+  --ca-muted: #64748B;
+  --ca-action: #2563EB;
+  --ca-action-hover: #1D4ED8;
+  --ca-ok-bg: #DCFCE7;
+  --ca-ok: #166534;
+  --ca-warn-bg: #FEF9C3;
+  --ca-warn: #854D0E;
+  --ca-info-bg: #EFF6FF;
+  --ca-info: #1E40AF;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; background: var(--ca-canvas); color: var(--ca-text); font: 14px/1.5 "Segoe UI", Inter, Roboto, sans-serif; }
+button, select { font: inherit; }
+h1, h2, h3, p { overflow-wrap: break-word; }
+
+.mock-bar {
+  position: sticky; top: 0; z-index: 2000;
+  display: flex; align-items: center; gap: 10px; flex-wrap: nowrap;
+  padding: 8px 24px; background: #FEF9C3; color: #854D0E; font-size: 12px;
+  border-bottom: 1px solid #FDE047;
+}
+.mock-bar strong { color: #854D0E; font-weight: 700; }
+.mock-bar .sep { width: 1px; height: 14px; background: #FACC15; }
+.mock-btn {
+  border: 1px solid #EAB308; background: #fff;
+  color: #854D0E; border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.mock-btn:hover { background: #FEFCE8; }
+.mock-btn.is-on { background: #854D0E; border-color: #854D0E; color: #fff; }
+.mock-note { margin-left: auto; color: #A16207; white-space: nowrap; }
+
+.vibe-header {
+  height: 56px; padding: 0 24px; background: var(--ca-nav-bg);
+  display: flex; align-items: center; gap: 16px;
+  border-bottom: 1px solid rgba(255,255,255,.1);
+}
+.navbar-brand-custom {
+  display: flex; align-items: center; gap: 8px;
+  color: #fff; text-decoration: none; font-weight: 600; font-size: 18px; letter-spacing: -.025em;
+}
+.brand-icon {
+  width: 28px; height: 28px; border-radius: 6px; background: #2563EB;
+  display: flex; align-items: center; justify-content: center;
+}
+.header-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.nav-link-custom {
+  color: #CBD5E1; text-decoration: none; font-size: 14px; font-weight: 500;
+  height: 34px; padding: 0 10px; border-radius: 8px; display: flex; align-items: center; gap: 8px;
+}
+.nav-link-custom.is-active { color: #fff; background: rgba(255,255,255,.08); }
+.nav-link-custom:hover { color: #fff; }
+
+.flow-meta-bar {
+  background: #fff; border-bottom: 1px solid var(--ca-border);
+  padding: 8px 24px; display: flex; align-items: center; gap: 16px;
+  font-size: 12px; color: var(--ca-muted);
+}
+.flow-nav-pill {
+  margin-left: auto; background: #F1F5F9; border-radius: 999px;
+  padding: 4px 10px; font-size: 12px; color: var(--ca-text); font-weight: 500;
+}
+.flow-stepper {
+  background: #fff; border-bottom: 1px solid var(--ca-border);
+  padding: 16px 24px; display: flex; align-items: center; gap: 12px;
+}
+.flow-step { display: flex; align-items: center; gap: 8px; color: var(--ca-muted); font-weight: 500; font-size: 13px; }
+.flow-step-num {
+  width: 22px; height: 22px; border-radius: 999px; display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; border: 1px solid var(--ca-border); line-height: 1;
+}
+.flow-step.is-active { color: var(--ca-text-strong); }
+.flow-step.is-active .flow-step-num { background: var(--ca-action); color: #fff; border-color: var(--ca-action); }
+.flow-step.is-done { color: var(--ca-ok); }
+.flow-step.is-done .flow-step-num { background: var(--ca-ok-bg); border-color: #86EFAC; color: var(--ca-ok); }
+.flow-step-line { flex: 1; max-width: 48px; height: 1px; background: var(--ca-border); }
+
+.flow-stage { max-width: 1120px; margin: 0 auto; padding: 24px 24px 0; }
+.flow-stage h1 { font-size: 24px; line-height: 1.2; font-weight: 700; color: var(--ca-text-strong); margin: 0 0 8px; letter-spacing: -.02em; }
+.flow-lead { margin: 0 0 12px; color: var(--ca-text); }
+.flow-tip {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 0 0 16px; padding: 10px 12px; border-radius: 8px;
+  background: var(--ca-info-bg); color: var(--ca-info); font-size: 13px; line-height: 1.45;
+}
+.flow-tip strong { font-weight: 700; }
+.flow-card { background: #fff; border: 1px solid var(--ca-border); border-radius: 8px; box-shadow: 0 1px 2px 0 rgba(0,0,0,.05); }
+.flow-card-h { padding: 16px; border-bottom: 1px solid var(--ca-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.flow-card-h h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--ca-text-strong); letter-spacing: -.01em; }
+.flow-footer-bar {
+  margin-top: 16px; background: #fff; border-top: 1px solid var(--ca-border);
+  padding: 12px 24px; display: flex; align-items: center; gap: 12px;
+}
+.flow-hint { font-size: 12px; color: var(--ca-muted); }
+.flow-spacer { flex: 1; }
+.flow-btn { border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+.flow-btn-primary { background: var(--ca-action); color: #fff; }
+.flow-btn-primary:hover { background: var(--ca-action-hover); }
+.flow-btn-secondary { background: #fff; color: var(--ca-text-strong); border: 1px solid var(--ca-border); padding: 7px 14px; }
+.flow-btn:disabled { opacity: .5; cursor: not-allowed; }
+.flow-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
+.flow-badge-ok { background: var(--ca-ok-bg); color: var(--ca-ok); }
+.flow-badge-info { background: var(--ca-info-bg); color: var(--ca-action); }
+.flow-muted { color: var(--ca-muted); }
+.flow-mono { font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+
+.flow-doc-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--ca-border); min-height: 52px; }
+.flow-doc-row:last-child { border-bottom: 0; }
+.flow-doc-row:hover { background: var(--ca-canvas); }
+.flow-doc-row.is-analyzing { background: var(--ca-info-bg); }
+.flow-doc-file {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+  cursor: pointer; border-radius: 6px; padding: 4px 0; background: transparent; border: 0; text-align: left; color: inherit;
+}
+.flow-doc-file:focus-visible { outline: 2px solid var(--ca-action); outline-offset: 2px; }
+.flow-doc-hint { font-size: 11px; color: var(--ca-muted); font-weight: 400; margin-top: 2px; }
+.flow-doc-icon {
+  width: 28px; height: 28px; border-radius: 6px; background: #FEF2F2; color: #B91C1C;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  font-size: 9px; font-weight: 700; letter-spacing: .04em;
+}
+.flow-doc-name { font-weight: 500; color: var(--ca-text-strong); line-height: 1.35; overflow-wrap: anywhere; }
+.flow-doc-aside { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; }
+.flow-doc-state {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 108px; justify-content: flex-end;
+  font-size: 12px; font-weight: 600; color: var(--ca-muted);
+}
+.flow-doc-row.is-analyzing .flow-doc-state { color: var(--ca-action); }
+.flow-doc-row.is-done .flow-doc-state { color: var(--ca-ok); }
+.flow-dot { width: 8px; height: 8px; border-radius: 50%; background: #CBD5E1; flex-shrink: 0; }
+.flow-check {
+  width: 16px; height: 16px; border-radius: 50%; background: var(--ca-ok-bg); color: var(--ca-ok);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700;
+}
+.flow-type-select {
+  appearance: none; min-width: 148px; max-width: 220px; border-radius: 8px;
+  padding: 4px 22px 4px 8px; font-size: 12px; font-weight: 600;
+  border: 1px solid #CBD5E1; background-color: #F1F5F9;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%2364748B' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 6px center; background-size: 10px; color: var(--ca-muted);
+}
+.flow-type-select.is-info { background-color: var(--ca-info-bg); color: var(--ca-action); }
+.flow-type-select:disabled { opacity: .72; cursor: not-allowed; }
+
+.flow-spinner {
+  width: 14px; height: 14px; border: 2px solid #BFDBFE; border-top-color: var(--ca-action);
+  border-radius: 50%; animation: flow-spin .7s linear infinite; display: inline-block; box-sizing: border-box; flex-shrink: 0;
+}
+@keyframes flow-spin { to { transform: rotate(360deg); } }
+.flow-skel {
+  height: 12px; background: var(--ca-border); border-radius: 6px;
+  animation: flow-skel 1.2s ease-in-out infinite;
+}
+.flow-skel.is-label { width: 72px; }
+.flow-skel.is-value { width: 72%; max-width: 160px; }
+@keyframes flow-skel { 50% { opacity: .45; } }
+
+.flow-wait-status { padding: 16px 16px 12px; }
+.flow-wait-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.flow-wait-now { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.flow-wait-now strong { display: block; color: var(--ca-text-strong); font-size: 14px; font-weight: 600; }
+.flow-micro {
+  display: block; color: var(--ca-muted); font-size: 12px; margin-top: 4px;
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  min-height: 18px;
+}
+.flow-micro.is-tick { animation: micro-in .25s ease-out; }
+@keyframes micro-in { from { opacity: .35; } to { opacity: 1; } }
+.flow-wait-count {
+  flex-shrink: 0; text-align: right; font-variant-numeric: tabular-nums;
+  color: var(--ca-text-strong); font-weight: 600; font-size: 14px;
+}
+.flow-wait-count small { display: block; font-weight: 500; color: var(--ca-muted); font-size: 12px; margin-top: 2px; }
+.flow-progress { height: 8px; background: #E2E8F0; border-radius: 999px; overflow: hidden; margin: 0 0 16px; }
+.flow-progress-fill {
+  height: 100%; width: 0; background: #2563EB; border-radius: 999px;
+  transition: width .45s ease;
+}
+.flow-wait-stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; list-style: none; margin: 0; padding: 0; }
+.stage-item {
+  border: 1px solid var(--ca-border); border-radius: 8px; padding: 10px 12px; background: var(--ca-canvas);
+  min-height: 64px;
+}
+.stage-item .k { font-size: 11px; font-weight: 600; color: var(--ca-muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+.stage-item .v { font-size: 13px; font-weight: 600; color: var(--ca-text); line-height: 1.35; }
+.stage-item.is-done { background: #F0FDF4; border-color: #BBF7D0; }
+.stage-item.is-done .k, .stage-item.is-done .v { color: var(--ca-ok); }
+.stage-item.is-done .k::before { content: "✓ "; }
+.stage-item.is-current {
+  border-color: #93C5FD;
+  background: #EFF6FF;
+  box-shadow: inset 0 0 0 1px #93C5FD;
+  animation: stage-pulse 1.8s ease-in-out infinite;
+}
+.stage-item.is-current .k { color: var(--ca-action); }
+.stage-item.is-current .v { color: var(--ca-info); }
+@keyframes stage-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px #93C5FD; background: #EFF6FF; }
+  50% { box-shadow: inset 0 0 0 2px #2563EB; background: #DBEAFE; }
+}
+
+.flow-wait-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(300px, .85fr); gap: 16px; margin-top: 16px; align-items: start; }
+.lock-note { font-size: 12px; color: var(--ca-muted); font-weight: 400; }
+.flow-bucket-h {
+  padding: 12px 16px 6px; font-size: 11px; font-weight: 600;
+  color: var(--ca-muted); text-transform: uppercase; letter-spacing: .04em;
+}
+.flow-bucket-h.is-split { border-top: 1px solid var(--ca-border); }
+.flow-fact-row {
+  display: grid; grid-template-columns: 132px 1fr auto; gap: 12px; align-items: center;
+  padding: 10px 16px; border-bottom: 1px solid var(--ca-border); min-height: 44px;
+}
+.flow-bucket .flow-fact-row:last-child { border-bottom: 0; }
+.flow-fact-row.is-anon { grid-template-columns: 80px 1fr; }
+.flow-fact-row .k { color: var(--ca-muted); font-size: 12px; }
+.flow-fact-row .v { color: var(--ca-text-strong); font-weight: 600; min-width: 0; }
+.flow-fact-row .src { font-size: 11px; color: var(--ca-muted); text-align: right; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-fact-row.is-found { animation: fact-flash .7s ease-out; }
+@keyframes fact-flash {
+  0% { background: #DCFCE7; }
+  100% { background: transparent; }
+}
+.flow-compare-note {
+  margin: 12px 16px 16px; padding: 10px 12px; border-radius: 8px;
+  background: var(--ca-warn-bg); color: var(--ca-warn); font-size: 12px; line-height: 1.5;
+}
+.flow-wait-cta { color: var(--ca-muted); font-size: 12px; font-weight: 500; }
+#done-cta { display: none; }
+body.is-done #wait-cta { display: none; }
+body.is-done #done-cta { display: inline-flex; }
+body.is-done #status-live { display: none; }
+body.is-done #status-done { display: block; }
+body.is-done .flow-micro { display: none; }
+body.is-done .flow-tip { display: none; }
+body.is-done .stage-item.is-current { animation: none; }
+
+.flow-modal-back {
+  position: fixed; inset: 0; background: rgba(15,23,42,.4);
+  display: none; align-items: center; justify-content: center; z-index: 1060; padding: 24px;
+}
+.flow-modal-back.is-open { display: flex; }
+.flow-viewer {
+  width: min(920px, 100%); height: min(820px, calc(100vh - 48px));
+  background: #fff; border: 1px solid var(--ca-border); border-radius: 8px;
+  display: flex; flex-direction: column; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1);
+}
+.flow-viewer-h { padding: 16px 24px; border-bottom: 1px solid var(--ca-border); display: flex; align-items: center; gap: 12px; }
+.flow-viewer-h h2 { margin: 0; font-size: 16px; color: var(--ca-text-strong); }
+.flow-viewer-b { flex: 1; overflow: auto; background: #F1F5F9; padding: 24px; }
+.invoice-facsimile {
+  background: #fff; border: 1px solid var(--ca-border); max-width: 640px; margin: 0 auto;
+  padding: 32px; min-height: 520px; color: var(--ca-text-strong);
+}
+.invoice-facsimile .who { display: flex; justify-content: space-between; gap: 24px; margin-bottom: 24px; font-size: 13px; }
+.invoice-facsimile table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.invoice-facsimile th, .invoice-facsimile td { border-bottom: 1px solid var(--ca-border); padding: 8px 0; text-align: left; }
+.invoice-facsimile td.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 960px) {
+  .flow-wait-grid { grid-template-columns: 1fr; }
+  .flow-wait-stages { grid-template-columns: 1fr 1fr; }
+  .flow-fact-row { grid-template-columns: 1fr; gap: 2px; }
+  .flow-fact-row .src { text-align: left; max-width: none; }
+  .mock-note { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-spinner, .flow-skel, .flow-fact-row.is-found, .stage-item.is-current, .flow-micro.is-tick, .flow-progress-fill {
+    animation: none; transition: none;
+  }
+}
+</style>
+</head>
+<body>
+<div class="mock-bar">
+  <strong>Макет</strong>
+  <span>Ускорено чакане.</span>
+  <span class="sep"></span>
+  <button type="button" class="mock-btn" id="btn-replay">Пусни отначало</button>
+  <button type="button" class="mock-btn" data-jump="mid">Среда на чакането</button>
+  <button type="button" class="mock-btn" data-jump="done">Готово</button>
+  <span class="sep"></span>
+  <button type="button" class="mock-btn is-on" data-packet="goods">Стоки</button>
+  <button type="button" class="mock-btn" data-packet="services">Услуги</button>
+  <span class="mock-note">5 основни полета винаги. Спецификите се появяват само ако ги има.</span>
+</div>
+
+<header class="vibe-header">
+  <a class="navbar-brand-custom" href="#">
+    <span class="brand-icon" aria-hidden="true">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m7.5 4.27 9 5.15"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/><circle cx="18.5" cy="15.5" r="2.5"/><path d="M20.27 17.27 22 19"/></svg>
+    </span>
+    TARIC Assistant
+  </a>
+  <nav class="header-actions" aria-label="Основна навигация">
+    <a class="nav-link-custom" href="#">Чат</a>
+    <a class="nav-link-custom" href="#">Класификация</a>
+    <a class="nav-link-custom" href="#">Произход</a>
+    <a class="nav-link-custom" href="#">Стойност</a>
+    <a class="nav-link-custom is-active" href="#">Пакетна обработка</a>
+    <a class="nav-link-custom" href="#">Настройки</a>
+  </nav>
+</header>
+
+<div class="flow-meta-bar">
+  <span>Нов пакет · Внос в България</span>
+  <span class="flow-nav-pill">Асистент — вие подавате декларацията</span>
+</div>
+<nav class="flow-stepper" aria-label="Стъпки">
+  <div class="flow-step is-done"><span class="flow-step-num">1</span> Документи</div>
+  <div class="flow-step-line"></div>
+  <div class="flow-step is-active"><span class="flow-step-num">2</span> Анализ</div>
+  <div class="flow-step-line"></div>
+  <div class="flow-step"><span class="flow-step-num">3</span> Различия</div>
+  <div class="flow-step-line"></div>
+  <div class="flow-step"><span class="flow-step-num">4</span> Чернова</div>
+</nav>
+
+<main class="flow-stage">
+  <h1 id="page-title">Извличане на факти за пратката</h1>
+  <p class="flow-lead" id="page-lead">Обикновено 1–3 минути за 8 файла. Не е нужно да чакате празен екран.</p>
+  <p class="flow-tip" id="preview-tip"><strong>Съвет:</strong> Можете да прегледате оригиналните PDF файлове, докато чакате. Отворете фактурата и сверете сумите.</p>
+
+  <section class="flow-card" aria-live="polite">
+    <div class="flow-wait-status">
+      <div class="flow-wait-top">
+        <div class="flow-wait-now">
+          <span class="flow-spinner" id="status-live" aria-hidden="true"></span>
+          <div>
+            <strong id="status-title">Извличане на факти от документите</strong>
+            <span class="flow-micro" id="micro-status">Стартиране на извличането…</span>
+            <strong id="status-done" style="display:none;color:#166534">Фактите са извлечени. Има различия за преглед.</strong>
+          </div>
+        </div>
+        <div class="flow-wait-count">
+          <span id="fact-meter">Извлечени 0 факта</span>
+          <small id="doc-meter">0 / 8 документа</small>
+        </div>
+      </div>
+      <div class="flow-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress">
+        <div class="flow-progress-fill" id="progress-fill"></div>
+      </div>
+      <ol class="flow-wait-stages" id="stages">
+        <li class="stage-item is-done"><div class="k">Готово</div><div class="v">Видовете са потвърдени</div></li>
+        <li class="stage-item is-current"><div class="k">Сега</div><div class="v">Извличане на факти</div></li>
+        <li class="stage-item"><div class="k">Следва</div><div class="v">Съгласуване в пакета</div></li>
+        <li class="stage-item"><div class="k">Следва</div><div class="v">Подготовка на различията</div></li>
+      </ol>
+    </div>
+  </section>
+
+  <div class="flow-wait-grid">
+    <section class="flow-card">
+      <div class="flow-card-h">
+        <div>
+          <h3>Документи</h3>
+          <div class="lock-note" id="lock-note">Видовете са заключени. Отворете Преглед, за да сверите оригинала.</div>
+        </div>
+        <span class="flow-badge flow-badge-info" id="doc-badge">0 / 8 анализирани</span>
+      </div>
+      <div id="doc-list"></div>
+    </section>
+
+    <section class="flow-card">
+      <div class="flow-card-h">
+        <h3>Извлечено</h3>
+        <span class="flow-muted" id="fact-count" style="font-size:12px;font-weight:500">0 факта</span>
+      </div>
+      <div class="flow-bucket-h">Основни данни</div>
+      <div id="core-list" class="flow-bucket"></div>
+      <div class="flow-bucket-h is-split">Специфики на пратката</div>
+      <div id="spec-list" class="flow-bucket"></div>
+      <div id="compare-note" class="flow-compare-note" hidden></div>
+    </section>
+  </div>
+</main>
+
+<footer class="flow-footer-bar">
+  <span class="flow-hint" id="footer-hint">Може да смените таба. Обработката продължава.</span>
+  <div class="flow-spacer"></div>
+  <button type="button" class="flow-btn flow-btn-secondary">Назад</button>
+  <span class="flow-wait-cta" id="wait-cta">Ще отворим различията автоматично</span>
+  <button type="button" class="flow-btn flow-btn-primary" id="done-cta">Към различията</button>
+</footer>
+
+<div class="flow-modal-back" id="preview" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+  <div class="flow-viewer">
+    <div class="flow-viewer-h">
+      <h2 id="preview-title">Преглед</h2>
+      <span class="flow-muted" id="preview-file" style="font-size:12px"></span>
+      <div class="flow-spacer"></div>
+      <button type="button" class="flow-btn flow-btn-secondary" id="preview-close">Затвори</button>
+    </div>
+    <div class="flow-viewer-b">
+      <article class="invoice-facsimile">
+        <div style="display:flex;justify-content:space-between;margin-bottom:8px">
+          <strong>COMMERCIAL INVOICE</strong>
+          <span class="flow-mono">INV-08421</span>
+        </div>
+        <div class="who">
+          <div><div class="flow-muted">Seller</div>Nordstahl GmbH<br>Hamburg, DE</div>
+          <div><div class="flow-muted">Buyer</div>Балкан Трейд ЕООД<br>София, BG</div>
+        </div>
+        <p class="flow-muted" style="font-size:12px;margin:0 0 16px">Incoterms CIP Sofia · Origin TR · Currency EUR</p>
+        <table>
+          <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Amount</th></tr></thead>
+          <tbody>
+            <tr><td>Cold-rolled steel coils</td><td class="num">8</td><td class="num">42 180.00</td></tr>
+          </tbody>
+        </table>
+        <p style="text-align:right;margin-top:16px;font-weight:700">Total EUR 42 180.00</p>
+      </article>
+    </div>
+  </div>
+</div>
+
+<script>
+const CORE = [
+  { id: "invoice", k: "Номер на фактура", v: "INV-08421", src: "commercial_invoice.pdf" },
+  { id: "date", k: "Дата", v: "12.03.2026", src: "commercial_invoice.pdf" },
+  { id: "seller", k: "Продавач", v: "Nordstahl GmbH", src: "commercial_invoice.pdf" },
+  { id: "buyer", k: "Купувач", v: "Балкан Трейд ЕООД", src: "commercial_invoice.pdf" },
+  { id: "origin", k: "Произход", v: "TR", src: "Certificate_of_Origin.pdf" }
+];
+
+const PACKETS = {
+  goods: {
+    docs: [
+      { file: "commercial_invoice.pdf", type: "Търговска фактура", tone: "info", core: ["invoice", "date", "seller", "buyer"], spec: [0, 1, 2] },
+      { file: "packing_list.pdf", type: "Опаковъчен лист", tone: "muted", core: [], spec: [3] },
+      { file: "Bill_of_Landing.pdf", type: "Коносамент (B/L)", tone: "muted", core: [], spec: [4] },
+      { file: "Certificate_of_Origin.pdf", type: "Сертификат за произход", tone: "muted", core: ["origin"], spec: [] },
+      { file: "custom_import_inv.pdf", type: "Фактура за услуги", tone: "muted", core: [], spec: [] },
+      { file: "CMR.pdf", type: "CMR", tone: "muted", core: [], spec: [5] },
+      { file: "packing_list_2.pdf", type: "Опаковъчен лист", tone: "muted", core: [], spec: [] },
+      { file: "Inspection_Certificate.pdf", type: "Инспекционен сертификат", tone: "muted", core: [], spec: [] }
+    ],
+    spec: [
+      { k: "Стойност", v: "EUR 42 180.00", src: "commercial_invoice.pdf" },
+      { k: "Инкотермс", v: "CIP Sofia", src: "commercial_invoice.pdf" },
+      { k: "Стокови позиции", v: "8 открити", src: "commercial_invoice.pdf" },
+      { k: "Бруто тегло", v: "12 480 kg", src: "packing_list.pdf" },
+      { k: "Контейнер", v: "TCLU 4921835", src: "Bill_of_Landing.pdf" },
+      { k: "CMR номер", v: "24-118392", src: "CMR.pdf" }
+    ],
+    micro: [
+      "Четене на страница 1 от commercial_invoice.pdf…",
+      "Търсене на номер и дата на фактура…",
+      "Четене на продавач и купувач…",
+      "Валидиране на таблицата със стоки…",
+      "Четене на packing_list.pdf…",
+      "Намерено бруто тегло…",
+      "Четене на Bill_of_Landing.pdf…",
+      "Намерен контейнерен номер…",
+      "Четене на Certificate_of_Origin.pdf…",
+      "Проверка на произход…",
+      "Съпоставка между фактура и опаковъчен лист…"
+    ],
+    diff: "3 полета се различават между фактурата и опаковъчния лист: бруто тегло, нето тегло и брой колети."
+  },
+  services: {
+    docs: [
+      { file: "commercial_invoice.pdf", type: "Търговска фактура", tone: "info", core: ["invoice", "date", "seller", "buyer"], spec: [0, 1, 2] },
+      { file: "service_contract.pdf", type: "Друг", tone: "muted", core: [], spec: [3] },
+      { file: "license_schedule.pdf", type: "Друг", tone: "muted", core: [], spec: [] },
+      { file: "Certificate_of_Origin.pdf", type: "Сертификат за произход", tone: "muted", core: ["origin"], spec: [] },
+      { file: "custom_import_inv.pdf", type: "Фактура за услуги", tone: "muted", core: [], spec: [] },
+      { file: "payment_notice.pdf", type: "Друг", tone: "muted", core: [], spec: [] },
+      { file: "cover_letter.pdf", type: "Друг", tone: "muted", core: [], spec: [] },
+      { file: "Inspection_Certificate.pdf", type: "Инспекционен сертификат", tone: "muted", core: [], spec: [] }
+    ],
+    spec: [
+      { k: "Стойност", v: "EUR 8 400.00", src: "commercial_invoice.pdf" },
+      { k: "Период", v: "01.03–31.03.2026", src: "commercial_invoice.pdf" },
+      { k: "Позиции", v: "3 открити", src: "commercial_invoice.pdf" },
+      { k: "Лицензи", v: "500 бр.", src: "service_contract.pdf" }
+    ],
+    micro: [
+      "Четене на страница 1 от commercial_invoice.pdf…",
+      "Търсене на номер и дата на фактура…",
+      "Четене на продавач и купувач…",
+      "Четене на периода на услугата…",
+      "Четене на service_contract.pdf…",
+      "Намерен брой лицензи…",
+      "Четене на Certificate_of_Origin.pdf…",
+      "Проверка на произход…",
+      "Съпоставка на стойност и период…"
+    ],
+    diff: "1 поле се различава между фактурата и договора: период на услугата."
+  }
+};
+
+const TYPES = [
+  "Търговска фактура","Проформа фактура","Транспортна фактура","Фактура за услуги",
+  "Опаковъчен лист","CMR","Коносамент (B/L)","A.TR — свободно обращение",
+  "Сертификат за произход","Сертификат за анализ","Инспекционен сертификат","Друг","Неопределен"
+];
+
+const coreList = document.getElementById("core-list");
+const specList = document.getElementById("spec-list");
+const factCount = document.getElementById("fact-count");
+const factMeter = document.getElementById("fact-meter");
+const docMeter = document.getElementById("doc-meter");
+const compareNote = document.getElementById("compare-note");
+const microEl = document.getElementById("micro-status");
+const progress = document.getElementById("progress");
+const progressFill = document.getElementById("progress-fill");
+const docBadge = document.getElementById("doc-badge");
+const stages = [...document.querySelectorAll(".stage-item")];
+const list = document.getElementById("doc-list");
+const rows = [];
+let timers = [];
+let packet = "goods";
+let found = 0;
+let docsDone = 0;
+let specShown = 0;
+
+function profile() {
+  return PACKETS[packet];
+}
+
+function factsLabel(n) {
+  if (n === 1) return "1 факт";
+  return `${n} факта`;
+}
+
+function schedule(ms, fn) {
+  timers.push(setTimeout(fn, ms));
+}
+
+function setProgressFromDocs() {
+  const total = profile().docs.length;
+  const pct = total === 0 ? 0 : Math.round((docsDone / total) * 88);
+  progressFill.style.width = `${pct}%`;
+  progress.setAttribute("aria-valuenow", String(pct));
+  docMeter.textContent = `${docsDone} / ${total} документа`;
+}
+
+function setFactCount() {
+  factCount.textContent = factsLabel(found);
+  factMeter.textContent = `Извлечени ${factsLabel(found)}`;
+}
+
+function setDocBadge() {
+  const total = profile().docs.length;
+  docBadge.textContent = `${docsDone} / ${total} анализирани`;
+  docBadge.className = docsDone === total ? "flow-badge flow-badge-ok" : "flow-badge flow-badge-info";
+}
+
+function setStage(active) {
+  stages.forEach((el, i) => {
+    const done = i < active || active >= 4;
+    const current = i === active && active < 4;
+    el.classList.toggle("is-done", done);
+    el.classList.toggle("is-current", current);
+    el.querySelector(".k").textContent = done ? "Готово" : current ? "Сега" : "Следва";
+  });
+}
+
+function setMicro(text) {
+  microEl.textContent = text;
+  microEl.classList.remove("is-tick");
+  void microEl.offsetWidth;
+  microEl.classList.add("is-tick");
+}
+
+function setDocState(i, state) {
+  const row = rows[i];
+  if (!row) return;
+  row.classList.toggle("is-analyzing", state === "analyzing");
+  row.classList.toggle("is-done", state === "done");
+  const el = row.querySelector(".flow-doc-state");
+  if (state === "pending") {
+    el.innerHTML = `<span class="flow-dot" aria-hidden="true"></span>Изчаква`;
+  } else if (state === "analyzing") {
+    el.innerHTML = `<span class="flow-spinner" aria-hidden="true"></span>Анализира се…`;
+  } else {
+    el.innerHTML = `<span class="flow-check" aria-hidden="true">✓</span>Готово`;
+  }
+}
+
+function revealCore(id) {
+  const slot = coreList.querySelector(`[data-core="${id}"]`);
+  if (!slot || slot.dataset.found === "1") return;
+  const item = CORE.find((f) => f.id === id);
+  slot.dataset.found = "1";
+  slot.classList.add("is-found");
+  slot.querySelector(".v").textContent = item.v;
+  slot.querySelector(".src").textContent = item.src;
+  found += 1;
+  setFactCount();
+}
+
+function addAnonSlot() {
+  const row = document.createElement("div");
+  row.className = "flow-fact-row is-anon";
+  row.innerHTML = `<div class="k"><span class="flow-skel is-label" aria-hidden="true"></span></div><div class="v"><span class="flow-skel is-value" aria-hidden="true"></span></div>`;
+  specList.appendChild(row);
+}
+
+function revealSpec(index) {
+  const item = profile().spec[index];
+  if (!item) return;
+  const existing = specList.querySelector(`[data-spec="${index}"]`);
+  if (existing) return;
+  const anon = specList.querySelector(".is-anon");
+  const row = document.createElement("div");
+  row.className = "flow-fact-row is-found";
+  row.dataset.spec = String(index);
+  row.innerHTML = `<div class="k">${item.k}</div><div class="v">${item.v}</div><div class="src">${item.src}</div>`;
+  if (anon) specList.replaceChild(row, anon);
+  else specList.appendChild(row);
+  specShown += 1;
+  found += 1;
+  setFactCount();
+}
+
+function clearAnon() {
+  specList.querySelectorAll(".is-anon").forEach((el) => el.remove());
+}
+
+function buildDocs() {
+  list.innerHTML = "";
+  rows.length = 0;
+  profile().docs.forEach((doc) => {
+    const options = TYPES.map((t) => `<option${t === doc.type ? " selected" : ""}>${t}</option>`).join("");
+    const row = document.createElement("div");
+    row.className = "flow-doc-row";
+    row.innerHTML = `
+      <button type="button" class="flow-doc-file" data-file="${doc.file}">
+        <span class="flow-doc-icon">PDF</span>
+        <span>
+          <div class="flow-doc-name">${doc.file}</div>
+          <div class="flow-doc-hint">Преглед</div>
+        </span>
+      </button>
+      <div class="flow-doc-aside">
+        <span class="flow-doc-state"><span class="flow-dot" aria-hidden="true"></span>Изчаква</span>
+        <select class="flow-type-select${doc.tone === "info" ? " is-info" : ""}" disabled title="Видовете са заключени по време на извличането">${options}</select>
+      </div>`;
+    list.appendChild(row);
+    rows.push(row);
+  });
+}
+
+function buildCoreSkeletons() {
+  coreList.innerHTML = "";
+  CORE.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "flow-fact-row";
+    row.dataset.core = item.id;
+    row.innerHTML = `<div class="k">${item.k}</div><div class="v"><span class="flow-skel is-value" aria-hidden="true"></span></div><div class="src"></div>`;
+    coreList.appendChild(row);
+  });
+}
+
+function buildSpecPlaceholders() {
+  specList.innerHTML = "";
+  specShown = 0;
+  addAnonSlot();
+  addAnonSlot();
+  addAnonSlot();
+}
+
+function finish() {
+  document.body.classList.add("is-done");
+  setStage(4);
+  CORE.forEach((item) => revealCore(item.id));
+  profile().spec.forEach((_, i) => revealSpec(i));
+  clearAnon();
+  profile().docs.forEach((_, i) => setDocState(i, "done"));
+  docsDone = profile().docs.length;
+  setDocBadge();
+  setProgressFromDocs();
+  progressFill.style.width = "100%";
+  progress.setAttribute("aria-valuenow", "100");
+  docMeter.textContent = "8 / 8 документа";
+  document.getElementById("page-title").textContent = "Документите са готови за преглед";
+  document.getElementById("page-lead").textContent = profile().diff;
+  document.getElementById("footer-hint").textContent = profile().diff;
+  document.getElementById("lock-note").textContent = "Сега може да смените вида, ако е нужно.";
+  document.querySelectorAll(".flow-type-select").forEach((el) => { el.disabled = false; });
+  compareNote.hidden = false;
+  compareNote.textContent = profile().diff;
+}
+
+function reset() {
+  timers.forEach(clearTimeout);
+  timers = [];
+  found = 0;
+  docsDone = 0;
+  specShown = 0;
+  document.body.classList.remove("is-done");
+  compareNote.hidden = true;
+  document.getElementById("page-title").textContent = "Извличане на факти за пратката";
+  document.getElementById("page-lead").textContent = `Обикновено 1–3 минути за ${profile().docs.length} файла. Не е нужно да чакате празен екран.`;
+  document.getElementById("footer-hint").textContent = "Може да смените таба. Обработката продължава.";
+  document.getElementById("lock-note").textContent = "Видовете са заключени. Отворете Преглед, за да сверите оригинала.";
+  document.getElementById("status-title").textContent = "Извличане на факти от документите";
+  buildDocs();
+  buildCoreSkeletons();
+  buildSpecPlaceholders();
+  setFactCount();
+  setDocBadge();
+  setProgressFromDocs();
+  setStage(1);
+  setMicro("Стартиране на извличането…");
+}
+
+function play() {
+  reset();
+  const docs = profile().docs;
+  const fileMs = 2200;
+  const t = 400;
+
+  profile().micro.forEach((line, i) => {
+    schedule(350 + i * 1400, () => setMicro(line));
+  });
+
+  docs.forEach((doc, i) => {
+    const start = t + i * fileMs;
+    schedule(start, () => {
+      if (i > 0) {
+        setDocState(i - 1, "done");
+        docsDone = i;
+        setDocBadge();
+        setProgressFromDocs();
+      }
+      setDocState(i, "analyzing");
+      document.getElementById("status-title").textContent = `Анализ на ${doc.file}`;
+    });
+    doc.core.forEach((id, n) => {
+      schedule(start + 450 + n * 380, () => revealCore(id));
+    });
+    doc.spec.forEach((index, n) => {
+      schedule(start + 500 + n * 420, () => revealSpec(index));
+    });
+  });
+
+  const afterFiles = t + docs.length * fileMs;
+  schedule(afterFiles, () => {
+    setDocState(docs.length - 1, "done");
+    docsDone = docs.length;
+    setDocBadge();
+    setProgressFromDocs();
+    clearAnon();
+    setStage(2);
+    document.getElementById("status-title").textContent = "Съгласуване на документите";
+    setMicro("Съпоставка на основните данни между документите…");
+  });
+  schedule(afterFiles + 2800, () => {
+    setStage(3);
+    document.getElementById("status-title").textContent = "Подготовка на различията";
+    setMicro("Подготовка на различията…");
+    progressFill.style.width = "96%";
+    compareNote.hidden = false;
+    compareNote.textContent = "Намираме различия. Ще ги отворим на следващия екран.";
+  });
+  schedule(afterFiles + 4800, finish);
+}
+
+function jumpMid() {
+  play();
+  timers.forEach(clearTimeout);
+  timers = [];
+  found = 0;
+  specShown = 0;
+  buildCoreSkeletons();
+  buildSpecPlaceholders();
+  ["invoice", "date", "seller", "buyer"].forEach(revealCore);
+  profile().docs[0].spec.forEach(revealSpec);
+  setDocState(0, "done");
+  setDocState(1, "analyzing");
+  for (let i = 2; i < profile().docs.length; i += 1) setDocState(i, "pending");
+  docsDone = 1;
+  setDocBadge();
+  setProgressFromDocs();
+  setStage(1);
+  document.getElementById("status-title").textContent = `Анализ на ${profile().docs[1].file}`;
+  setMicro(profile().micro[4] || "Четене на следващия документ…");
+}
+
+function jumpDone() {
+  play();
+  timers.forEach(clearTimeout);
+  timers = [];
+  finish();
+}
+
+function setPacket(next) {
+  packet = next;
+  document.querySelectorAll("[data-packet]").forEach((btn) => {
+    btn.classList.toggle("is-on", btn.dataset.packet === packet);
+  });
+  play();
+}
+
+document.getElementById("btn-replay").addEventListener("click", play);
+document.querySelector('[data-jump="mid"]').addEventListener("click", jumpMid);
+document.querySelector('[data-jump="done"]').addEventListener("click", jumpDone);
+document.querySelectorAll("[data-packet]").forEach((btn) => {
+  btn.addEventListener("click", () => setPacket(btn.dataset.packet));
+});
+
+const preview = document.getElementById("preview");
+document.getElementById("doc-list").addEventListener("click", (e) => {
+  const btn = e.target.closest(".flow-doc-file");
+  if (!btn) return;
+  document.getElementById("preview-file").textContent = btn.dataset.file;
+  preview.classList.add("is-open");
+});
+document.getElementById("preview-close").addEventListener("click", () => preview.classList.remove("is-open"));
+preview.addEventListener("click", (e) => { if (e.target === preview) preview.classList.remove("is-open"); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") preview.classList.remove("is-open"); });
+
+play();
+</script>
+</body>
+</html>

@@ -459,6 +459,7 @@ class OcrTextLexicalMetrics(BaseModel):
         table_label_count: Count of invoice table column labels.
         structured_token_ratio: Ratio of numeric/currency/date/label tokens.
         table_token_sanity: Conservative sanity score for invoice tables.
+        script_family: Dominant alphabetic script family used for scoring.
         quality_score: Deterministic lexical quality score from 0.0 to 1.0.
     """
 
@@ -476,6 +477,7 @@ class OcrTextLexicalMetrics(BaseModel):
     table_label_count: int = Field(default=0, ge=0)
     structured_token_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
     table_token_sanity: float = Field(default=0.0, ge=0.0, le=1.0)
+    script_family: Literal["latin", "cyrillic", "other"] = "latin"
     quality_score: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
@@ -585,10 +587,16 @@ def assess_text_lexical_quality(text: str) -> OcrTextLexicalMetrics:
 
     tokens = _WORD_RE.findall(text)
     token_count = len(tokens)
+    script_family = _script_family_for_text(text)
+    script_covered = script_family in {"latin", "cyrillic"}
     numeric_token_count = sum(1 for token in tokens if _NUMBER_TOKEN_RE.match(token))
     currency_token_count = sum(1 for token in tokens if _CURRENCY_TOKEN_RE.match(token))
     date_token_count = sum(1 for token in tokens if _DATE_TOKEN_RE.match(token))
-    dictionary_like_count = sum(1 for token in tokens if _is_dictionary_like_token(token))
+    dictionary_like_count = sum(
+        1
+        for token in tokens
+        if _is_dictionary_like_token(token, script_covered=script_covered)
+    )
     invoice_label_count = len(_KNOWN_INVOICE_LABEL_RE.findall(text))
     table_label_count = len(_TABLE_COLUMN_RE.findall(text))
     structured_token_count = (
@@ -621,6 +629,7 @@ def assess_text_lexical_quality(text: str) -> OcrTextLexicalMetrics:
         table_label_count=table_label_count,
         structured_token_ratio=structured_token_ratio,
         table_token_sanity=table_token_sanity,
+        script_family=script_family,
     )
     return metrics.model_copy(update={"quality_score": _lexical_quality_score(metrics)})
 
@@ -759,6 +768,7 @@ def _issues_from_lexical_metrics(
     mostly_unprintable = metrics.printable_unicode_ratio < 0.92
     unreadable_tokens = (
         high_volume
+        and metrics.script_family in {"latin", "cyrillic"}
         and metrics.dictionary_like_token_ratio < 0.30
         and metrics.structured_token_ratio < 0.18
     )
@@ -796,10 +806,15 @@ def _lexical_quality_score(metrics: OcrTextLexicalMetrics) -> float:
         score = min(score, 0.25)
     if metrics.mojibake_pattern_count >= 3 and metrics.mojibake_pattern_ratio >= 0.08:
         score = min(score, 0.28)
-    if metrics.token_count >= 12 and metrics.dictionary_like_token_ratio < 0.30:
+    if (
+        metrics.token_count >= 12
+        and metrics.script_family in {"latin", "cyrillic"}
+        and metrics.dictionary_like_token_ratio < 0.30
+    ):
         score = min(score, 0.50)
     if (
         metrics.token_count >= 12
+        and metrics.script_family in {"latin", "cyrillic"}
         and metrics.structured_token_ratio < 0.18
         and metrics.invoice_label_count == 0
     ):
@@ -807,14 +822,40 @@ def _lexical_quality_score(metrics: OcrTextLexicalMetrics) -> float:
     return max(min(score, 1.0), 0.0)
 
 
-def _is_dictionary_like_token(token: str) -> bool:
+def _script_family_for_text(text: str) -> Literal["latin", "cyrillic", "other"]:
+    """Return the dominant alphabetic script family for lexical scoring."""
+
+    latin = 0
+    cyrillic = 0
+    other = 0
+    for char in text:
+        if not char.isalpha():
+            continue
+        code = ord(char)
+        if (
+            0x0041 <= code <= 0x024F
+            or 0x1E00 <= code <= 0x1EFF
+            or 0x2C60 <= code <= 0x2C7F
+        ):
+            latin += 1
+        elif 0x0400 <= code <= 0x052F or 0x2DE0 <= code <= 0x2DFF or 0xA640 <= code <= 0xA69F:
+            cyrillic += 1
+        else:
+            other += 1
+    total = latin + cyrillic + other
+    if total == 0:
+        return "latin"
+    if other > latin and other > cyrillic:
+        return "other"
+    return "latin" if latin >= cyrillic else "cyrillic"
+
+
+def _is_dictionary_like_token(token: str, *, script_covered: bool = True) -> bool:
     """Return whether a token resembles readable invoice/customs text."""
 
     normalized = token.strip().casefold()
     if not normalized:
         return False
-    if normalized in _KNOWN_INVOICE_TOKENS:
-        return True
     if _NUMBER_TOKEN_RE.match(normalized):
         return True
     if _CURRENCY_TOKEN_RE.match(normalized):
@@ -827,6 +868,10 @@ def _is_dictionary_like_token(token: str) -> bool:
     suspicious = sum(1 for char in letters if char in _SUSPICIOUS_TEXT_CHARS)
     if suspicious / max(len(letters), 1) > 0.15:
         return False
+    if not script_covered:
+        return 2 <= len(letters) <= 32
+    if normalized in _KNOWN_INVOICE_TOKENS:
+        return True
     if any(char in _VOWELS for char in letters):
         return True
     return len(letters) <= 4 and token.strip().isupper()

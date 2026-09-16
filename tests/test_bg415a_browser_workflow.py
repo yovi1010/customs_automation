@@ -40,7 +40,17 @@ from customs_assistant.misv.bg415a.snapshot_export import (
     DeclarationSnapshotApproval,
 )
 from tests.batch_session_scope import bind_job_to_client
-from tests.test_customs_decision_table_projection import _resolved_job
+from tests.test_customs_decision_table_projection import _resolved_job as _projection_job
+
+
+def _resolved_job() -> BatchJob:
+    """Build persisted decisions stamped against the approved evidence snapshot."""
+    job = _projection_job()
+    handoff = job.approved_extraction_handoff
+    assert handoff is not None
+    job.decision_output_snapshot_id = handoff.snapshot_id
+    job.decision_output_snapshot_sha256 = handoff.snapshot_sha256
+    return job
 
 
 @pytest.fixture()

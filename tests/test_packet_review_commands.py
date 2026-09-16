@@ -144,3 +144,30 @@ def test_source_link_command_requires_and_projects_exact_evidence() -> None:
     projection = log.append(link).materialize()
 
     assert projection.goods_rows["line-1"].observation_ids == ("obs-linked",)
+
+
+def test_field_scoped_mass_and_package_edits_preserve_each_other() -> None:
+    """Separate optional physical fields remain on one reviewed source row."""
+
+    log = PacketReviewCommandLog(base_artifact_sha256="d" * 64)
+    base = _row()
+    log = log.append(_command("cmd-1", ReviewCommandType.ADD_GOODS_ROW, revision=0, row=base))
+
+    row = base.model_copy(
+        update={
+            "package_count": "4 cartons",
+            "net_mass": "25 kg",
+        }
+    )
+    log = log.append(_command("cmd-2", ReviewCommandType.EDIT_GOODS_ROW, revision=1, row=row))
+    row = row.model_copy(update={"gross_mass": "27 kg"})
+    log = log.append(_command("cmd-3", ReviewCommandType.EDIT_GOODS_ROW, revision=2, row=row))
+    row = row.model_copy(update={"net_mass": None, "cleared_fields": ("net_mass",)})
+    log = log.append(_command("cmd-4", ReviewCommandType.EDIT_GOODS_ROW, revision=3, row=row))
+
+    restored = PacketReviewCommandLog.model_validate_json(log.model_dump_json())
+    reviewed = restored.materialize().goods_rows["line-1"]
+    assert reviewed.package_count == "4 cartons"
+    assert reviewed.net_mass is None
+    assert reviewed.gross_mass == "27 kg"
+    assert reviewed.cleared_fields == ("net_mass",)

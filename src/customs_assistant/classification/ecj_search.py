@@ -184,6 +184,7 @@ class ECJSearchEngine:
             min_confidence_score if min_confidence_score is not None else configured_threshold
         )
         self._local_searcher = None
+        self.embedding_not_checked = False
 
         logger.info(
             "ECJ Search Engine initialized in %s mode with display threshold %.2f",
@@ -907,6 +908,7 @@ class ECJSearchEngine:
 
         # Build search query from product description and TARIC code
         search_query = f"{product_description} customs classification {taric_code[:4] if taric_code else ''}"
+        self.embedding_not_checked = False
 
         try:
             # Pass HS code for hybrid search boosting
@@ -915,6 +917,9 @@ class ECJSearchEngine:
                 top_k=max(max_results * 8, 20),
                 min_similarity=0.25,
                 hs_code=taric_code,  # Enable HS code boosting
+            )
+            self.embedding_not_checked = bool(
+                getattr(self._local_searcher, "embedding_not_checked", False)
             )
 
             # Convert local results to ECJRuling format
@@ -980,6 +985,7 @@ class ECJSearchEngine:
             return rulings
 
         except Exception as e:
+            self.embedding_not_checked = True
             log_safe_event(logger, logging.ERROR, "ecj.local_search_failed", error=e)
             return []
 

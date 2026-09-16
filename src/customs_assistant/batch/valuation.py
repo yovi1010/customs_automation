@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from app.i18n import t
 from customs_assistant.batch.classification import generate_clarification_prompt_llm
+from customs_assistant.batch.duty_treatment import customs_union_duty_lookup_country
 from customs_assistant.batch.models import (
     BatchJob,
     ConfidenceLevel,
@@ -91,20 +92,25 @@ _VALUATION_ADJUSTMENT_ALIASES: dict[str, str] = {
 }
 
 
-def _duty_treatment_country_for_item(item: ProcessedLineItem) -> str | None:
-    """Return the separate duty-area country for an A.TR customs-union route."""
+def _duty_treatment_country_for_item(
+    item: ProcessedLineItem,
+    job: BatchJob | None = None,
+) -> str | None:
+    """Return TARIC geography for customs-union lookup from proofs and dispatch.
 
-    treatment = item.duty_treatment_result
-    if treatment is None or treatment.route != "customs_union":
-        return None
-    movement_document = re.sub(
-        r"[^a-z]",
-        "",
-        str(treatment.movement_free_circulation_document or "").casefold(),
+    Geography is derived from A.TR + CU-partner dispatch, not from an already
+    resolved ``duty_treatment_result.route``. Preferential and ordinary
+    filings return ``None`` so callers look up by origin.
+    """
+
+    bundle = job.document_bundle if job is not None else None
+    from customs_assistant.batch.decision_pipeline import duty_lookup_context
+
+    dispatch_country, proof_types = duty_lookup_context(bundle=bundle, item=item)
+    return customs_union_duty_lookup_country(
+        dispatch_country=dispatch_country,
+        proof_types=proof_types,
     )
-    if movement_document == "atr":
-        return "TR"
-    return None
 
 
 def apply_pending_freight_review_to_item(
@@ -1479,7 +1485,7 @@ JSON ONLY. No markdown."""
             def __init__(self, i):
                 self.taric_code = i.taric_code
                 self.country_of_origin = i.origin_country
-                self.duty_treatment_country = _duty_treatment_country_for_item(i)
+                self.duty_treatment_country = _duty_treatment_country_for_item(i, job)
                 self.preference_eligible = i.preference_eligible
                 self.description = i.description
                 self.language = lang

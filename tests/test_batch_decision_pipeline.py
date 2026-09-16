@@ -13,6 +13,7 @@ from customs_assistant.batch.approved_snapshot_handoff import ApprovedSnapshotHa
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
+    _clear_duty_when_taric_enrichment_skipped,
     _lines_with_selected_classification,
     _processed_item_from_declaration,
     _provider_report,
@@ -47,10 +48,19 @@ from customs_assistant.batch.declaration_lines import (
 from customs_assistant.batch.declaration_valuation import declaration_valuation_input_from_lines
 from customs_assistant.batch.document_intelligence import DocumentBundle
 from customs_assistant.batch.document_intelligence.models import (
+    CountryDeclarationFacts,
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DeclarationSourceAnchor,
+    DocumentRecord,
     DocumentRole,
     DocumentType,
     ExtractionRunStatus,
     ExtractionRunTrace,
+    GoodsDeclarationFacts,
+    InvoiceDeclarationFacts,
 )
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
@@ -60,7 +70,15 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
+from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR, UNRESOLVED_DUTY_RATE
+from customs_assistant.batch.models import (
+    BatchJob,
+    JobStatus,
+    OriginEvidenceAttachment,
+    ProcessedLineItem,
+    UploadedInvoice,
+)
+from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricEnrichment,
@@ -131,6 +149,114 @@ class FakeExpansionProvider:
 
 
 @pytest.mark.asyncio
+async def test_pipeline_promotes_document_hs_code_and_selects_declarable_taric() -> None:
+    invoice = "commercial_invoice.pdf"
+    certificate = "certificat_origin.pdf"
+    invoice_total = _declaration_fact("invoice.goods_value", "25712.50 EUR", invoice)
+    bundle = DocumentBundle(
+        bundle_id="document-code-promotion",
+        documents=[
+            DocumentRecord(
+                document_id=invoice,
+                filename=invoice,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                page_range=[1],
+            ),
+            DocumentRecord(
+                document_id=certificate,
+                filename=certificate,
+                document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+                confidence=0.95,
+                page_range=[1],
+            ),
+        ],
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                invoice_date=_declaration_fact("invoice.date", "09.02.2024", invoice),
+                goods_value=invoice_total,
+                total_amount=invoice_total.model_copy(deep=True),
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    DeclarationGoodsLine(
+                        line_id="goods-001",
+                        description=_declaration_fact(
+                            "goods.description",
+                            "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                            invoice,
+                        ),
+                        quantity=_declaration_fact("goods.quantity", "23.375", invoice),
+                        unit=_declaration_fact("goods.unit", "MT", invoice),
+                        value=_declaration_fact("goods.value", "25712.50 EUR", invoice),
+                        currency=_declaration_fact("goods.currency", "EUR", invoice),
+                        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                    )
+                ]
+            ),
+            alternatives=[
+                _declaration_fact(
+                    "goods.document_hs_code",
+                    "39012090",
+                    certificate,
+                    excerpt="HS-No 39012090",
+                )
+            ],
+        ),
+    )
+    pipeline = BatchDecisionPipeline()
+    pipeline._determine_origin_preferences = AsyncMock(return_value=[])
+    pipeline._enrich_taric_lines = AsyncMock(return_value=[])
+    classifier = FakeClassifier(hostalen_classification_result())
+
+    result = await pipeline.run(
+        job=BatchJob(job_id=bundle.bundle_id),
+        document_bundle=bundle,
+        classifier=classifier,
+        document_code_expansion_provider=FakeExpansionProvider(),
+        valuation_provider=FakeValuationProvider(),
+    )
+
+    assert classifier.items[0].taric_code == "39012090"
+    assert result.normalized_lines[0].hs_code == "3901209000"
+    assert result.processed_items[0].taric_code == "3901209000"
+    assert result.processed_items[0].customs_value == 25712.5
+    assert result.line_set_integrity.status == "ready"
+
+
+def _declaration_fact(
+    key: str,
+    value: str,
+    document: str,
+    *,
+    excerpt: str | None = None,
+) -> DeclarationFact:
+    return DeclarationFact(
+        key=key,
+        category=(
+            DeclarationFactCategory.INVOICE
+            if key.startswith("invoice.")
+            else DeclarationFactCategory.GOODS
+        ),
+        value=value,
+        confidence=0.94,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document=document,
+                source_document_id=document,
+                field_path=key,
+                excerpt=excerpt or value,
+                page_number=1,
+                confidence=0.94,
+            )
+        ],
+    )
+
+
+@pytest.mark.asyncio
 async def test_pipeline_never_calls_domain_provider_for_unapproved_snapshot() -> None:
     bundle = hostalen_document_bundle()
     snapshot = ReviewedPacketSnapshot.build(
@@ -164,6 +290,57 @@ async def test_pipeline_never_calls_domain_provider_for_unapproved_snapshot() ->
 
     assert raised.value.handoff.issues[0].issue_id == "approved_handoff.snapshot_not_approved"
     classifier.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_normalizes_the_reviewed_packet_scalar_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Domain input starts from reviewed scalars while the source bundle stays raw."""
+
+    bundle = hostalen_document_bundle()
+    source_origin = bundle.declaration_facts.countries.origin_country
+    source_incoterm = bundle.declaration_facts.incoterms.incoterm
+    assert source_origin is not None
+    assert source_incoterm is not None
+    captured: dict[str, str] = {}
+
+    def capture_normalization(facts: object, **_kwargs: object) -> DeclarationLineNormalizationResult:
+        countries = getattr(facts, "countries")
+        incoterms = getattr(facts, "incoterms")
+        captured["origin"] = str(getattr(getattr(countries, "origin_country"), "value"))
+        captured["incoterm"] = str(getattr(getattr(incoterms, "incoterm"), "value"))
+        return DeclarationLineNormalizationResult()
+
+    monkeypatch.setattr(pipeline_module, "normalize_declaration_lines", capture_normalization)
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="scalar-projection",
+        packet_id=bundle.bundle_id,
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={
+            "country.origin_country": "JP",
+            "incoterm.code": "FOB",
+        },
+        actor_id="reviewer",
+        created_at=datetime(2026, 9, 9, tzinfo=UTC),
+    )
+    job = BatchJob(
+        job_id=bundle.bundle_id,
+        owner_id="owner-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id=bundle.bundle_id,
+            owner_id="owner-1",
+        ).add_snapshot(snapshot),
+    )
+
+    await BatchDecisionPipeline().run(job=job, document_bundle=bundle)
+
+    assert captured == {"origin": "JP", "incoterm": "FOB"}
+    assert source_origin.value != "JP"
+    assert source_incoterm.value != "FOB"
 
 
 def test_stage_identity_uses_wrapper_configured_provider_and_model() -> None:
@@ -203,8 +380,8 @@ def test_provider_report_marks_each_skipped_decision_stage_independently() -> No
         assert report[stage].model == "not_checked"
 
 
-def test_provisional_taric_never_leaves_a_valuation_duty_as_authoritative() -> None:
-    """Pending classification keeps duty calculation explicitly not checked."""
+def test_provisional_taric_keeps_candidate_duty_rate_until_classification_approval() -> None:
+    """Pending classification can show a looked-up rate without making it filing-final."""
 
     item = ProcessedLineItem(
         line_number=1,
@@ -232,10 +409,170 @@ def test_provisional_taric_never_leaves_a_valuation_duty_as_authoritative() -> N
     BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
 
     assert item.duty_rate is None
+    assert item.candidate_duty_rate == 5.5
     assert item.duty_amount is None
+    assert item.duty_treatment_basis == UNRESOLVED_DUTY_RATE
     assert item.duty_treatment_review_required is True
     assert "classification.approval" in item.missing_information
     assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+def test_provisional_atr_customs_union_keeps_zero_candidate_before_approval() -> None:
+    """A.TR + TR dispatch can show official CU 0% as a reviewable candidate."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="decl-line-001",
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=25712.5,
+        origin_evidence_attachments=[
+            OriginEvidenceAttachment(
+                attachment_id="atr-attachment",
+                filename="A_TR.pdf",
+                sha256="0" * 64,
+                mime_type="application/pdf",
+                size_bytes=100,
+                extraction_status="extracted",
+                proof_type="A.TR",
+                summary_lines=[
+                    "A.TR movement/free-circulation evidence; not product-origin proof."
+                ],
+            )
+        ],
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="decl-line-001",
+        taric_code="3901209000",
+        origin_country="DE",
+        duty_treatment_country="TR",
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=date(2026, 7, 28),
+            origin_country="DE",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+        mfn_duty_rate=0.0,
+        effective_duty_rate=0.0,
+        selected_measure_type_id=106,
+        selected_measure_description="Customs Union Duty",
+        selected_measure_regulation_id="D0142/96",
+        measure_source="fixture-taric-cu",
+        status="provisional_not_approved",
+        applicability_status="resolved",
+    )
+    job = BatchJob(
+        job_id="hostalen-provisional-duty",
+        invoice_date=date(2026, 7, 28),
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=date(2026, 7, 28),
+            origin_country="DE",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+    )
+    bundle = DocumentBundle(
+        declaration_facts=DeclarationFactBundle(
+            countries=CountryDeclarationFacts(
+                dispatch_country=DeclarationFact(
+                    key="country.dispatch_country",
+                    category=DeclarationFactCategory.COUNTRY,
+                    value="Turkiye",
+                )
+            )
+        )
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items(
+        [item],
+        [enrichment],
+        job=job,
+        bundle=bundle,
+    )
+
+    assert item.duty_rate is None
+    assert item.candidate_duty_rate == 0.0
+    assert item.duty_amount is None
+    assert item.duty_treatment_basis == UNRESOLVED_DUTY_RATE
+    assert item.duty_treatment_review_required is True
+    assert "classification.approval" in item.missing_information
+    assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_taric_enrichment_includes_provisional_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pending selected codes are included in the pipeline TARIC lookup."""
+
+    captured: dict[str, object] = {}
+
+    async def fake_enrich(*args: object, **kwargs: object) -> list[DeclarationTaricEnrichment]:
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(pipeline_module, "enrich_approved_declaration_taric_lines", fake_enrich)
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-provisional-wire",
+        source_line_id="source-line-provisional-wire",
+        description="HDPE",
+        hs_code="3901209000",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+    )
+
+    await BatchDecisionPipeline()._enrich_taric_lines(
+        [line],
+        workbenches=[workbench],
+        job=BatchJob(job_id="provisional-wire"),
+        bundle=DocumentBundle(),
+        taric_risk_provider=None,
+        regulatory_context=TaricRegulatoryContext(),
+    )
+
+    assert captured["include_provisional"] is True
+
+
+def test_skipped_taric_never_leaves_a_valuation_duty_as_authoritative() -> None:
+    """Pending classification with no TARIC object still clears resolved duty."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="set9-line-1",
+        description="Expanded perlite",
+        customs_value=315.0,
+        duty_rate=0.0,
+        duty_amount=0.0,
+        duty_treatment_basis="EU_TR_CUSTOMS_UNION_ATR",
+        duty_treatment_review_required=False,
+        duty_treatment_result=DutyTreatmentResult(
+            line_id="set9-line-1",
+            route="customs_union",
+            status="selected",
+            duty_rate=0.0,
+            duty_amount=0.0,
+            treatment_basis="EU_TR_CUSTOMS_UNION_ATR",
+            review_required=False,
+        ),
+        missing_information=["package.package_count"],
+    )
+
+    _clear_duty_when_taric_enrichment_skipped([item], [])
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert item.duty_treatment_basis == "UNRESOLVED_DUTY_RATE"
+    assert item.duty_treatment_review_required is True
+    assert item.duty_treatment_result is not None
+    assert item.duty_treatment_result.status == "requires_review"
+    assert item.duty_treatment_result.treatment_basis == "UNRESOLVED_DUTY_RATE"
+    assert "taric_duty" in item.missing_information
 
 
 def test_approved_taric_calculation_keeps_source_version_and_timestamp() -> None:
@@ -284,6 +621,58 @@ def test_approved_taric_calculation_keeps_source_version_and_timestamp() -> None
     assert calculation.source == "synthetic_taric_fixture"
     assert calculation.source_version == "set8-2020-10-02"
     assert calculation.source_retrieved_at == checked_at
+
+
+def test_lookup_failed_with_official_rate_still_stores_percent() -> None:
+    """Measures XML can yield a % even when supplemental TARIC lookups failed."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="cn-line-1",
+        description="Passenger car",
+        customs_value=10000.0,
+        duty_rate=None,
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="cn-line-1",
+        taric_code="8703809000",
+        origin_country="CN",
+        mfn_duty_rate=6.5,
+        effective_duty_rate=6.5,
+        status="lookup_failed",
+        failure_reason="Retry TARIC/NTM enrichment",
+        applicability_status="resolved",
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
+
+    assert item.duty_rate is None
+    assert item.candidate_duty_rate == 6.5
+    assert item.duty_amount is None
+    assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+def test_lookup_failed_without_rate_stays_empty() -> None:
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="cn-line-2",
+        description="Passenger car",
+        customs_value=10000.0,
+        duty_rate=6.5,
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="cn-line-2",
+        taric_code="8703809000",
+        origin_country="CN",
+        status="lookup_failed",
+        failure_reason="TARIC duty lookup failed",
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert "taric_duty" in item.missing_information
 
 
 def test_provider_report_references_persisted_extraction_runs_and_versions() -> None:
@@ -1089,7 +1478,7 @@ def test_pipeline_promotes_selected_generic_taric_without_source_hs() -> None:
 
 @pytest.mark.asyncio
 async def test_batch_job_state_exposes_decision_line_groups() -> None:
-    """Completed legacy document-bundle jobs retain line groups for UI/export readers."""
+    """Unbound legacy results retain line groups in history, requiring refresh."""
 
     processor = BatchProcessor(
         requests_per_minute=999,
@@ -1113,19 +1502,22 @@ async def test_batch_job_state_exposes_decision_line_groups() -> None:
 
     job = processor.get_job(job_id)
     assert job is not None
-    assert job.status == JobStatus.COMPLETE
-    assert len(job.declaration_line_groups) == 1
-    assert job.declaration_line_groups[0].line_ids == [
-        job.normalized_declaration_lines[0].line_id
+    assert job.status == JobStatus.AWAITING_REVIEW
+    assert job.decision_outputs_stale
+    assert job.declaration_line_groups == []
+    archive = job.decision_output_history[-1]
+    assert len(archive.groups) == 1
+    assert archive.groups[0].line_ids == [
+        archive.normalized_lines[0].line_id
     ]
-    assert job.declaration_line_groups[0].grouping_code == "3901209000"
+    assert archive.groups[0].grouping_code == "3901209000"
 
     snapshot = next(
         snapshot for snapshot in processor.snapshot_jobs() if snapshot.job_id == job_id
     )
     serialized = snapshot.model_dump(mode="json")
-    assert serialized["declaration_line_groups"][0]["line_ids"] == ["decl-line-001"]
-    assert serialized["declaration_line_groups"][0]["grouping_code"] == "3901209000"
+    assert serialized["decision_output_history"][-1]["groups"][0]["line_ids"] == ["decl-line-001"]
+    assert serialized["decision_output_history"][-1]["groups"][0]["grouping_code"] == "3901209000"
 
 
 async def _run_set1_pipeline() -> BatchDecisionPipelineResult:

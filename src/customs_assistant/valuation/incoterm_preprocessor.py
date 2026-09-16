@@ -4,6 +4,7 @@ Enriches valuation input based on Incoterms logic.
 """
 
 from decimal import Decimal
+from typing import Literal
 
 from customs_assistant.valuation.eu_locations import is_eu_location
 from customs_assistant.valuation.models import ValuationInput
@@ -22,6 +23,24 @@ def _has_direct_insurance_addition(input_data: ValuationInput) -> bool:
 
 
 _MISSING_INSURANCE_NO_ESTIMATE_CODE = "insurance_cost_missing_no_estimate"
+
+
+def incoterm_cost_treatment(
+    incoterm: str | None, named_place: str | None, cost: Literal["transport", "insurance"],
+) -> Literal["included", "additional", "review_required"]:
+    """Describe expected border-cost coverage without inventing route evidence."""
+    code = (incoterm or "").strip().upper()
+    if code in {"CFR", "CPT", "CIF", "CIP", "DAP", "DPU", "DDP"}:
+        if not named_place or not is_eu_location(named_place):
+            return "review_required"
+        if cost == "transport" or code in {"CIF", "CIP"}:
+            return "included"
+        return "additional" if code in {"CFR", "CPT"} else "review_required"
+    if code in {"EXW", "FCA", "FAS", "FOB"}:
+        if cost == "transport" and code == "FCA" and named_place and is_eu_location(named_place):
+            return "included"
+        return "additional"
+    return "review_required"
 
 
 class IncotermPreprocessor:
@@ -55,7 +74,7 @@ class IncotermPreprocessor:
         if not input_data.incoterm:
             return input_data
 
-        incoterm = input_data.incoterm.upper()
+        incoterm = input_data.incoterm.strip().upper()
         self._handle_incoterms_version(input_data, incoterm)
 
         if incoterm in ["EXW", "FOB", "FCA", "FAS"]:
@@ -83,7 +102,15 @@ class IncotermPreprocessor:
             self._handle_insurance(input_data)
 
         elif incoterm in ["CFR", "CPT"]:
-            # Add insurance only (freight included in base price)
+            # Carriage is paid only to the named destination, which may not
+            # cover the remaining journey to the EU border.
+            if incoterm_cost_treatment(incoterm, input_data.incoterm_named_place, "transport") != "included":
+                if not input_data.incoterm_named_place:
+                    self._add_blocker(input_data, "Confirm the named carriage destination and remaining EU-border route.", "incoterm_named_place")
+                elif input_data.freight_to_eu_border is not None:
+                    input_data.additions.transport_to_border += input_data.freight_to_eu_border
+                elif not _has_direct_freight_addition(input_data):
+                    self._add_blocker(input_data, "Confirm and allocate freight from the named destination to the EU border.", "freight_to_eu_border")
             self._handle_insurance(input_data)
 
         elif incoterm in ["CIF", "CIP"]:

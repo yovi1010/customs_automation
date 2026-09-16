@@ -15,6 +15,22 @@ OcrOperation = Callable[[], Awaitable[str]]
 OcrStateCallback = Callable[[OcrFileExecutionState], None]
 
 
+class OcrTerminalFailureError(RuntimeError):
+    """Raised when bounded OCR work exhausts retries or times out.
+
+    Args:
+        error_category: Safe exception class name or timeout label.
+        timed_out: Whether the last attempt hit the per-file timeout.
+    """
+
+    def __init__(self, error_category: str, *, timed_out: bool = False) -> None:
+        super().__init__(
+            "OCR timed out." if timed_out else "OCR verification requires manual review."
+        )
+        self.error_category = error_category or ("timeout" if timed_out else "failed")
+        self.timed_out = timed_out
+
+
 @dataclass(frozen=True)
 class OcrQueueRequest:
     """One file-scoped OCR operation submitted to the bounded queue."""
@@ -267,7 +283,12 @@ class BoundedOcrQueue:
             )
         )
         if not work.future.done():
-            work.future.set_result("")
+            work.future.set_exception(
+                OcrTerminalFailureError(
+                    last_error_category,
+                    timed_out=timed_out,
+                )
+            )
 
     def _publish(self, state: OcrFileExecutionState) -> None:
         """Publish one immutable state snapshot to the application boundary."""

@@ -63,6 +63,13 @@ ROUTING_CASES = [
         DocumentRole.PRIMARY_GOODS_INVOICE,
         ExtractionProfile.INVOICE,
     ),
+    (
+        "NOA-18.05.2020.pdf",
+        "УВЕДОМЛЕНИЕ ЗА ПРИСТИГАНЕ\nКоносамент: BLTEST0000001\nКонтейнер: ABCD1234567",
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        ExtractionProfile.TRANSPORT,
+    ),
 ]
 
 

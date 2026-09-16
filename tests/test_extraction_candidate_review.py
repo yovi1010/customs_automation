@@ -5,10 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from fasthtml.core import to_xml
-from starlette.testclient import TestClient
 
-from app.components.batch_review_surface import render_packet_review_surface
 from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
@@ -217,27 +214,6 @@ def _replayable_job() -> tuple[BatchJob, str]:
     return job, candidate.candidate_id
 
 
-def test_candidate_grid_is_distinct_source_grounded_and_reviewable() -> None:
-    surface = build_packet_review_surface(_job())
-
-    assert surface.rows == ()
-    assert len(surface.candidate_rows) == 1
-    candidate = surface.candidate_rows[0]
-    assert candidate.candidate_id == "candidate-001"
-    assert candidate.source_row_id.endswith("row:1")
-    assert candidate.strategy_name == "layout_table_strategy"
-    assert candidate.confidence == pytest.approx(0.83)
-    assert candidate.review_state == "candidate"
-    assert candidate.values[0].sources[0].document_id == "document-1"
-    assert candidate.values[0].sources[0].row_number == 1
-
-    html = to_xml(render_packet_review_surface(surface))
-    assert "Candidate invoice rows" not in html
-    assert 'data-candidate-id="candidate-001"' not in html
-    assert "Promote reviewed row" not in html
-    assert "Reject candidate" not in html
-
-
 def test_promote_candidate_records_exact_source_and_invalidates_downstream() -> None:
     job = _job()
     evaluation_input = InvoiceCoverageEvaluationInput(document_id="document-1")
@@ -327,30 +303,6 @@ def test_rejected_candidate_stays_visible_but_not_reviewed_authority() -> None:
     surface = build_packet_review_surface(job)
     assert surface.candidate_rows[0].review_state == "rejected"
     assert job.packet_snapshot_ledger.current_snapshot.reviewed_rows == ()
-
-
-def test_no_layout_candidate_is_visible_but_cannot_claim_a_source() -> None:
-    job = _job()
-    candidate = job.document_bundle.goods_candidates[0].model_copy(
-        update={"provenance": [], "observation_ids": []},
-        deep=True,
-    )
-    job.document_bundle.goods_candidates = [candidate]
-    job.document_bundle.invoice_line_extraction = InvoiceLineExtractionResult(candidates=[candidate])
-
-    surface = build_packet_review_surface(job)
-    assert surface.candidate_rows[0].values[0].state == "missing"
-    html = to_xml(render_packet_review_surface(surface))
-    assert "No source anchor" not in html
-    with pytest.raises(ValueError, match="source references or manual-entry"):
-        append_packet_review_command(
-            job,
-            actor_id="reviewer-1",
-            expected_revision=0,
-            command_type=ReviewCommandType.PROMOTE_CANDIDATE,
-            target_id="candidate-001",
-            reason="This candidate has no exact source anchor.",
-        )
 
 
 def test_page_only_candidate_stays_ambiguous_and_cannot_be_promoted() -> None:
@@ -491,42 +443,12 @@ def test_split_and_join_commands_preserve_structural_audit() -> None:
     )
 
 
-def test_candidate_grid_is_bounded_and_empty_state_is_explicit() -> None:
-    empty_html = to_xml(render_packet_review_surface(build_packet_review_surface(_job(candidate_count=0))))
-    assert "No invoice rows were promoted" in empty_html
-
-    surface = build_packet_review_surface(_job(candidate_count=51))
-    second_page = to_xml(render_packet_review_surface(surface, candidate_page=2))
-    assert 'data-candidate-id="candidate-051"' not in second_page
-    assert 'data-candidate-id="candidate-001"' not in second_page
-
-
-def test_htmx_route_accepts_candidate_promotion(monkeypatch) -> None:
-    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
-    import app.main as main
-
+def test_rejecting_persisted_candidate_remains_possible_with_generation_disabled(monkeypatch) -> None:
     job = _job()
-    saves: list[int] = []
-    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(
-        main.batch_processor,
-        "save_reviewed_job",
-        lambda _job, *, expected_revision: saves.append(expected_revision),
-        raising=False,
-    )
-
-    with TestClient(main.app) as client:
-        response = client.post(
-            "/batch/packet-review/packet-1/commands",
-            data={
-                "expected_revision": "0",
-                "command_type": "promote_candidate",
-                "target_id": "candidate-001",
-                "reason": "Matched exact source row",
-            },
-            headers={"HX-Request": "true"},
-        )
-
-    assert response.status_code == 200
-    assert saves == [0]
-    assert job.packet_snapshot_ledger.current_snapshot.reviewed_rows[0].line_id == "candidate-001"
+    monkeypatch.setattr("app.routes.batch_review_surface.get_config",
+                        lambda: type("Config", (), {"schema_extraction_enabled": False})())
+    assert append_packet_review_command(job, actor_id="reviewer-1", expected_revision=0,
+        command_type=ReviewCommandType.REJECT_CANDIDATE, target_id="candidate-001",
+        reason="The cited region is a packaging summary.")
+    assert job.packet_review_command_log.commands[-1].command_type == ReviewCommandType.REJECT_CANDIDATE
+    assert job.packet_snapshot_ledger.active_approval is None

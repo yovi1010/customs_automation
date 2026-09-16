@@ -96,6 +96,15 @@ _LINE_AMOUNT_SCOPE_RE = re.compile(
     r"\b(?:line|item|row|unit)\s+(?:amount|price|total|value)\b",
     flags=re.IGNORECASE,
 )
+_TOTAL_FOOTER_LABEL_RE = re.compile(
+    r"^(?:invoice\s+)?total(?:\s+(?:amount|invoice|due|payable))?\s*[:.]?\s*$",
+    flags=re.IGNORECASE,
+)
+_CIF_OR_FREIGHT_TOTAL_RE = re.compile(
+    r"\b(?:total\s+cif|cif\s+total|total\s+c\.i\.f\.|c\.i\.f\.\s+total|"
+    r"total\s+freight|freight\s+total)\b",
+    flags=re.IGNORECASE,
+)
 
 
 class InvoiceFactExtractorMixin:
@@ -111,10 +120,41 @@ class InvoiceFactExtractorMixin:
         line_number: int,
         language_codes: list[str],
         currency_hint: str | None = None,
+        following_line: str = "",
     ) -> None:
         """Extract invoice amount and currency facts."""
 
         amount_text = self._amount_text_from_line(line)
+        # An explicitly priced credit/discount row adjusts the invoice total;
+        # it is neither a goods subtotal nor another invoice total. Do not use
+        # the bare-number fallback here: credit-note dates are not amounts.
+        adjustment = re.match(r"^\s*(credit\s+note|discount)\b", line, re.IGNORECASE)
+        adjustment_line = line
+        if adjustment and not amount_text and re.match(r"^\s*\d{1,2}[./]\d{1,2}[./]\d{4}\s+", following_line):
+            amount_text = self._amount_text_from_line(following_line)
+            adjustment_line = f"{line} {following_line}"
+        if adjustment and amount_text:
+            key = "invoice.credit_amount" if adjustment.group(1).lower().startswith("credit") else "invoice.discount_amount"
+            self._append_invoice_amount_record(
+                bundle, amount_text=amount_text,
+                semantic_level=DeclarationAmountSemanticLevel.ADJUSTMENT,
+                complete=True, filename=filename, source_type=source_type,
+                line=adjustment_line, line_number=line_number, field_key=key,
+            )
+            return
+        is_total_label = self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "total_labels"),
+        )
+        joined_total_line = line
+        if not amount_text and following_line and (
+            _TOTAL_FOOTER_LABEL_RE.match(line.strip())
+            or _DOCUMENT_TOTAL_SCOPE_RE.search(line)
+        ):
+            following_amount = self._amount_text_from_line(following_line)
+            if following_amount:
+                amount_text = following_amount
+                joined_total_line = f"{line} {following_line}"
         if self._line_has_any_label(line, group_aliases(language_codes, "freight_signals")):
             return
         if self._line_has_measurement_context(line) and not amount_text:
@@ -221,9 +261,15 @@ class InvoiceFactExtractorMixin:
                 line=line,
                 line_number=line_number,
             )
+        cif_or_freight_total = self._line_is_cif_or_freight_total(
+            line,
+            following_line,
+            joined_total_line,
+        )
         selectable_goods_value = (
             has_goods_value_label
             and not is_tax
+            and not cif_or_freight_total
             and semantic_level
             in {
                 DeclarationAmountSemanticLevel.SUBTOTAL,
@@ -272,13 +318,35 @@ class InvoiceFactExtractorMixin:
                 label="Invoice total amount",
                 filename=filename,
                 source_type=source_type,
-                line=line,
+                line=joined_total_line,
                 line_number=line_number,
                 confidence=reconciler_confidence("invoice_amount"),
                 material=True,
                 requires_confirmation=True,
             )
-        if bundle.currencies.transaction_currency is None:
+            if (
+                bundle.invoice.goods_value is None
+                and joined_total_line != line
+                and not cif_or_freight_total
+            ):
+                bundle.invoice.goods_value = self._make_declaration_fact(
+                    key="invoice.goods_value",
+                    category=DeclarationFactCategory.INVOICE,
+                    value=amount_text,
+                    label="Goods value",
+                    filename=filename,
+                    source_type=source_type,
+                    line=joined_total_line,
+                    line_number=line_number,
+                    confidence=reconciler_confidence("invoice_amount"),
+                    material=True,
+                    requires_confirmation=True,
+                )
+        if bundle.currencies.transaction_currency is None and currency not in {
+            "KG",
+            "KGS",
+            "KGM",
+        }:
             bundle.currencies.transaction_currency = self._make_declaration_fact(
                 key="currency.transaction_currency",
                 category=DeclarationFactCategory.CURRENCY,
@@ -376,6 +444,13 @@ class InvoiceFactExtractorMixin:
         return retained, reason
 
     @staticmethod
+    def _line_is_cif_or_freight_total(*parts: str) -> bool:
+        """Return whether amount text is a CIF or freight document total."""
+
+        joined = " ".join(part for part in parts if part)
+        return _CIF_OR_FREIGHT_TOTAL_RE.search(joined) is not None
+
+    @staticmethod
     def _invoice_amount_semantic_level(
         line: str,
         *,
@@ -415,6 +490,7 @@ class InvoiceFactExtractorMixin:
         source_type: str,
         line: str,
         line_number: int,
+        field_key: str | None = None,
     ) -> None:
         """Append one source-scoped invoice amount without promoting its scope."""
 
@@ -435,7 +511,7 @@ class InvoiceFactExtractorMixin:
                 record_id=record_id,
                 semantic_level=semantic_level,
                 amount=self._make_declaration_fact(
-                    key=f"invoice.amount.{semantic_level.value}.{digest}",
+                    key=field_key or f"invoice.amount.{semantic_level.value}.{digest}",
                     category=DeclarationFactCategory.INVOICE,
                     value=amount_text,
                     label=label,
@@ -526,7 +602,8 @@ class InvoiceFactExtractorMixin:
         folded = re.split(
             r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|"
             r"teslim|delivery|g\.?\s*t\.?\s*i\.?\s*p|gtip|istisna|"
-            r"[öo]deme|banka|iban|kdv|vat|tax)\b",
+            r"[öo]deme|banka|iban|kdv|vat|tax)\b|"
+            r"\b(?:EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|CNY|JPY)\s*(?=\d)",
             folded,
             maxsplit=1,
             flags=re.IGNORECASE,
@@ -567,8 +644,11 @@ class InvoiceFactExtractorMixin:
                 "transport_reference",
                 (
                     "bill of lading number",
+                    "bill of landing number",
                     "bill of lading no",
+                    "bill of landing no",
                     "bill of lading",
+                    "bill of landing",
                     "b/l number",
                     "b/l no",
                     "bl no",

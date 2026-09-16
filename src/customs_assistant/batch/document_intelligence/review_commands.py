@@ -42,6 +42,7 @@ class ReviewCommandType(StrEnum):
     JOIN_ROW_FRAGMENTS = "join_row_fragments"
     MARK_NOT_FOUND = "mark_not_found"
     CORRECT_FACT = "correct_fact"
+    MARK_ORIGIN_UNKNOWN = "mark_origin_unknown"
     APPROVE_DOMAIN = "approve_domain"
     REOPEN_DOMAIN = "reopen_domain"
     RESOLVE_ISSUE = "resolve_issue"
@@ -61,10 +62,26 @@ class ReviewedGoodsRow(_ReviewModel):
     quantity: ExactCustomsNumber | None = None
     unit: str | None = None
     unit_price: ExactCustomsNumber | None = None
+    unit_price_unit: str | None = None
     line_value: ExactCustomsNumber | None = None
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     origin_country: str | None = None
+    package_count: str | None = None
+    net_mass: str | None = None
+    gross_mass: str | None = None
+    cleared_fields: tuple[Literal["package_count", "net_mass", "gross_mass"], ...] = ()
     observation_ids: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_cleared_fields(self) -> Self:
+        """Keep explicit optional-field clears distinct from absent source facts."""
+
+        if len(self.cleared_fields) != len(set(self.cleared_fields)):
+            raise ValueError("cleared_fields must be unique")
+        for field_name in self.cleared_fields:
+            if getattr(self, field_name) is not None:
+                raise ValueError(f"cleared field {field_name} must not retain a value")
+        return self
 
 
 class ReviewCommandSourceReference(_ReviewModel):
@@ -187,6 +204,12 @@ class PacketReviewCommand(_ReviewModel):
             raise ValueError("affected and related target IDs must be non-empty")
         if self.command_type == ReviewCommandType.CORRECT_FACT and self.after_value is None:
             raise ValueError("fact correction requires after_value")
+        if self.command_type is ReviewCommandType.MARK_ORIGIN_UNKNOWN and (
+            self.target_id != "country.origin_country"
+            or self.field_key != "country.origin_country"
+            or self.after_value is not None
+        ):
+            raise ValueError("origin unknown command requires the packet origin field and no country")
         if self.command_type == ReviewCommandType.SET_INVOICE_RELATIONSHIP and self.after_value not in {
             item.value for item in InvoiceRelationshipDecision
         }:

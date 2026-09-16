@@ -878,10 +878,12 @@ async def test_pipeline_uses_atr_treatment_country_without_overwriting_product_o
         document_code_expansion_provider: object | None = None,
         regulatory_context: TaricRegulatoryContext | None = None,
         language: str = "en",
+        packet_lines: object | None = None,
+        document_bundle: DocumentBundle | None = None,
     ) -> list[DeclarationClassificationWorkbench]:
         """Return the approved synthetic workbench in pipeline line order."""
 
-        _ = classifier, document_code_expansion_provider, regulatory_context, language
+        _ = classifier, document_code_expansion_provider, regulatory_context, language, packet_lines
         assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
@@ -957,10 +959,12 @@ async def test_pipeline_resolves_official_atr_customs_union_measure(
         document_code_expansion_provider: object | None = None,
         regulatory_context: TaricRegulatoryContext | None = None,
         language: str = "en",
+        packet_lines: object | None = None,
+        document_bundle: DocumentBundle | None = None,
     ) -> list[DeclarationClassificationWorkbench]:
         """Return the reviewed classification without a live provider."""
 
-        _ = classifier, document_code_expansion_provider, regulatory_context, language
+        _ = classifier, document_code_expansion_provider, regulatory_context, language, packet_lines
         assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
@@ -1014,10 +1018,12 @@ async def test_pipeline_backfills_item_duty_rate_from_taric_enrichment(
         document_code_expansion_provider: object | None = None,
         regulatory_context: TaricRegulatoryContext | None = None,
         language: str = "en",
+        packet_lines: object | None = None,
+        document_bundle: DocumentBundle | None = None,
     ) -> list[DeclarationClassificationWorkbench]:
         """Return the approved synthetic workbench in pipeline line order."""
 
-        _ = classifier, document_code_expansion_provider, regulatory_context, language
+        _ = classifier, document_code_expansion_provider, regulatory_context, language, packet_lines
         assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
@@ -1065,10 +1071,12 @@ async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
         document_code_expansion_provider: object | None = None,
         regulatory_context: TaricRegulatoryContext | None = None,
         language: str = "en",
+        packet_lines: object | None = None,
+        document_bundle: DocumentBundle | None = None,
     ) -> list[DeclarationClassificationWorkbench]:
         """Return the approved synthetic workbench in pipeline line order."""
 
-        _ = classifier, document_code_expansion_provider, regulatory_context, language
+        _ = classifier, document_code_expansion_provider, regulatory_context, language, packet_lines
         assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 

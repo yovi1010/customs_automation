@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from customs_assistant.core.quantity_basis import priced_quantity
+
 import hashlib
 import json
 import re
@@ -493,6 +495,8 @@ def evaluate_invoice_line_coverage(
             candidate.exact_quantity,
             candidate.quantity,
         )
+        if arithmetic_quantity is not None:
+            arithmetic_quantity = priced_quantity(arithmetic_quantity, candidate.unit, candidate.unit_price_unit)
         arithmetic_unit_price = _candidate_arithmetic_number(
             candidate.exact_unit_price,
             candidate.unit_price,

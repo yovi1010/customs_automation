@@ -154,7 +154,7 @@ async def _classifier_falls_back_to_threaded_sync() -> list[str]:
     classifier.bti_search = bti
     classifier.ecj_search = EmptyECJ()
 
-    _evidence, _query_hash, _corpus_version, diagnostics = await classifier._retrieve_pre_classification_evidence(
+    _evidence, _query_hash, _corpus_version, diagnostics, _failed = await classifier._retrieve_pre_classification_evidence(
         Item(description="lithium battery pack"),
         "",
     )

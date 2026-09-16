@@ -74,6 +74,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     party_aliases,
 )
 from customs_assistant.core.log_safety import log_safe_event
+from customs_assistant.core.money import looks_like_money_only_text
 from customs_assistant.core.observations import (
     ExactCustomsNumber,
     ExtractionSourceRowIdentity,
@@ -286,8 +287,15 @@ class GoodsExtractorMixin:
 
     _NOTIFICATION_LETTER_RE = re.compile(
         r"\b(?:notification|notificaiton)\s+letter\b|"
-        r"\b(?:notice|notification)\s+of\s+(?:arrival|forwarding)\b|"
-        r"уведомително\s+писмо|уведомление|препращане\s+на\s+документи",
+        r"\bnotification\s+of\s+forwarding\b|"
+        r"уведомително\s+писмо|"
+        r"препращане\s+на\s+документи",
+        flags=re.IGNORECASE,
+    )
+    _ARRIVAL_NOTICE_RE = re.compile(
+        r"\b(?:notice\s+of\s+arrival|arrival\s+notice|cargo\s+arrival\s+notice)\b|"
+        r"уведомление\s+за\s+пристигане|"
+        r"известие\s+за\s+пристигане",
         flags=re.IGNORECASE,
     )
     _NOTIFICATION_COMMERCIAL_INVOICE_RE = re.compile(
@@ -2453,7 +2461,7 @@ class GoodsExtractorMixin:
             if parsed is None:
                 index += 1
                 continue
-            quantity, unit, value, row_currency, end_index, value_lines = parsed
+            quantity, unit, value, row_currency, end_index, value_lines, unit_price = parsed
             if value <= 0:
                 index = max(end_index + 1, index + 1)
                 continue
@@ -2471,6 +2479,7 @@ class GoodsExtractorMixin:
                     line_number=line_number,
                     confidence=0.78,
                     table_id="invoice-description-weight-amount",
+                    unit_price=unit_price,
                 )
             )
             index = max(end_index + 1, index + 1)
@@ -2547,11 +2556,12 @@ class GoodsExtractorMixin:
         self,
         lines: Sequence[tuple[int, str]],
         start_index: int,
-    ) -> tuple[float, str | None, float, str, int, list[str]] | None:
+    ) -> tuple[float, str | None, float, str, int, list[str], float | None] | None:
         """Return quantity and non-unit-price amount after a standalone description."""
 
         quantity: float | None = None
         unit: str | None = None
+        unit_price: float | None = None
         money_rows: list[tuple[int, str, float, str]] = []
         consumed: list[str] = []
         end_index = start_index
@@ -2572,6 +2582,28 @@ class GoodsExtractorMixin:
                 unit = row_unit
                 consumed.append(line)
                 end_index = index
+                # OCR can flatten quantity, unit price and row value onto one line.
+                # Keep both printed prices so arithmetic can challenge an OCR total.
+                quantity_match = self._rightmost_quantity_unit_match(line)
+                tail = line[quantity_match.end():].strip() if quantity_match else ""
+                total_match = self._rightmost_precise_amount_match(tail)
+                if total_match and total_match.groupdict().get("currency"):
+                    before_total = tail[:total_match.start()].strip()
+                    price_match = self._rightmost_precise_amount_match(before_total)
+                    if (
+                        price_match
+                        and price_match.groupdict().get("currency")
+                        and not before_total[:price_match.start()].strip()
+                        and not before_total[price_match.end():].strip()
+                        and self._currency_from_text(price_match.group())
+                        == self._currency_from_text(total_match.group())
+                    ):
+                        unit_price = self._parse_decimal_amount(price_match.group("amount"))
+                        row_value = self._parse_decimal_amount(total_match.group("amount"))
+                        if row_value is not None:
+                            money_rows.append(
+                                (index, line, row_value, self._currency_from_text(total_match.group()))
+                            )
                 continue
 
             row_value = self._numeric_amount_from_text(line)
@@ -2594,7 +2626,7 @@ class GoodsExtractorMixin:
 
         line_value_index, _line_value_text, line_value, row_currency = money_rows[-1]
         end_index = max(end_index, line_value_index)
-        return quantity, unit, line_value, row_currency, end_index, consumed
+        return quantity, unit, line_value, row_currency, end_index, consumed, unit_price
 
     @staticmethod
     def _looks_like_party_name(description: str) -> bool:
@@ -2624,9 +2656,8 @@ class GoodsExtractorMixin:
         lowered = window.casefold()
         has_description = bool(re.search(r"\bdescription\s+of\s+goods\b|\bgoods\s+description\b", lowered))
         has_quantity = bool(re.search(r"\bquantity\b|\bqty\b", lowered))
-        has_unit_price = bool(re.search(r"\bunit[-\s]*price\b|\bunit\s+price\b", lowered))
         has_amount = bool(re.search(r"\bamount\b|\bline\s+value\b|\btotal\b", lowered))
-        if not (has_description and has_quantity and has_unit_price and has_amount):
+        if not (has_description and has_quantity and has_amount):
             return None
 
         last_header_index = start_index
@@ -3079,6 +3110,7 @@ class GoodsExtractorMixin:
             filename=filename,
             source_type=source_type,
             table_id=table_id,
+            header_cells=header_cells,
         )
         confidence = 0.86 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.74
         return self._build_goods_candidate(
@@ -3174,7 +3206,15 @@ class GoodsExtractorMixin:
                 header = header_cells[index] if header_cells and index < len(header_cells) else ""
                 weight_unit = self._unit_from_weight_header(header)
                 quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
-                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
+                cell = row.cells[index].strip()
+                if (
+                    quantity is None
+                    and re.fullmatch(r"\d+(?:[.,]\d+)?", cell)
+                    and not (
+                        re.fullmatch(r"\d{1,2}", cell)
+                        and re.search(rf"(?:^|[\s]){re.escape(cell)}\)", header)
+                    )
+                ):
                     quantity = self._parse_quantity_amount(row.cells[index], weight_unit or "kg")
                 if quantity is not None:
                     return quantity, parsed_unit or weight_unit or "kg"
@@ -3225,6 +3265,7 @@ class GoodsExtractorMixin:
         filename: str,
         source_type: str,
         table_id: str,
+        header_cells: Sequence[str] | None = None,
     ) -> list[DeclarationFact]:
         """Return row-scoped facts that should not overwrite line basics."""
 
@@ -3246,6 +3287,12 @@ class GoodsExtractorMixin:
                 value = re.sub(r"\s+", " ", row.cells[index]).strip(" |,.;:-")
                 if not value:
                     continue
+                if role in {"net_weight", "gross_weight"} and re.fullmatch(r"[\d., ]+", value):
+                    header = header_cells[index] if header_cells and index < len(header_cells) else ""
+                    unit = self._unit_from_weight_header(header)
+                    if unit is None:
+                        continue
+                    value = f"{value} {unit}"
                 if key == "goods.document_hs_code":
                     code = re.sub(r"\D", "", value)
                     if not code:
@@ -3301,6 +3348,11 @@ class GoodsExtractorMixin:
             material=True,
             requires_confirmation=True,
         )
+        for role in ("net_weight", "gross_weight", "package_count", "package_type"):
+            append_cell_fact(
+                role=role, key=f"goods.{role}", label=role.replace("_", " ").title(),
+                confidence=0.82, material=True, requires_confirmation=True,
+            )
         return facts
 
     def _goods_candidates_from_plain_table(
@@ -3365,6 +3417,9 @@ class GoodsExtractorMixin:
         lowered = header.casefold()
         aliases = {"unit price", "stueckpreis", "stückpreis", "einzelpreis", "цена"}
         aliases.update(alias.casefold() for alias in line_item_aliases(language_codes, "unit_price"))
+        specific_counts = [lowered.count(alias) for alias in aliases if alias not in {"price", "цена"} and alias in lowered]
+        if specific_counts:
+            return max(specific_counts)
         counts = [lowered.count(alias) for alias in aliases if alias]
         return max(counts, default=0)
 
@@ -3459,16 +3514,19 @@ class GoodsExtractorMixin:
         row_currency = self._currency_from_text(working) or currency
         working = f"{working[: amount_match.start()]} {working[amount_match.end() :]}".strip()
         unit_price: float | None = None
+        has_financial_percent = bool(re.search(r"\b(?:VAT|TAX|DISCOUNT|ДДС|ОТСТЪПКА)\b", header, re.IGNORECASE))
         if has_unit_price:
             for _index in range(max(1, unit_price_column_count)):
-                working = self._remove_rightmost_percent_token(working)
+                if has_financial_percent:
+                    working = self._remove_rightmost_percent_token(working)
                 unit_price_match = self._rightmost_precise_amount_match(working)
                 if unit_price_match is None:
                     break
                 if unit_price is None:
                     unit_price = self._parse_decimal_amount(unit_price_match.group("amount"))
                 working = f"{working[: unit_price_match.start()]} {working[unit_price_match.end() :]}".strip()
-        working = self._remove_rightmost_percent_token(working)
+        if has_financial_percent:
+            working = self._remove_rightmost_percent_token(working)
         quantity, unit = self._quantity_unit_from_text(working)
         if quantity is not None:
             quantity_match = self._rightmost_quantity_unit_match(working)
@@ -3750,7 +3808,7 @@ class GoodsExtractorMixin:
     def _remove_rightmost_percent_token(self, text: str) -> str:
         """Remove a rightmost VAT/tax percentage token from a row fragment."""
 
-        matches = list(re.finditer(r"(?<![A-Za-z0-9-])\d+(?:[.,]\d+)?\s*%(?![A-Za-z0-9-])", text))
+        matches = list(re.finditer(r"(?<![A-Za-z0-9-])\d+(?:[.,]\d+)?\s*%\s*$", text))
         if not matches:
             return text
         match = matches[-1]
@@ -3856,7 +3914,8 @@ class GoodsExtractorMixin:
         description = self._description_from_cells(row, roles)
         if description is None or self._non_goods_description(description):
             return False
-        return self._value_from_structured_cells(row, roles) is None
+        quantity, _unit = self._quantity_unit_from_structured_cells(row, roles)
+        return self._value_from_structured_cells(row, roles) is None and quantity is None
 
     def _plain_row_is_continuation(self, text: str) -> bool:
         """Return whether a plain text row should extend the previous line."""
@@ -4002,7 +4061,7 @@ class GoodsExtractorMixin:
 
         match = re.search(
             r"/\s*(?P<count>\d+(?:[.,]\d+)?)\s*"
-            r"(?P<form>IBC(?:\s+DRUMS?)?|DRUMS?)\b",
+            r"(?P<form>IBC(?:\s+DRUMS?)?|DRUMS?|BAGS?|CARTONS?|BOXES|BOX|PALLETS?|CRATES?)\b",
             source_row,
             flags=re.IGNORECASE,
         )
@@ -4011,7 +4070,7 @@ class GoodsExtractorMixin:
         raw_count = match.group("count").replace(",", ".")
         count = raw_count[:-2] if raw_count.endswith(".0") else raw_count
         raw_form = " ".join(match.group("form").upper().split())
-        package_form = "IBC" if raw_form.startswith("IBC") else "drums"
+        package_form = "IBC" if raw_form.startswith("IBC") else "drums" if raw_form.startswith("DRUM") else raw_form.casefold()
         facts: list[DeclarationFact] = []
         for key, value, label, category in (
             (
@@ -4189,7 +4248,7 @@ class GoodsExtractorMixin:
                 normalized = normalized.replace(",", "")
         elif "," in normalized:
             digits = len(normalized.rsplit(",", 1)[-1])
-            if digits == 2 or (quantity and metric_ton and digits == 3):
+            if digits != 3 or normalized.split(",", 1)[0].lstrip("+-") == "0" or (quantity and metric_ton and digits == 3):
                 normalized = normalized.replace(",", ".")
             else:
                 normalized = normalized.replace(",", "")
@@ -4200,6 +4259,7 @@ class GoodsExtractorMixin:
             if (
                 not (quantity and metric_ton and len(decimal) == 3)
                 and len(decimal) == 3
+                and integer.lstrip("+-") != "0"
                 and 1 <= len(integer.lstrip("+-")) <= 3
             ):
                 normalized = normalized.replace(".", "")
@@ -4231,13 +4291,13 @@ class GoodsExtractorMixin:
                 "tonne",
                 "tonnes",
             }
-            return digits if digits == 2 or (quantity and metric_ton and digits == 3) else 0
+            return digits if digits != 3 or compact.split(",", 1)[0].lstrip("+-") == "0" or (quantity and metric_ton and digits == 3) else 0
         if "." not in compact:
             return 0
         if compact.count(".") > 1:
             return 0
         integer, decimal = compact.rsplit(".", 1)
-        if len(decimal) == 3 and 1 <= len(integer.lstrip("+-")) <= 3:
+        if len(decimal) == 3 and integer.lstrip("+-") != "0" and 1 <= len(integer.lstrip("+-")) <= 3:
             metric_ton = (unit or "").strip().casefold() in {
                 "mt",
                 "t",
@@ -4414,8 +4474,7 @@ class GoodsExtractorMixin:
         quantity = self._parse_quantity_amount(match.group("qty"), unit)
         return quantity, unit
 
-    @staticmethod
-    def _rightmost_quantity_unit_match(text: str) -> re.Match[str] | None:
+    def _rightmost_quantity_unit_match(self, text: str) -> re.Match[str] | None:
         """Return the rightmost quantity/unit pair from text."""
 
         unit_pattern = (
@@ -4424,12 +4483,17 @@ class GoodsExtractorMixin:
         )
         matches = list(
             re.finditer(
-                rf"\b(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>{unit_pattern})\b",
+                rf"(?<![\d.,])(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>{unit_pattern})\b",
                 text,
                 re.IGNORECASE,
             )
         )
-        return matches[-1] if matches else None
+        for match in reversed(matches):
+            qty = match.group("qty")
+            if re.fullmatch(r"\d{1,2}", qty) and text[match.end("qty") : match.end("qty") + 1] == ")":
+                continue
+            return match
+        return None
 
     @staticmethod
     def _rightmost_unit_quantity_match(text: str) -> re.Match[str] | None:
@@ -4506,7 +4570,11 @@ class GoodsExtractorMixin:
             return True
         if not any(char.isalpha() for char in lowered):
             return True
+        if looks_like_money_only_text(description):
+            return True
         if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
+            return True
+        if re.match(r"^net[\s-]+price(?:\s*[:\-]?\s*(?:\d|[A-Z]{3}\b)|\s*$)", gate_description, re.IGNORECASE):
             return True
         if re.match(r"^only\s+.+\b(?:eur|euro|usd|gbp|cad|try)\b", lowered):
             return True
@@ -4591,6 +4659,8 @@ class GoodsExtractorMixin:
         """Return whether a document is a forwarding/notification letter, not goods evidence."""
 
         combined = f"{filename}\n{normalized_text}"
+        if self._ARRIVAL_NOTICE_RE.search(combined):
+            return False
         if not self._NOTIFICATION_LETTER_RE.search(combined):
             return False
         heading_text = "\n".join([filename, *[line for line in normalized_text.splitlines() if line.strip()][:8]])
@@ -4846,9 +4916,6 @@ class GoodsExtractorMixin:
             "PK",
             "PKG",
             "PAL",
-            "PCS",
-            "PC",
-            "PCE",
             "BOX",
             "CT",
             "COLLI",

@@ -167,6 +167,15 @@ def test_transport_and_atr_schemas_capture_goods_without_origin_proof_conflation
         "package.package_type",
         "package.net_weight",
         "package.gross_weight",
+        "transport.bl_number",
+        "transport.voyage",
+        "transport.port_of_loading",
+        "transport.port_of_discharge",
+        "transport.place_of_receipt",
+        "transport.place_of_delivery",
+        "reference.transport_reference",
+        "transport.vessel_or_vehicle",
+        "transport.container_number",
     }.issubset(bill_fields)
     assert {
         "origin.movement_certificate_number",

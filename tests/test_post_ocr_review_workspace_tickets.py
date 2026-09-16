@@ -4,14 +4,7 @@ import re
 
 from fasthtml.core import to_xml
 
-from app.components.batch_review_surface import (
-    PacketReviewSurface,
-    ReviewApprovalBlocker,
-    ReviewDocument,
-    ReviewFact,
-    SourceLink,
-    render_packet_review_surface,
-)
+from app.components.batch_review_surface import PacketReviewSurface, ReviewApprovalBlocker, ReviewDocument, ReviewFact, SourceLink
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import BatchOriginControls
 from app.routes.batch_review_surface import _review_value_text
@@ -82,66 +75,6 @@ def test_upload_regulatory_context_is_a_stable_three_column_state_machine() -> N
     assert "field.value=" in html
     assert "field.dataset.manualValue" in html
     assert "✨ Auto-detect" in html
-
-
-def test_review_surface_is_split_into_independently_scrolling_workspace_and_viewer() -> None:
-    """The review surface uses the ticketed 60/40 master-detail structure."""
-
-    set_lang("en")
-    html = to_xml(render_packet_review_surface(_surface()))
-
-    assert 'class="vibe-packet-workspace"' in html
-    assert 'data-review-workspace-left="true"' in html
-    assert 'data-review-workspace-right="true"' in html
-    assert "vibe-packet-workspace-main" in html
-    assert "vibe-packet-source-panel" in html
-    assert "commercial_invoice.pdf · Page 1 of 2" in html
-    assert "document.body.classList.add('packet-review-open')" in html
-
-
-def test_promoted_facts_render_as_one_compact_source_linked_table() -> None:
-    """Promoted values are rows, not stacked cards with repeated correction buttons."""
-
-    set_lang("en")
-    html = to_xml(render_packet_review_surface(_surface()))
-
-    facts = html.split('data-review-panel="facts"', 1)[1].split(
-        'data-review-panel="lines"', 1
-    )[0]
-    assert 'class="vibe-packet-facts-table"' in facts
-    for heading in ("Field", "Value", "Status", "Source", "Action"):
-        assert f">{heading}<" in facts
-    assert 'data-fact-row="invoice.total_amount"' in facts
-    assert 'data-source-navigation="true"' in facts
-    assert "Confidence 86%" in facts
-    assert "Correct value" not in facts
-
-
-def test_debug_metadata_is_not_rendered_in_the_reviewer_workspace() -> None:
-    """Raw readiness, links, IDs, and hashes stay out of production review UI."""
-
-    set_lang("en")
-    html = to_xml(render_packet_review_surface(_surface()))
-
-    assert 'data-technical-audit="true"' not in html
-    assert "Domain readiness" not in html
-    assert "Technical audit data" not in html
-    assert "entity-link:f94f1c3037991c5b555f6828" not in html
-    assert "xsd: not_checked" not in html
-
-
-def test_review_surface_keeps_approval_visible_in_a_fixed_action_bar() -> None:
-    """The main handoff remains visible and explains why it is disabled."""
-
-    set_lang("en")
-    html = to_xml(render_packet_review_surface(_surface()))
-
-    assert 'class="vibe-packet-action-bar"' in html
-    assert "Back to upload" in html
-    assert "Approve &amp; send to declaration" in html
-    assert 'aria-disabled="true"' in html
-    assert "Resolve 1 blocking issue before approval." in html
-    assert "Version 3f86feca" in html
 
 
 def test_structured_extraction_values_are_formatted_without_raw_dictionary_dumps() -> None:

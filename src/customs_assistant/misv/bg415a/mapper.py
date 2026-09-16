@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.misv.bg415a.codes import bg415a_country_code, bg415a_package_type
 from customs_assistant.misv.bg415a.metadata_profile import (
     Bg415AMetadataIssue,
     Bg415AMetadataProfile,
@@ -168,10 +170,11 @@ class Bg415AMappingContext(Bg415AMapperBaseModel):
     delivery_terms: Bg415ADeliveryTerms | None = None
     transport: Bg415ATransport | None = None
     goods_location: Bg415AGoodsLocation | None = None
+    country_of_dispatch: str | None = None
     warnings: tuple[Bg415ADraftWarning, ...] = Field(default_factory=tuple)
     source_references: tuple[str, ...] = Field(default_factory=tuple)
 
-    @field_validator("shipment_id", "lodging_office_country", mode="before")
+    @field_validator("shipment_id", "lodging_office_country", "country_of_dispatch", mode="before")
     @classmethod
     def _optional_text(cls, value: object) -> str | None:
         return _clean_optional_string(value)
@@ -259,11 +262,10 @@ def map_batch_to_bg415a_draft_declaration(
         return _result(None, issues, source_references)
 
     goods_items: list[Bg415AGoodsItem] = []
-    total_amount = Decimal("0")
     total_gross_mass = Decimal("0")
     total_net_mass: Decimal | None = Decimal("0")
     total_packages = 0
-    saw_invoice_amount = False
+    invoice_entries: list[_InvoiceTotalEntry] = []
     saw_net_mass = False
     saw_package_count = False
 
@@ -277,9 +279,13 @@ def map_batch_to_bg415a_draft_declaration(
         if item_totals.net_mass is not None:
             saw_net_mass = True
             total_net_mass = (total_net_mass or Decimal("0")) + item_totals.net_mass
-        if item_totals.invoice_value is not None:
-            saw_invoice_amount = True
-            total_amount += item_totals.invoice_value
+        invoice_entries.append(
+            _InvoiceTotalEntry(
+                amount=item_totals.invoice_value,
+                currency=line.currency,
+                source_references=line.source_references,
+            )
+        )
         if item_totals.package_count is not None:
             saw_package_count = True
             total_packages += item_totals.package_count
@@ -290,13 +296,33 @@ def map_batch_to_bg415a_draft_declaration(
         return _result(None, issues, source_references)
     if parties is None:
         raise AssertionError("blocking party issues must prevent declaration construction")
+    total_amount = _complete_invoice_total(
+        invoice_entries,
+        invoice_currency=profile.declaration_metadata.invoice_currency,
+    )
+    if total_amount is None:
+        issues.append(
+            _warning(
+                issue_id="bg415a_mapper_invoice_total_unavailable",
+                field_key="DECHEA.total_amount_invoiced",
+                message=(
+                    "Total invoice amount is omitted because every invoice line must "
+                    "have a known amount in the declaration invoice currency."
+                ),
+                source_references=tuple(
+                    reference
+                    for entry in invoice_entries
+                    for reference in entry.source_references
+                ),
+            )
+        )
 
     dechea = Bg415ADecHea(
         declaration_code=profile.declaration_metadata.declaration_code,
         lrn=profile.declaration_metadata.lrn,
         declaration_type=profile.declaration_metadata.declaration_type,
         additional_declaration_type=profile.declaration_metadata.additional_declaration_type,
-        total_amount_invoiced=total_amount if saw_invoice_amount else None,
+        total_amount_invoiced=total_amount,
         invoice_currency=profile.declaration_metadata.invoice_currency,
         total_gross_mass_kg=total_gross_mass,
         total_net_mass_kg=total_net_mass if saw_net_mass else None,
@@ -359,6 +385,15 @@ class _ItemTotals:
     package_count: int | None
 
 
+@dataclass(frozen=True)
+class _InvoiceTotalEntry:
+    """One invoice value/currency pair used for declaration-level aggregation."""
+
+    amount: Decimal | None
+    currency: str | None
+    source_references: tuple[str, ...]
+
+
 def _goods_item(
     index: int,
     line: _LineInput,
@@ -371,11 +406,11 @@ def _goods_item(
     commodity = _commodity(line, issues)
     gross_mass = _required_decimal(line.gross_mass, "line.gross_mass", line, issues)
     net_mass = _optional_decimal(line.net_mass, "line.net_mass", line, issues)
-    package_type = _required_line_text(line.package_type, "line.package_type", line, issues)
+    package_type = _required_line_text(bg415a_package_type(line.package_type), "line.package_type", line, issues)
     package_count = _optional_int(line.package_count, "line.package_count", line, issues)
     invoice_value = _required_decimal(line.invoice_value, "line.value", line, issues)
     quantity = _optional_decimal(line.quantity, "line.quantity", line, issues)
-    origin_country = _required_line_text(line.origin_country, "line.origin_country", line, issues)
+    origin_country = _required_line_text(bg415a_country_code(line.origin_country), "line.origin_country", line, issues)
     procedure_mapping = context.procedure_by_line.get(line.line_id) or context.default_procedure
     if procedure_mapping is None:
         issues.append(
@@ -448,6 +483,7 @@ def _goods_item(
             ),
             source_references=procedure_mapping.source_references,
         ),
+        country_of_dispatch=_iso2_dispatch_country(context.country_of_dispatch),
         document_references=_item_document_references(line),
         previous_documents=_document_groups(context, line.line_id, Bg415ADocumentGroupType.PREVIOUS_DOCUMENT),
         supporting_documents=_document_groups(context, line.line_id, Bg415ADocumentGroupType.SUPPORTING_DOCUMENT),
@@ -970,6 +1006,44 @@ def _issue(
     )
 
 
+def _warning(
+    *,
+    issue_id: str,
+    field_key: str,
+    message: str,
+    source_references: Sequence[str] = (),
+) -> Bg415AMappingIssue:
+    return Bg415AMappingIssue(
+        issue_id=issue_id,
+        severity="warning",
+        field_key=field_key,
+        message=message,
+        source_references=tuple(source_references),
+    )
+
+
+def _complete_invoice_total(
+    entries: Sequence[_InvoiceTotalEntry],
+    *,
+    invoice_currency: str,
+) -> Decimal | None:
+    """Return a total only when every line has the declared invoice currency."""
+
+    expected_currency = _currency_key(invoice_currency)
+    if expected_currency is None or not entries:
+        return None
+    if any(entry.amount is None for entry in entries):
+        return None
+    if any(_currency_key(entry.currency) != expected_currency for entry in entries):
+        return None
+    return sum((entry.amount for entry in entries if entry.amount is not None), Decimal("0"))
+
+
+def _currency_key(value: str | None) -> str | None:
+    cleaned = _clean_optional_string(value)
+    return cleaned.upper() if cleaned else None
+
+
 def _result(
     declaration: Bg415ADraftDeclaration | None,
     issues: Sequence[Bg415AMappingIssue],
@@ -993,6 +1067,12 @@ def _issue_sort_key(issue: Bg415AMappingIssue) -> tuple[int, str, str, str]:
 
 def _has_blocking_issues(issues: Sequence[Bg415AMappingIssue]) -> bool:
     return any(issue.severity == "blocking" for issue in issues)
+
+
+def _iso2_dispatch_country(value: str | None) -> str | None:
+    """Return an ISO-2 dispatch country when the mapper was given one."""
+
+    return normalize_country_code(value)
 
 
 def _digits(value: object | None) -> str:

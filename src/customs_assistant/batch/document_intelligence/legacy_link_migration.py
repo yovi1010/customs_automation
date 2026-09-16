@@ -350,6 +350,39 @@ def resolve_authoritative_entity_graph(
     return graph
 
 
+def approved_item_linked_documents(
+    bundle: DocumentBundle, *, source_document: str, source_document_id: str | None = None,
+) -> tuple[tuple[DocumentRecord, EntityGraphLink], ...]:
+    """Resolve approved item links from one unambiguous in-packet source.
+
+    Filenames are a historical lookup only; page suffixes remain significant.
+    Callers must additionally enforce the link's domain and shipment permissions.
+    """
+    graph = resolve_authoritative_entity_graph(bundle)
+    sources = [record for record in bundle.documents if (
+        _stable_id(record) == source_document_id if source_document_id
+        else record.filename == source_document
+    )]
+    if len(sources) != 1 or not (source_id := _stable_id(sources[0])):
+        return ()
+    records_by_id: dict[str, list[DocumentRecord]] = {}
+    for record in bundle.documents:
+        if record_id := _stable_id(record):
+            records_by_id.setdefault(record_id, []).append(record)
+    matches: list[tuple[DocumentRecord, EntityGraphLink]] = []
+    for link in graph.links:
+        if link.decision is not LinkDecision.APPROVED or link.scope != "item":
+            continue
+        endpoints = {link.source_entity_id, link.target_entity_id}
+        if source_id not in endpoints:
+            continue
+        for other_id in sorted(endpoints - {source_id}):
+            records = records_by_id.get(other_id, [])
+            if len(records) == 1:
+                matches.append((records[0], link))
+    return tuple(matches)
+
+
 def _bind_historical_anchor_ids(bundle: DocumentBundle) -> None:
     """Bind unique legacy display references once at the historical load boundary."""
 

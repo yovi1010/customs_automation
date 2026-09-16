@@ -197,7 +197,7 @@ def test_packet_blocker_routes_once_to_canonical_review_without_evidence_dump() 
 
     assert "Прегледайте необходимите решения" in html
     assert "Отвори прегледа на пакета" in html
-    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert f'href="/batch/flow/{job.job_id}/diffs"' in html
     assert html.count("vibe-packet-blocker-resolution-card") == 1
     assert "commercial_invoice.pdf" not in html
     assert "invoice.goods_value" not in html
@@ -299,5 +299,5 @@ def test_line_set_blocker_renders_its_review_issue_not_empty_goods() -> None:
     assert "No goods line items extracted" not in html
     assert "Review the required decisions" in html
     assert "Open packet review" in html
-    assert f'href="/batch/packet-review/{job.job_id}/surface"' in html
+    assert f'href="/batch/flow/{job.job_id}/diffs"' in html
     assert "line_set_review_normalization_unexplained_line_loss_synthetic" not in html

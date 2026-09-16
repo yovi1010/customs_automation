@@ -2747,6 +2747,7 @@ def LineageDetails(lineage: dict, title: str, content_id: str):
         ("Model Provider", lineage.get("model_provider", "")),
         ("Model ID", lineage.get("model_id", "")),
         ("Prompt SHA", lineage.get("prompt_sha", "")),
+        ("Context SHA", lineage.get("context_sha", "")),
         ("TARIC Version", lineage.get("taric_version", "")),
         ("Agreement Version", lineage.get("agreement_version", "")),
         ("Decided At", str(lineage.get("decided_at", ""))[:19]),

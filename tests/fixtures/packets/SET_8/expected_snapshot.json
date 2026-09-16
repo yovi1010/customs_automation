@@ -4,7 +4,6 @@
       {
         "line_id": "decl-line-001",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
           "agreement_selection",
           "classification.approval"
@@ -14,7 +13,6 @@
       {
         "line_id": "decl-line-002",
         "missing_information": [
-          "package.package_count",
           "reviewer_decision_required",
           "agreement_selection",
           "classification.approval"
@@ -22,14 +20,21 @@
         "status": "requires_input"
       }
     ],
-    "validation": []
+    "validation": [
+      {
+        "document": "SET_8_synthetic_packet.pdf#pages=1",
+        "field_key": "package.net_weight",
+        "issue_id": "packet_consistency:single_source:package.net_weight",
+        "severity": "info"
+      }
+    ]
   },
   "canonical_readiness": {
     "dimensions": {
       "bg415a_mapping": "not_checked",
       "classification": "needs_review",
       "declaration_lines": "blocked",
-      "duty": "ready",
+      "duty": "blocked",
       "external_business_rules": "not_checked",
       "extraction": "ready",
       "origin": "needs_review",
@@ -46,11 +51,18 @@
       "completeness.decl-line-001.classification.approval",
       "completeness.decl-line-001.origin.action.origin:agreement_selection",
       "completeness.decl-line-001.origin.evidence",
+      "completeness.decl-line-001.valuation.approval",
       "completeness.decl-line-002.classification.approval",
       "completeness.decl-line-002.origin.action.origin:agreement_selection",
       "completeness.decl-line-002.origin.evidence",
+      "completeness.decl-line-002.valuation.approval",
+      "completeness.shipment.shipment.valuation",
+      "duty.decl-line-001.manual_required",
+      "duty.decl-line-002.manual_required",
       "filing.origin.decl-line-001.0",
       "filing.origin.decl-line-002.0",
+      "packet_consistency:single_source:package.net_weight",
+      "packet_consistency:single_source:package.net_weight",
       "filing.taric_ntm.decl-line-001.0",
       "filing.taric_ntm.decl-line-002.0",
       "taric_enrichment:provisional_not_approved:decl-line-001",
@@ -115,10 +127,10 @@
       "customs_value_currency": "EUR",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "506.77",
+      "duty_amount": null,
       "duty_currency": "EUR",
-      "duty_rate_percent": "5.5",
-      "duty_state": "needs_review",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-001",
       "origin_country_code": "CN",
       "origin_state": "requires_input",
@@ -130,10 +142,10 @@
       "customs_value_currency": "EUR",
       "customs_value_state": "confirmed",
       "declaration_status": "not_ready_for_filing",
-      "duty_amount": "1462.30",
+      "duty_amount": null,
       "duty_currency": "EUR",
-      "duty_rate_percent": "5.5",
-      "duty_state": "needs_review",
+      "duty_rate_percent": null,
+      "duty_state": "not_checked",
       "line_id": "decl-line-002",
       "origin_country_code": "CN",
       "origin_state": "requires_input",
@@ -249,7 +261,7 @@
   "job_status": "complete",
   "normalized_declaration_lines": [
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "USD",
       "description": "phosphoric acid 85%",
       "hs_code": "2809200010",
@@ -258,10 +270,10 @@
       "quantity": 13.3,
       "source_line_id": "goods-001",
       "unit": "MT",
-      "value": "10773.0 USD"
+      "value": "10773.0"
     },
     {
-      "confidence": 0.704,
+      "confidence": 1.0,
       "currency": "USD",
       "description": "phosphoric acid 85%",
       "hs_code": "2809200010",
@@ -270,7 +282,7 @@
       "quantity": 39.6,
       "source_line_id": "goods-002",
       "unit": "MT",
-      "value": "31086.0 USD"
+      "value": "31086.0"
     }
   ],
   "origin_result": [
@@ -368,7 +380,7 @@
       "applicability_status": "resolved",
       "base_duty_rate": null,
       "blocking_action_count": 0,
-      "candidate_duty_rate": null,
+      "candidate_duty_rate": 5.5,
       "component_statuses": {
         "calculation": {
           "reason": "Approve the selected classification candidate before relying on duty.",
@@ -419,7 +431,7 @@
       "applicability_status": "resolved",
       "base_duty_rate": null,
       "blocking_action_count": 0,
-      "candidate_duty_rate": null,
+      "candidate_duty_rate": 5.5,
       "component_statuses": {
         "calculation": {
           "reason": "Approve the selected classification candidate before relying on duty.",
@@ -467,7 +479,7 @@
     }
   ],
   "valuation_worksheet": {
-    "can_approve": true,
+    "can_approve": false,
     "currency": "USD",
     "declaration_currency": "BGN",
     "declaration_exchange_rate": "1.95583",
@@ -480,19 +492,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "18020.97",
-          "duty_amount": "991.16",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "19012.11"
+          "total_landed_cost": null
         },
         "description": "phosphoric acid 85%",
-        "duty_amount": "506.77",
+        "duty_amount": null,
         "duty_rate": "5.5",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": "0.85528394594622231993578173972175495825301790032876",
         "finality": "final",
         "line_id": "decl-line-001",
@@ -516,19 +528,19 @@
         "declaration_currency_output": {
           "currency": "BGN",
           "customs_value": "52000.35",
-          "duty_amount": "2860.01",
+          "duty_amount": null,
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "54860.37"
+          "total_landed_cost": null
         },
         "description": "phosphoric acid 85%",
-        "duty_amount": "1462.30",
+        "duty_amount": null,
         "duty_rate": "5.5",
-        "duty_status": "calculated",
+        "duty_status": "missing",
         "exchange_rate_used": "0.85528394594622231993578173972175495825301790032876",
         "finality": "final",
         "line_id": "decl-line-002",
@@ -567,10 +579,10 @@
     "shipment_id": "docbundle-80ac9019246b",
     "total_customs_value_declaration_currency": "70021.32",
     "total_customs_value_eur": "35801.33",
-    "total_duty_amount_declaration_currency": "3851.17",
-    "total_duty_amount_eur": "1969.07",
-    "total_landed_cost_declaration_currency": "73872.48",
-    "total_landed_cost_eur": "37770.40"
+    "total_duty_amount_declaration_currency": null,
+    "total_duty_amount_eur": null,
+    "total_landed_cost_declaration_currency": null,
+    "total_landed_cost_eur": null
   },
   "workflow": {
     "allowed_actions": [],
@@ -581,7 +593,9 @@
         "approved_handoff.snapshot_not_approved",
         "classification.approval",
         "origin.action.origin:agreement_selection",
-        "origin.evidence"
+        "origin.evidence",
+        "shipment.valuation",
+        "valuation.approval"
       ],
       "confirm_classification": [
         "approved_handoff.line_not_in_snapshot",
@@ -591,14 +605,12 @@
       "confirm_origin": [
         "approved_handoff.line_not_in_snapshot",
         "approved_handoff.not_available",
-        "approved_handoff.snapshot_not_approved",
-        "origin.not_ready"
+        "approved_handoff.snapshot_not_approved"
       ],
       "confirm_valuation": [
         "approved_handoff.line_not_in_snapshot",
         "approved_handoff.not_available",
-        "approved_handoff.snapshot_not_approved",
-        "valuation.not_ready"
+        "approved_handoff.snapshot_not_approved"
       ],
       "create_bg415a_snapshot": [
         "approved_handoff.not_available",

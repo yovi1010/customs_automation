@@ -25,6 +25,9 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
 )
 
 from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
+from customs_assistant.batch.document_intelligence.measurement_promotion import (
+    promote_measurement_families,
+)
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -41,6 +44,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentLinkApplicability,
     DocumentLinkScope,
     DocumentShipmentLinkage,
+    CURRENT_SHIPMENT_LINKAGES,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,
@@ -1173,7 +1177,17 @@ class ReconcilerMergingMixin:
                     value=proof.value,
                     role=source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
                 )
-                if DocumentEvidenceUse.ORIGIN not in uses:
+                embedded_declaration = (
+                    source_document_type in {
+                        DocumentType.PACKING_LIST, DocumentType.CERTIFICATE_OF_ANALYSIS,
+                        DocumentType.CERTIFICATE_OF_QUALITY, DocumentType.INSPECTION_CERTIFICATE,
+                    }
+                    and source_roles_by_document.get(source_key) != DocumentRole.IGNORE
+                    and proof.evidence_type in {"statement_on_origin", "origin_declaration", "exporter_authorization", "rex"}
+                    and any(candidate.evidence_type in {"statement_on_origin", "origin_declaration"}
+                            for candidate in origin.proofs)
+                )
+                if DocumentEvidenceUse.ORIGIN not in uses and not embedded_declaration:
                     continue
                 key = (
                     proof.evidence_type,
@@ -1182,7 +1196,10 @@ class ReconcilerMergingMixin:
                 )
                 if key in proof_keys:
                     continue
-                evidence.proofs.append(proof.model_copy(deep=True))
+                retained = proof.model_copy(deep=True)
+                if embedded_declaration:
+                    retained.status = "needs_review"
+                evidence.proofs.append(retained)
                 proof_keys.add(key)
             if (
                 evidence.claimed_origin is None
@@ -1243,7 +1260,7 @@ class ReconcilerMergingMixin:
 
         if not document_reference:
             return ""
-        return document_reference.split(" field=", 1)[0].split("#pages=", 1)[0].strip()
+        return document_reference.split(" field=", 1)[0].strip()
 
     def _merge_transport_evidence(
         self,
@@ -1279,6 +1296,7 @@ class ReconcilerMergingMixin:
         valuation_evidence: ValuationEvidence,
         origin_evidence: DocumentOriginEvidence,
         transport_evidence: TransportEvidence,
+        overwrite_missing: bool = False,
     ) -> None:
         """Align legacy evidence containers with merged declaration facts.
 
@@ -1287,6 +1305,8 @@ class ReconcilerMergingMixin:
             valuation_evidence: Valuation evidence to update in place.
             origin_evidence: Origin evidence to update in place.
             transport_evidence: Transport evidence to update in place.
+            overwrite_missing: When true, clear evidence fields whose
+                declaration facts were demoted after consignment linking.
 
         Returns:
             None.
@@ -1294,6 +1314,8 @@ class ReconcilerMergingMixin:
 
         if declaration_facts.invoice.goods_value is not None:
             valuation_evidence.goods_value = declaration_facts.invoice.goods_value.to_evidence_fact()
+        elif overwrite_missing:
+            valuation_evidence.goods_value = None
         if declaration_facts.incoterms.incoterm is not None:
             valuation_evidence.incoterm = declaration_facts.incoterms.incoterm.to_evidence_fact()
         if declaration_facts.incoterms.named_place is not None:
@@ -1304,8 +1326,12 @@ class ReconcilerMergingMixin:
             origin_evidence.dispatch_country = declaration_facts.countries.dispatch_country.to_evidence_fact()
         if declaration_facts.transport.route_from is not None:
             transport_evidence.route_from = declaration_facts.transport.route_from.to_evidence_fact()
+        elif overwrite_missing:
+            transport_evidence.route_from = None
         if declaration_facts.transport.route_to is not None:
             transport_evidence.route_to = declaration_facts.transport.route_to.to_evidence_fact()
+        elif overwrite_missing:
+            transport_evidence.route_to = None
 
     def _merge_declaration_facts(
         self,
@@ -1445,6 +1471,7 @@ class ReconcilerMergingMixin:
             ]
 
         self._attach_declaration_conflicts(merged, merged.conflicts)
+        promote_measurement_families(merged)
         return merged
 
     @staticmethod
@@ -1465,6 +1492,7 @@ class ReconcilerMergingMixin:
             DocumentType.PACKING_LIST,
             DocumentType.TRANSPORT_DOCUMENT,
             DocumentType.BILL_OF_LADING,
+            DocumentType.SEA_WAYBILL,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
         }
@@ -3297,6 +3325,13 @@ class ReconcilerMergingMixin:
         primary_quantities = self._bundle_quantity_tokens(primary_bundle)
         support_quantities = self._bundle_quantity_tokens(support_bundle)
         shared_quantities = sorted(primary_quantities & support_quantities)
+        quantity_conflict = bool(primary_quantities and support_quantities and not shared_quantities)
+        package_count_conflict = self._package_count_conflict(primary_bundle, support_bundle)
+        transport_conflict = self._transport_identity_conflict(
+            primary_bundle,
+            support_bundle,
+            support_record=support_record,
+        )
         same_parent_bundle = (
             primary_record.source_file_id is not None and primary_record.source_file_id == support_record.source_file_id
         )
@@ -3335,8 +3370,13 @@ class ReconcilerMergingMixin:
             and primary_invoice_identity.get(field) != support_invoice_identity.get(field)
         )
         medium_score = (
-            int(bool(party_overlap)) + int(bool(date_overlap)) + int(bool(shared_goods)) + int(bool(shared_quantities))
+            int(bool(party_overlap))
+            + int(bool(date_overlap))
+            + int(bool(shared_goods))
+            + int(bool(shared_quantities) and not quantity_conflict)
         )
+        if transport_conflict or quantity_conflict or package_count_conflict:
+            medium_score = max(0, medium_score - 1)
         same_invoice_representation = (
             primary_record.document_type == DocumentType.COMMERCIAL_INVOICE
             and support_record.document_type == DocumentType.COMMERCIAL_INVOICE
@@ -3360,8 +3400,14 @@ class ReconcilerMergingMixin:
             evidence.extend(self._link_evidence(support_record, "document_link.shared_item_identifier"))
         if shared_goods:
             reasons.append(f"matching goods terms: {', '.join(shared_goods[:3])}")
-        if shared_quantities:
+        if shared_quantities and not quantity_conflict:
             reasons.append(f"matching quantity/weight: {', '.join(shared_quantities[:3])}")
+        if quantity_conflict:
+            reasons.append("conflicting quantity or mass")
+        if package_count_conflict:
+            reasons.append("conflicting package count")
+        if transport_conflict:
+            reasons.append("conflicting transport mode, route, or vehicle")
         if party_overlap:
             reasons.append("shared party details")
         if date_overlap:
@@ -3452,7 +3498,20 @@ class ReconcilerMergingMixin:
             or same_invoice_representation
             or credit_debit_relation
         )
-        approved = (row_scoped_approval or exact_document_approval) and not product_mismatch
+        packing_like = support_record.document_type in {
+            DocumentType.PACKING_LIST,
+            DocumentType.DELIVERY_NOTE,
+            DocumentType.WEIGHT_CERTIFICATE,
+        }
+        shipment_conflict = shipment_document and (
+            transport_conflict
+            or ((quantity_conflict or package_count_conflict) and not packing_like)
+        )
+        approved = (
+            (row_scoped_approval or exact_document_approval)
+            and not product_mismatch
+            and not (shipment_conflict and not has_shipment_reference)
+        )
         has_ambiguous_signal = bool(
             has_exact_reference
             or exact_covered_line_ids
@@ -3512,6 +3571,10 @@ class ReconcilerMergingMixin:
                 exclusion_reasons.append("same upload is not authoritative transaction evidence")
             if product_mismatch:
                 exclusion_reasons.append("goods description differs from the primary commercial invoice")
+            if shipment_conflict:
+                exclusion_reasons.append(
+                    "transport mode, route, or package mass conflicts with the current shipment"
+                )
         else:
             applicability = DocumentLinkApplicability.UNLINKED
             relation = "uploaded_with_unrelated_primary"
@@ -3527,7 +3590,15 @@ class ReconcilerMergingMixin:
             applicability=applicability,
             has_strong_link=has_exact_reference,
             shared_goods=bool(shared_goods),
-            shared_quantities=bool(shared_quantities),
+            shared_quantities=bool(shared_quantities) and not quantity_conflict,
+            transport_conflict=(
+                transport_conflict
+                if packing_like
+                or DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(support_record)
+                else transport_conflict or quantity_conflict or package_count_conflict
+            ),
+            product_mismatch=product_mismatch,
+            goods_unrelated=bool(primary_goods) and not shared_goods,
         )
         source_id = support_record.document_id or support_record.segment_id
         target_id = primary_record.document_id or primary_record.segment_id
@@ -3797,11 +3868,40 @@ class ReconcilerMergingMixin:
         has_strong_link: bool,
         shared_goods: bool,
         shared_quantities: bool,
+        transport_conflict: bool = False,
+        product_mismatch: bool = False,
+        goods_unrelated: bool = False,
     ) -> DocumentShipmentLinkage:
         """Classify a support document's shipment relationship."""
 
+        packing_like = record.document_type in {
+            DocumentType.PACKING_LIST,
+            DocumentType.DELIVERY_NOTE,
+            DocumentType.WEIGHT_CERTIFICATE,
+        }
+        if packing_like:
+            if product_mismatch and applicability != DocumentLinkApplicability.LINKED:
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            if transport_conflict and applicability != DocumentLinkApplicability.LINKED:
+                if shared_goods and not has_strong_link:
+                    return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+        transport_typed = DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(record)
         if applicability == DocumentLinkApplicability.UNLINKED:
-            return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            # Uploaded together is not enough. An unlinked B/L may still describe
+            # the current consignment when the invoice has no goods to contradict
+            # (complementary packing + B/L). It must not win packet masses when
+            # the invoice already names different goods.
+            if not transport_typed:
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            if product_mismatch or goods_unrelated:
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            if transport_conflict:
+                if shared_goods and not has_strong_link:
+                    return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+            return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
         if record.document_type in {
             DocumentType.CUSTOMS_DECLARATION,
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
@@ -3812,6 +3912,8 @@ class ReconcilerMergingMixin:
         }:
             return DocumentShipmentLinkage.CUSTOMS_HELPER
         if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            if transport_conflict and applicability != DocumentLinkApplicability.LINKED:
+                return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
             return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
         if applicability == DocumentLinkApplicability.LINKED and record.document_type in {
             DocumentType.CERTIFICATE_OF_ORIGIN,
@@ -3819,13 +3921,339 @@ class ReconcilerMergingMixin:
             DocumentType.SUPPLIER_DECLARATION,
         }:
             return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
-        if DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(record):
+        if transport_typed:
+            if transport_conflict:
+                if shared_goods and not has_strong_link:
+                    return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
+                if applicability != DocumentLinkApplicability.LINKED:
+                    return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
             return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
         if shared_goods and not has_strong_link and not shared_quantities:
             return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
         if applicability == DocumentLinkApplicability.NEEDS_REVIEW:
             return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
         return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+
+    def _transport_identity_conflict(
+        self,
+        primary_bundle: DocumentBundle | None,
+        support_bundle: DocumentBundle | None,
+        *,
+        support_record: DocumentRecord,
+    ) -> bool:
+        """Return whether support transport identity conflicts with the primary invoice."""
+
+        primary_family = self._transport_mode_family(primary_bundle)
+        support_family = self._transport_mode_family(
+            support_bundle,
+            document_type=support_record.document_type,
+        )
+        if primary_family and support_family and primary_family != support_family:
+            return True
+        primary_from = self._transport_fact_text(primary_bundle, "route_from")
+        support_from = self._transport_fact_text(support_bundle, "route_from")
+        primary_to = self._transport_fact_text(primary_bundle, "route_to")
+        support_to = self._transport_fact_text(support_bundle, "route_to")
+        if primary_to and support_to and not self._location_tokens_overlap(primary_to, support_to):
+            return True
+        if primary_from and support_from and not self._location_tokens_overlap(primary_from, support_from):
+            return True
+        primary_vehicle = self._transport_fact_text(primary_bundle, "vessel_or_vehicle")
+        support_vehicle = self._transport_fact_text(support_bundle, "vessel_or_vehicle")
+        if (
+            primary_family
+            and support_family
+            and primary_family != support_family
+            and primary_vehicle
+            and support_vehicle
+            and not self._location_tokens_overlap(primary_vehicle, support_vehicle)
+        ):
+            return True
+        return False
+
+    def _transport_mode_family(
+        self,
+        bundle: DocumentBundle | None,
+        *,
+        document_type: DocumentType | None = None,
+    ) -> str | None:
+        """Return sea/road/air/rail family from facts, type, or route wording."""
+
+        if document_type in {
+            DocumentType.BILL_OF_LADING,
+            DocumentType.SEA_WAYBILL,
+        }:
+            return "sea"
+        if document_type in {DocumentType.CMR, DocumentType.RAIL_WAYBILL}:
+            return "road" if document_type is DocumentType.CMR else "rail"
+        if document_type is DocumentType.AIR_WAYBILL:
+            return "air"
+        texts: list[str] = []
+        if bundle is not None:
+            for field_name in ("mode", "vessel_or_vehicle", "route_from", "route_to"):
+                value = self._transport_fact_text(bundle, field_name)
+                if value:
+                    texts.append(value)
+            for fact in bundle.declaration_facts.incoterms.facts():
+                texts.append(str(fact.value or ""))
+        blob = " ".join(texts).casefold()
+        if any(
+            token in blob
+            for token in (
+                "port of loading",
+                "port of discharge",
+                "vessel",
+                "ocean",
+                "sea",
+                "bill of lading",
+            )
+        ):
+            return "sea"
+        if any(token in blob for token in ("air waybill", "airport", "flight")):
+            return "air"
+        if any(token in blob for token in ("rail", "wagon")):
+            return "rail"
+        if any(token in blob for token in ("cmr", "truck", "road", "lkw", "dap", "ddp", "exw")):
+            return "road"
+        mode = self._transport_fact_text(bundle, "mode")
+        if not mode:
+            return None
+        lowered = mode.casefold()
+        if any(token in lowered for token in ("sea", "ocean", "vessel")):
+            return "sea"
+        if any(token in lowered for token in ("air",)):
+            return "air"
+        if any(token in lowered for token in ("rail",)):
+            return "rail"
+        if any(token in lowered for token in ("road", "truck", "lkw")):
+            return "road"
+        return None
+
+    @staticmethod
+    def _transport_fact_text(bundle: DocumentBundle | None, field_name: str) -> str:
+        """Return a transport declaration fact as plain text."""
+
+        if bundle is None:
+            return ""
+        fact = getattr(bundle.declaration_facts.transport, field_name, None)
+        if fact is None or fact.value in (None, ""):
+            return ""
+        return str(fact.value)
+
+    @staticmethod
+    def _location_tokens_overlap(left: str, right: str) -> bool:
+        """Return whether two location/identity strings share a significant token."""
+
+        def tokens(value: str) -> set[str]:
+            return {
+                token
+                for token in re.findall(r"[a-z0-9]{3,}", value.casefold())
+                if token not in {"the", "and", "port", "from", "via"}
+            }
+
+        left_tokens = tokens(left)
+        right_tokens = tokens(right)
+        return bool(left_tokens and right_tokens and left_tokens & right_tokens)
+
+    def _package_count_conflict(
+        self,
+        primary_bundle: DocumentBundle | None,
+        support_bundle: DocumentBundle | None,
+    ) -> bool:
+        """Return whether package counts exist on both sides and disagree."""
+
+        primary_count = self._package_count_value(primary_bundle)
+        support_count = self._package_count_value(support_bundle)
+        if primary_count is None or support_count is None:
+            return False
+        return primary_count != support_count
+
+    def _package_count_value(self, bundle: DocumentBundle | None) -> int | None:
+        """Return a parsed package count from declaration facts when present."""
+
+        if bundle is None or bundle.declaration_facts.packages.package_count is None:
+            return None
+        raw = str(bundle.declaration_facts.packages.package_count.value or "")
+        match = re.search(r"\d+", raw.replace(" ", "").replace(",", "").replace(".", ""))
+        if match is None:
+            return None
+        try:
+            return int(match.group(0))
+        except ValueError:
+            return None
+
+    def _scrub_non_current_shipment_declaration_facts(
+        self,
+        declaration_facts: DeclarationFactBundle,
+        records: Sequence[DocumentRecord],
+        primary_record: DocumentRecord | None,
+        entity_links: Sequence[EntityGraphLink],
+    ) -> None:
+        """Demote selected packet logistics/value facts from unlinked sources."""
+
+        if primary_record is None:
+            return
+        authorized = self._current_shipment_source_keys(
+            records,
+            primary_record,
+            entity_links,
+        )
+        if not authorized:
+            return
+        gated_groups = (
+            (
+                declaration_facts.packages,
+                ("net_weight", "gross_weight", "package_count"),
+            ),
+            (
+                declaration_facts.invoice,
+                ("total_amount", "goods_value"),
+            ),
+            (
+                declaration_facts.transport,
+                ("mode", "vessel_or_vehicle", "route_from", "route_to"),
+            ),
+        )
+        for group, field_names in gated_groups:
+            for field_name in field_names:
+                self._demote_unauthorized_selected_fact(
+                    declaration_facts,
+                    group,
+                    field_name,
+                    authorized,
+                )
+        for row in declaration_facts.packages.rows:
+            if not self._package_row_from_authorized_source(row, authorized):
+                if not any(existing.row_id == row.row_id for existing in declaration_facts.packages.review_only_rows):
+                    declaration_facts.packages.review_only_rows.append(row.model_copy(deep=True))
+        declaration_facts.packages.rows = [
+            row
+            for row in declaration_facts.packages.rows
+            if self._package_row_from_authorized_source(row, authorized)
+        ]
+
+    def _demote_unauthorized_selected_fact(
+        self,
+        declaration_facts: DeclarationFactBundle,
+        group: object,
+        field_name: str,
+        authorized: set[str],
+    ) -> None:
+        """Move an unauthorized selected fact to alternatives and try a replacement."""
+
+        expected_key = {
+            "net_weight": "package.net_weight",
+            "gross_weight": "package.gross_weight",
+            "package_count": "package.package_count",
+            "total_amount": "invoice.total_amount",
+            "goods_value": "invoice.goods_value",
+            "mode": "transport.mode",
+            "vessel_or_vehicle": "transport.vessel_or_vehicle",
+            "route_from": "transport.route_from",
+            "route_to": "transport.route_to",
+        }[field_name]
+        fact = getattr(group, field_name, None)
+        if not isinstance(fact, DeclarationFact):
+            return
+        if self._fact_has_authorized_source(fact, authorized):
+            return
+        if isinstance(fact, DeclarationFact) and not any(
+            self._declaration_fact_dedup_key(existing) == self._declaration_fact_dedup_key(fact)
+            for existing in declaration_facts.alternatives
+        ):
+            declaration_facts.alternatives.append(fact.model_copy(deep=True))
+        replacement = next(
+            (
+                alternative
+                for alternative in declaration_facts.alternatives
+                if alternative.key == (fact.key if isinstance(fact, DeclarationFact) else expected_key)
+                and self._fact_has_authorized_source(alternative, authorized)
+            ),
+            None,
+        )
+        setattr(
+            group,
+            field_name,
+            replacement.model_copy(deep=True) if replacement is not None else None,
+        )
+
+    def _current_shipment_source_keys(
+        self,
+        records: Sequence[DocumentRecord],
+        primary_record: DocumentRecord,
+        entity_links: Sequence[EntityGraphLink],
+    ) -> set[str]:
+        """Return filenames and stable IDs allowed to set packet logistics/value."""
+
+        link_by_id = {
+            link.source_entity_id: link.shipment_linkage
+            for link in entity_links
+            if link.source_entity_id
+        }
+        authorized: set[str] = set()
+        primary_id = primary_record.document_id or primary_record.segment_id
+        current_linkages = {item.value for item in CURRENT_SHIPMENT_LINKAGES}
+        for record in records:
+            record_id = record.document_id or record.segment_id
+            keys = {
+                item
+                for item in (
+                    record.filename,
+                    record.parent_filename,
+                    record_id,
+                )
+                if item
+            }
+            is_primary = record is primary_record or (
+                bool(primary_id) and record_id == primary_id
+            ) or record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            if is_primary:
+                authorized.update(keys)
+                continue
+            linkage = link_by_id.get(record_id or "", "")
+            if linkage in current_linkages:
+                authorized.update(keys)
+        return authorized
+
+    @staticmethod
+    def _fact_source_keys(fact: DeclarationFact) -> set[str]:
+        """Return filename and stable identity keys for one fact."""
+
+        keys: set[str] = set()
+        for anchor in fact.anchors:
+            keys.update(
+                item
+                for item in (
+                    anchor.source_document_id,
+                    anchor.source_segment_id,
+                    anchor.source_document,
+                )
+                if item
+            )
+        return keys
+
+    @classmethod
+    def _fact_has_authorized_source(
+        cls,
+        fact: DeclarationFact,
+        authorized: set[str],
+    ) -> bool:
+        """Return whether a fact is anchored to a current-shipment source."""
+
+        return bool(cls._fact_source_keys(fact) & authorized)
+
+    @classmethod
+    def _package_row_from_authorized_source(
+        cls,
+        row: PackageContainerRow,
+        authorized: set[str],
+    ) -> bool:
+        """Return whether a package row is evidenced by an authorized source."""
+
+        facts = row.facts()
+        if not facts:
+            return False
+        return cls._fact_has_authorized_source(facts[0], authorized)
 
     def _evidence_uses_for_document(
         self,

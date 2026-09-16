@@ -903,7 +903,6 @@ def test_last_relevant_queue_action_requires_explicit_packet_approval(
     saves: list[int] = []
     scheduled: list[tuple[str, str, str]] = []
     monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
-    monkeypatch.setattr(main, "build_material_approval_gate", lambda _job: gate)
     monkeypatch.setattr(review_route, "build_material_approval_gate", lambda _job: gate)
     monkeypatch.setattr(
         main.batch_processor,

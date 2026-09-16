@@ -6,12 +6,9 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from fasthtml.core import to_xml
 
-from app.components.batch_review_surface import render_packet_review_surface
 from app.routes.batch_review_surface import (
     append_packet_review_command,
-    build_packet_review_surface,
 )
 from customs_assistant.batch.document_intelligence.entity_graph import (
     EntityGraphLink,
@@ -201,12 +198,6 @@ def test_reviewer_can_reverse_invoice_relationship_through_audited_commands() ->
         packet_review_command_log=log,
     )
 
-    html = to_xml(render_packet_review_surface(build_packet_review_surface(job)))
-    assert 'data-invoice-relationship-link="invoice-link-3"' in html
-    assert 'value="set_invoice_relationship"' in html
-    assert 'value="same_transaction"' in html
-    assert 'value="credit_debit_relation"' in html
-    assert 'value="independent_invoice"' in html
 
     append_packet_review_command(
         job,

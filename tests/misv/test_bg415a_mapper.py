@@ -88,6 +88,28 @@ def test_bg415a_mapper_maps_thousands_separated_decimals() -> None:
     assert result.declaration.dechea.total_gross_mass_kg == Decimal("1250.000")
 
 
+def test_bg415a_mapper_omits_mixed_currency_invoice_total_with_warning() -> None:
+    """Known per-line values remain draftable without inventing a common total."""
+
+    lines = _synthetic_lines()
+    lines[1] = lines[1].model_copy(update={"currency": "USD"})
+
+    result = map_batch_to_bg415a_draft_declaration(
+        metadata_profile=_metadata_profile(),
+        lines=lines,
+        context=_synthetic_context(),
+    )
+
+    assert result.declaration is not None
+    assert not result.blocking_issues
+    assert result.declaration.dechea.total_amount_invoiced is None
+    assert any(
+        issue.issue_id == "bg415a_mapper_invoice_total_unavailable"
+        and issue.severity == "warning"
+        for issue in result.issues
+    )
+
+
 def test_bg415a_mapper_blocks_ambiguous_comma_decimal_values() -> None:
     """Ambiguous comma-only numbers should block instead of being misread."""
 

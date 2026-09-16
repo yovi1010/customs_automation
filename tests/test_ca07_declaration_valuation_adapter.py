@@ -91,6 +91,29 @@ def test_exw_unsplit_freight_maps_to_shipment_with_review_note() -> None:
     assert any("full freight total applied" in note for note in shipment.notes)
 
 
+def test_goods_transaction_currency_prefers_commercial_invoice_over_service_invoice() -> None:
+    """Valuation uses the commercial-invoice currency, not a service-invoice BGN amount."""
+
+    bundle = _bundle(currency="EUR", incoterm="DAP", named_place="Sofia")
+    bundle.declaration_facts.currencies.transaction_currency = _fact(
+        "currency.transaction_currency",
+        "BGN",
+        source_document="custom_import_inv.pdf",
+        source_type=DocumentType.SERVICE_INVOICE,
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact("currency.transaction_currency", "EUR")
+    )
+
+    shipment = declaration_valuation_shipment_input_from_bundle(
+        bundle,
+        fallback_shipment_id="ca07-goods-currency",
+    )
+
+    assert shipment.currency == "EUR"
+    assert shipment.declaration_currency == "EUR"
+
+
 @pytest.mark.asyncio
 async def test_unsplit_freight_assumption_reaches_line_valuation_input() -> None:
     """Unsplit freight assumptions must remain visible in valuation review."""

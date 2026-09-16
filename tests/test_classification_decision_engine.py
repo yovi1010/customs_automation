@@ -22,6 +22,60 @@ def _candidate(code: str, description: str) -> ClassificationCandidate:
     return ClassificationCandidate(taric_code=code, description=description)
 
 
+@pytest.mark.asyncio
+async def test_additional_digits_reject_non_descendant_lookup_rows() -> None:
+    classifier = object.__new__(TARICClassifier)
+    classifier._children_cache = {}
+    classifier.duty_service = SimpleNamespace(get_valid_children=AsyncMock(return_value=[
+        ("3923900000", "Packaging containers"),
+    ]))
+    result = ClassificationResult(
+        taric_code="2809200000", taric_code_formatted="2809.20.00.00",
+        description="Synthetic chemical", confidence=ConfidenceLevel.HIGH,
+        confidence_reasoning="Source identity", reasoning="Source-backed recommendation", legal_notes_used=[],
+    )
+    await classifier._resolve_additional_digits(Item(description="Synthetic chemical 85%"), result)
+    assert result.taric_code == "2809200000"
+    assert result.needs_clarification
+    assert "Additional-digit validation corrected" not in result.reasoning
+
+
+@pytest.mark.asyncio
+async def test_pipeline_does_not_promote_rejected_cross_heading_alternative(monkeypatch) -> None:
+    """Lexical ranking cannot revive a model-rejected product heading."""
+    classifier = object.__new__(TARICClassifier)
+    classifier.decision_engine = ClassificationDecisionEngine()
+    classifier._enumerate_deterministic_candidates = AsyncMock(return_value=[
+        _candidate("2809200000", "Phosphoric acid and polyphosphoric acids"),
+        _candidate("2106909285", "Other food preparations"),
+    ])
+    classifier.decision_engine.evaluate = MagicMock(return_value=CandidateSelectionDecision(
+        selected_code="2106909285", rule_notes=["Higher lexical score"],
+    ))
+    monkeypatch.setattr("customs_assistant.classification.classifier.get_config", lambda: SimpleNamespace(
+        classification_deterministic_candidate_pipeline_enabled=True,
+        classification_max_candidate_children=50,
+        classification_confidence_gate_enabled=True,
+    ))
+    result = ClassificationResult(
+        taric_code="2809200000", taric_code_formatted="2809.20.00.00",
+        description="Phosphoric acid", confidence=ConfidenceLevel.HIGH,
+        confidence_reasoning="Chemical identity", reasoning="Classified as an inorganic acid.",
+        legal_notes_used=[], alternatives=[Alternative(
+            code="2106909285", description="Other food preparations",
+            reason_rejected="Food grade does not make this a food preparation.",
+        )],
+    )
+    updated = await classifier._apply_deterministic_candidate_pipeline(
+        Item(description="PHOSPHORIC ACID 85% FOOD GRADE"), result,
+    )
+    assert updated.taric_code == "2809200000"
+    assert updated.needs_clarification and updated.requires_final_confirmation
+    assert updated.reasoning == "Classified as an inorganic acid."
+    assert updated.candidate_validation_summary["proposed_code"] == "2106909285"
+    assert updated.candidate_validation_summary["original_code"] == "2809200000"
+
+
 def _evaluate(
     description: str,
     candidates: list[ClassificationCandidate],

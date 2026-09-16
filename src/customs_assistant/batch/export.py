@@ -413,8 +413,10 @@ def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Agreement": item.preference_agreement or "",
             "Invoice Value": item.invoice_value,
             "Currency": item.currency,
-            "Duty Rate (%)": item.duty_rate,
-            "Duty Amount": item.duty_amount,
+            "Duty Rate (%)": None if item.duty_review_reason else item.duty_rate,
+            "Duty Amount": None if item.duty_review_reason else item.duty_amount,
+            "Candidate Duty Rate (%)": item.candidate_duty_rate,
+            "Duty Review Reason": item.duty_review_reason,
             "Duty Amount Override": item.duty_amount_override,
             "Customs Value": item.customs_value,
             "Legal Notes": "; ".join(item.legal_notes) if item.legal_notes else "",
@@ -464,6 +466,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Classification Model Provider": item.classification_model_provider or "",
             "Classification Model ID": item.classification_model_id or "",
             "Classification Prompt SHA": item.classification_prompt_sha or "",
+            "Classification Context SHA": item.classification_context_sha or "",
             "Classification TARIC Version": item.classification_taric_version or "",
             "Classification Decided At": item.classification_decided_at,
             "Classification Correlation ID": item.classification_correlation_id or "",
@@ -546,7 +549,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
 
 
 _CURRENCY_COLUMNS = {"Invoice Value", "Duty Amount", "Duty Amount Override", "Customs Value"}
-_PERCENT_COLUMNS = {"Duty Rate (%)"}
+_PERCENT_COLUMNS = {"Duty Rate (%)", "Candidate Duty Rate (%)"}
 _DATE_COLUMNS = {
     "Reviewed At",
     "Regulatory Reviewed At",
@@ -558,7 +561,8 @@ _DATE_COLUMNS = {
 _ITEMS_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "TARIC Description",
     "Confidence", "Origin Country", "Preference Eligible", "Agreement",
-    "Invoice Value", "Currency", "Duty Rate (%)", "Duty Amount", "Duty Amount Override", "Customs Value",
+    "Invoice Value", "Currency", "Duty Rate (%)", "Candidate Duty Rate (%)", "Duty Review Reason",
+    "Duty Amount", "Duty Amount Override", "Customs Value",
     "Legal Notes", "Required Documents", "Extraction Confidence", "Source Provenance",
     "Filing Readiness Status", "Filing Readiness Finality", "Filing Declaration Ready",
     "Filing Blockers", "Filing Required Evidence", "Status", "Error Message",
@@ -573,7 +577,7 @@ _AUDIT_HEADER_ORDER = [
     "Valuation Method", "Valuation Confidence",
     "Classification Reasoning", "Confidence Reasoning", "Origin Reasoning",
     "Classification Decision ID", "Classification Model Provider",
-    "Classification Model ID", "Classification Prompt SHA",
+    "Classification Model ID", "Classification Prompt SHA", "Classification Context SHA",
     "Classification TARIC Version", "Classification Decided At",
     "Classification Correlation ID", "Origin Decision ID",
     "Origin Model Provider", "Origin Model ID", "Origin Prompt SHA",

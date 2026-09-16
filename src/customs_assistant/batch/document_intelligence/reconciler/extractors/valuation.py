@@ -28,6 +28,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
     GoodsLineCandidate,
     InsuranceAmountSemanticLevel,
+    InsuranceCoverageStatus,
     InsuranceEvidence,
     InsuranceMonetaryFact,
     TransportEvidence,
@@ -114,7 +115,7 @@ class ValuationExtractorMixin:
     )
     _AMOUNT_WORDS_CURRENCY_ARTIFACT_RE = re.compile(
         r"\b(?:amount\s+only|amount\s+in\s+words|say(?:s)?|словом)\b"
-        r".*[A-Za-zА-Яа-я]{4,}(?:usdollars?|us\s*dollars?|eur|euros?|"
+        r".*[A-Za-zА-Яа-я]{3,}\s*(?:usdollars?|us\s*dollars?|eur|euros?|"
         r"euro|gbp|pounds?|bgn|leva?)\s*%?\s*20\b",
         flags=re.IGNORECASE,
     )
@@ -125,6 +126,16 @@ class ValuationExtractorMixin:
     )
     _INSURANCE_PREMIUM_LABEL_RE = re.compile(
         r"\b(?:insurance\s+(?:premium|cost)|premium|cost\s+of\s+insurance)\b",
+        flags=re.IGNORECASE,
+    )
+    _NOT_INSURED_RE = re.compile(
+        r"не\s+е\s+застрахована|"
+        r"\b(?:is\s+)?not\s+insured\b|"
+        r"\bno\s+insurance\b",
+        flags=re.IGNORECASE,
+    )
+    _LIABILITY_LIMIT_RE = re.compile(
+        r"\b(?:maximum\s+liability|liability\s+limit|policy\s+limit)\b",
         flags=re.IGNORECASE,
     )
     _INSURANCE_REFERENCE_PATTERNS = {
@@ -154,9 +165,14 @@ class ValuationExtractorMixin:
         if document_type is not DocumentType.INSURANCE_CERTIFICATE:
             return None
         evidence = InsuranceEvidence()
+        if self._NOT_INSURED_RE.search(normalized_text):
+            evidence.coverage_status = InsuranceCoverageStatus.NOT_INSURED
+            return evidence
         for line_number, raw_line in enumerate(normalized_text.splitlines(), 1):
             line = raw_line.strip()
             if not line:
+                continue
+            if self._LIABILITY_LIMIT_RE.search(line):
                 continue
             amount_text = self._amount_text_from_line(line)
             if amount_text and self._INSURED_VALUE_LABEL_RE.search(line):
@@ -272,7 +288,9 @@ class ValuationExtractorMixin:
                         source_type=source_type,
                         confidence_key="insurance_context",
                     )
-        return evidence if evidence.facts() else None
+        if evidence.insured_value is not None:
+            evidence.coverage_status = InsuranceCoverageStatus.COVERED
+        return evidence if evidence.facts() or evidence.coverage_status is not InsuranceCoverageStatus.UNKNOWN else None
 
     def _insurance_monetary_fact(
         self,
@@ -360,6 +378,8 @@ class ValuationExtractorMixin:
         freight_aliases = group_aliases(applied_language_codes, "freight_signals")
         total_aliases = group_aliases(applied_language_codes, "total_labels")
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
+            if re.search(r"\b(?:cancell?ation|cancelled|canceled|penalt(?:y|ies)|if\s+cancel)\b", line, re.IGNORECASE):
+                continue
             is_freight_line = self._line_has_any_label(line, freight_aliases)
             is_freight_total_line = (
                 document_type == DocumentType.FREIGHT_INVOICE
@@ -439,12 +459,14 @@ class ValuationExtractorMixin:
                 normalized = normalized.replace(",", "")
         elif "," in normalized:
             decimal_part = normalized.rsplit(",", 1)[-1]
-            normalized = normalized.replace(",", ".") if len(decimal_part) == 2 else normalized.replace(",", "")
+            integer_part = normalized.split(",", 1)[0].lstrip("+-")
+            is_decimal = len(decimal_part) != 3 or integer_part == "0"
+            normalized = normalized.replace(",", ".") if is_decimal else normalized.replace(",", "")
         elif normalized.count(".") > 1:
             normalized = normalized.replace(".", "")
         elif "." in normalized:
             integer_part, decimal_part = normalized.rsplit(".", 1)
-            if len(decimal_part) == 3 and 1 <= len(integer_part.lstrip("+-")) <= 3:
+            if len(decimal_part) == 3 and integer_part.lstrip("+-") != "0" and 1 <= len(integer_part.lstrip("+-")) <= 3:
                 normalized = normalized.replace(".", "")
 
         try:
@@ -545,7 +567,9 @@ class ValuationExtractorMixin:
         window = line[start:end]
         if self._MEASUREMENT_CONTEXT_RE.search(window):
             return True
-        return currency in {"KG", "KGM"}
+        if self._EXPLICIT_CURRENCY_LABEL_RE.search(window):
+            return False
+        return currency in {"KG", "KGS", "KGM"}
 
     @classmethod
     def _amount_span_is_slash_ratio(cls, text: str, start: int, end: int) -> bool:

@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Чернова — редизайн (мокъп)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --nav: #1E293B;
+      --canvas: #F8FAFC;
+      --surface: #FFFFFF;
+      --border: #E2E8F0;
+      --ink: #0F172A;
+      --body: #334155;
+      --muted: #64748B;
+      --action: #2563EB;
+      --action-hover: #1D4ED8;
+      --action-visited: #1E40AF;
+      --ok-bg: #DCFCE7;
+      --ok-ink: #166534;
+      --warn-bg: #FEF9C3;
+      --warn-ink: #854D0E;
+      --err-bg: #FEE2E2;
+      --err-ink: #991B1B;
+      --info-bg: #EFF6FF;
+      --slate-50: #F8FAFC;
+      --sheet: 420px;
+      --proto-h: 44px;
+      --page: 100%;
+      --gutter: 24px;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; height: 100%; }
+    body {
+      font: 14px/1.5 Inter, "Segoe UI", Roboto, sans-serif;
+      color: var(--body);
+      background: var(--canvas);
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    button, input, select { font: inherit; }
+    button:focus-visible, input:focus-visible, select:focus-visible, .cell-chip:focus-visible, .strip-col:focus-visible {
+      outline: 2px solid var(--action);
+      outline-offset: 1px;
+    }
+    .mono { font-family: "JetBrains Mono", "SF Mono", monospace; font-variant-numeric: tabular-nums; }
+
+    .proto {
+      background: var(--nav);
+      color: #CBD5E1;
+      padding: 8px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: nowrap;
+      font-size: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 2000;
+      min-height: var(--proto-h);
+      border-bottom: 1px solid #334155;
+    }
+    .proto b { color: #fff; font-weight: 600; white-space: nowrap; }
+    .proto-hint { color: #94A3B8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .proto-paths { display: flex; gap: 6px; flex-wrap: nowrap; margin-left: auto; flex-shrink: 0; }
+    .proto-paths .chip { flex-shrink: 0; }
+    .chip {
+      border: 1px solid #334155;
+      background: transparent;
+      color: #E2E8F0;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .chip.is-on { background: #1E3A8A; border-color: var(--action); color: #fff; }
+
+    .nav {
+      background: var(--nav);
+      color: #F8FAFC;
+    }
+    .nav .page {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      min-height: 56px;
+    }
+    .brand { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; white-space: nowrap; }
+    .nav-meta { color: #94A3B8; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .env { background: #854D0E; color: #FEF9C3; border-radius: 4px; padding: 2px 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; white-space: nowrap; }
+    .nav-pill {
+      margin-left: auto;
+      background: #334155;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      color: #E2E8F0;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .page {
+      width: 100%;
+      max-width: var(--page);
+      margin: 0 auto;
+      padding-left: var(--gutter);
+      padding-right: var(--gutter);
+    }
+    .stepper {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 16px 0;
+    }
+    .stepper .page {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .step { display: flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 500; font-size: 13px; }
+    .step-num {
+      width: 22px; height: 22px; border-radius: 999px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700;
+      border: 1px solid var(--border);
+    }
+    .step.is-active { color: var(--ink); }
+    .step.is-active .step-num { background: var(--action); color: #fff; border-color: var(--action); }
+    .step.is-done { color: var(--ok-ink); }
+    .step.is-done .step-num { background: var(--ok-bg); border-color: #86EFAC; color: var(--ok-ink); }
+    .step-line { flex: 1; height: 1px; background: var(--border); min-width: 16px; }
+
+    .stage { width: 100%; max-width: var(--page); margin: 0 auto; padding: 24px var(--gutter) 32px; }
+    .stage.is-wide { max-width: var(--page); }
+    h1 { font-size: 24px; line-height: 1.2; font-weight: 700; color: var(--ink); margin: 0 0 4px; letter-spacing: -0.02em; }
+    h2 { font-size: 16px; font-weight: 600; color: var(--ink); margin: 0; letter-spacing: -0.01em; }
+    .legal { margin: 0 0 16px; font-size: 12px; color: var(--muted); }
+    .label { font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .muted { color: var(--muted); }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 1px 2px 0 rgba(0,0,0,.05);
+    }
+    .pad { padding: 16px; }
+
+    .btn {
+      border: 0; border-radius: 6px; padding: 8px 14px;
+      font-weight: 600; cursor: pointer;
+    }
+    .btn-primary { background: var(--action); color: #fff; }
+    .btn-primary:hover { background: var(--action-hover); }
+    .btn-secondary { background: var(--surface); color: var(--ink); border: 1px solid var(--border); padding: 7px 14px; }
+    .btn-ghost { background: transparent; color: var(--action); }
+    .btn-block { width: 100%; }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      border-radius: 999px; padding: 2px 8px;
+      font-size: 12px; font-weight: 600; white-space: nowrap;
+    }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .badge-err { background: var(--err-bg); color: var(--err-ink); }
+    .badge-info { background: var(--info-bg); color: var(--action); }
+    .badge-muted { background: #F1F5F9; color: var(--muted); }
+
+    .banner {
+      border-radius: 8px; padding: 12px 16px; margin-bottom: 16px;
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    }
+    .banner-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .banner-ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .banner .grow { flex: 0 1 52ch; min-width: 0; }
+    .banner-action {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 auto;
+    }
+    .banner-action .field { width: 160px; }
+
+    .strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0;
+    }
+    button.strip-col {
+      display: block;
+      width: 100%;
+      text-align: left;
+      font: inherit;
+      color: inherit;
+      background: transparent;
+      cursor: pointer;
+    }
+    .strip-col { padding: 16px 20px; border-right: 1px solid var(--border); min-width: 0; }
+    .strip-col:last-child { border-right: 0; }
+    .strip-col:hover { background: var(--info-bg); }
+    .strip-col.is-open { background: var(--info-bg); box-shadow: inset 0 0 0 1px var(--action); }
+    .strip-col.is-dirty { box-shadow: inset 3px 0 0 #CA8A04; }
+    .strip-col.is-open.is-dirty { box-shadow: inset 3px 0 0 #CA8A04, inset 0 0 0 1px var(--action); }
+    .strip-col .label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .strip-col .label::after { content: "›"; color: var(--muted); font-size: 14px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+    .strip-col.is-open .label::after { color: var(--action); }
+    .strip-line { color: var(--ink); font-weight: 600; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .strip-sub { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .strip-sub .badge { vertical-align: middle; }
+
+    input.field, select.field {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      color: var(--ink);
+      background: #fff;
+    }
+    input.field.is-block {
+      border-color: #FECACA;
+      background: #fff;
+    }
+
+    table.data { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    table.data th {
+      text-align: left; font-size: 12px; font-weight: 600; color: var(--muted);
+      background: var(--slate-50); padding: 10px 10px; border-bottom: 1px solid var(--border);
+    }
+    table.data td {
+      padding: 8px 10px; border-bottom: 1px solid var(--border);
+      vertical-align: middle; height: 64px; min-width: 0;
+    }
+    table.data th.num, table.data td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      padding-left: 8px;
+      padding-right: 10px;
+    }
+    table.data col.col-row { width: 3%; }
+    table.data col.col-desc { width: 19%; }
+    table.data col.col-qty { width: 7%; }
+    table.data col.col-kg { width: 9%; }
+    table.data col.col-chip { width: 13.25%; }
+    .cell-in {
+      width: 100%;
+      max-width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 6px;
+      padding: 6px 8px;
+      color: var(--ink);
+      min-width: 0;
+    }
+    .cell-in:hover { border-color: var(--border); background: #fff; }
+    .cell-in:focus {
+      border-color: var(--action);
+      background: #fff;
+      outline: 2px solid var(--action);
+      outline-offset: 1px;
+    }
+    .cell-in.is-dirty { border-color: #FDE68A; background: var(--warn-bg); }
+    .cell-in-num {
+      text-align: right;
+      font-family: "JetBrains Mono", "SF Mono", monospace;
+      font-variant-numeric: tabular-nums;
+      padding-left: 4px;
+      padding-right: 6px;
+    }
+
+    .cell-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 1px;
+      border: 1px solid var(--border);
+      background: #fff;
+      border-radius: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+      color: var(--ink);
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+    }
+    .cell-chip:hover { border-color: #93C5FD; background: var(--info-bg); }
+    .cell-chip.is-open { border-color: var(--action); background: var(--info-bg); }
+    .cell-chip.is-seen .chip-code { color: var(--action-visited); }
+    .chip-code {
+      font-family: "JetBrains Mono", "SF Mono", monospace;
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--action);
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .chip-meta { font-size: 11px; color: var(--muted); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+    .cell-chip.is-warn { border-color: #FDE68A; background: var(--warn-bg); }
+    .cell-chip.is-warn .chip-code { color: var(--warn-ink); font-family: Inter, sans-serif; font-weight: 600; }
+
+    .footer {
+      position: sticky; bottom: 0;
+      background: #fff; border-top: 1px solid var(--border);
+      padding: 12px 0;
+      margin-top: auto;
+    }
+    .footer .page {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .footer-note { font-size: 12px; color: var(--muted); min-width: 0; }
+    .footer-actions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+
+    .scrim {
+      display: none;
+      position: fixed; top: var(--proto-h); right: 0; bottom: 0; left: 0;
+      background: rgba(15, 23, 42, 0.28);
+      z-index: 1040;
+    }
+    .scrim.is-on { display: block; }
+
+    .pop-origin {
+      position: fixed;
+      width: 8px;
+      height: 8px;
+      margin: -4px 0 0 -4px;
+      border-radius: 999px;
+      background: var(--action);
+      z-index: 1048;
+      pointer-events: none;
+      opacity: 0;
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.18);
+    }
+    .pop-origin.is-on { opacity: 1; }
+
+    .sheet {
+      position: fixed;
+      left: 50%;
+      top: calc(var(--proto-h) + (100vh - var(--proto-h)) / 2);
+      width: min(480px, calc(100vw - 48px));
+      max-height: min(720px, calc(100vh - var(--proto-h) - 32px));
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: none;
+      flex-direction: column;
+      z-index: 1050;
+      box-shadow: 0 10px 15px -3px rgba(0,0,0,.1);
+      transform: translate(-50%, -50%);
+      transform-origin: center center;
+    }
+    .sheet.is-open { display: flex; }
+    .sheet-h { padding: 24px 24px 16px; border-bottom: 1px solid var(--border); }
+    .sheet-b { padding: 16px 24px; overflow: auto; flex: 1; min-height: 0; }
+    .sheet-f { padding: 16px 24px; border-top: 1px solid var(--border); display: flex; gap: 8px; }
+    .sheet-f .btn { flex: 1; }
+    .sheet-top { display: flex; align-items: center; gap: 8px; }
+    .sheet-x { margin-left: auto; background: none; border: 0; color: var(--action); font-size: 18px; cursor: pointer; padding: 4px 8px; }
+    .stat { font-size: 22px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; margin: 8px 0 4px; }
+    .preview { color: var(--body); margin: 0 0 16px; }
+    .sheet-field { margin-bottom: 16px; }
+    .sheet-field .label { display: block; margin-bottom: 6px; }
+    .sheet-field .form-hint { margin-top: 4px; }
+    .sheet-pair { display: grid; grid-template-columns: 1fr 88px; gap: 8px; }
+
+    .why { margin: 0; padding: 0 0 0 18px; }
+    .why li { margin: 0 0 8px; }
+    .why li:last-child { margin-bottom: 0; }
+
+    .acc { border-top: 1px solid var(--border); }
+    .acc > summary {
+      list-style: none;
+      font-size: 12px; font-weight: 500; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.04em;
+      padding: 12px 0; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .acc > summary::-webkit-details-marker { display: none; }
+    .acc > summary::after { content: "›"; color: var(--muted); font-size: 16px; }
+    .acc[open] > summary::after { content: "⌄"; }
+    .acc-body { padding: 0 0 16px; }
+
+    .alt {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      gap: 8px 12px;
+      align-items: start;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .alt:last-child { border-bottom: 0; }
+    .alt .code { font-size: 12px; font-weight: 600; color: var(--ink); }
+    .alt .name { font-size: 13px; color: var(--body); }
+    .alt .reason { font-size: 12px; color: var(--muted); grid-column: 2 / 3; }
+
+    .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+    .fact { background: var(--slate-50); border-radius: 6px; padding: 10px 12px; }
+    .fact b { display: block; color: var(--ink); font-size: 14px; margin-top: 2px; }
+
+    .ledger { margin: 8px 0 16px; font-variant-numeric: tabular-nums; }
+    .ledger-row { display: grid; grid-template-columns: 1fr auto; gap: 16px; padding: 6px 0; }
+    .ledger-row span:last-child { font-family: "JetBrains Mono", "SF Mono", monospace; color: var(--ink); }
+    .ledger-row.is-total { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 10px; font-weight: 600; color: var(--ink); }
+    .op { color: var(--muted); margin-right: 8px; }
+
+    .hidden { display: none !important; }
+    .view { display: none; }
+    .view.is-on {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .view.is-on .stage { flex: 1 1 auto; display: flex; flex-direction: column; }
+    .table-card { overflow-x: auto; overflow-y: visible; flex: 1 1 auto; min-height: 160px; }
+
+    .form-row {
+      display: grid;
+      grid-template-columns: minmax(160px, 220px) minmax(0, 560px) max-content;
+      justify-content: start;
+      gap: 16px;
+      align-items: center;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .form-row:last-child { border-bottom: 0; }
+    .form-name { font-weight: 600; color: var(--ink); }
+    .form-hint { font-size: 12px; color: var(--muted); }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tabs .chip {
+      color: var(--body);
+      border-color: var(--border);
+      background: #fff;
+    }
+    .tabs .chip.is-on {
+      background: #1E3A8A;
+      border-color: var(--action);
+      color: #fff;
+    }
+    .xml-path { font-size: 11px; color: var(--muted); font-family: "JetBrains Mono", monospace; word-break: break-all; }
+
+    .conflict {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--slate-50);
+      border-radius: 6px;
+      margin-bottom: 8px;
+    }
+    .conflict .src { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+
+    @media (min-width: 1440px) {
+      :root { --gutter: 28px; }
+      table.data col.col-row { width: 3%; }
+      table.data col.col-desc { width: 20%; }
+      table.data col.col-qty { width: 7%; }
+      table.data col.col-kg { width: 9%; }
+      table.data col.col-chip { width: 13%; }
+    }
+    @media (min-width: 1800px) {
+      :root { --gutter: 32px; }
+      table.data col.col-row { width: 2.5%; }
+      table.data col.col-desc { width: 17%; }
+      table.data col.col-qty { width: 6.5%; }
+      table.data col.col-kg { width: 9%; }
+      table.data col.col-chip { width: 14%; }
+      table.data th, table.data td { padding-left: 12px; padding-right: 12px; }
+      table.data th.num, table.data td.num { padding-left: 8px; padding-right: 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .sheet, .pop-origin { transition: none !important; }
+    }
+    @media (max-width: 1280px) {
+      table.data col.col-row { width: 48px; }
+      table.data col.col-desc { width: auto; }
+      table.data col.col-qty { width: 88px; }
+      table.data col.col-kg { width: 128px; }
+      table.data col.col-chip { width: 152px; }
+    }
+    @media (max-width: 1100px) {
+      .strip { grid-template-columns: 1fr 1fr; }
+      .strip-col:nth-child(2),
+      .strip-col:nth-child(4) { border-right: 0; }
+      .strip-col:nth-child(3),
+      .strip-col:nth-child(4) { border-top: 1px solid var(--border); }
+      table.data col.col-qty { width: 80px; }
+      table.data col.col-kg { width: 118px; }
+      table.data col.col-chip { width: 140px; }
+    }
+    @media (max-width: 1024px) {
+      .form-row { grid-template-columns: 1fr; }
+      .proto-hint { display: none; }
+    }
+    @media (max-width: 768px) {
+      .nav .page { flex-wrap: wrap; height: auto; padding-top: 12px; padding-bottom: 12px; }
+      .nav-pill { margin-left: 0; }
+      .stepper .page { flex-wrap: wrap; }
+      .step-line { display: none; }
+      .banner-action { width: 100%; }
+      .banner-action .field { flex: 1; width: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="proto">
+    <b>Мокъп · не е приложението</b>
+    <span class="proto-hint">Кликнете правоъгълник горе или клетка в таблицата, за да коригирате.</span>
+    <div class="proto-paths">
+      <button class="chip is-on" data-scene="draft" type="button">Чернова</button>
+      <button class="chip" data-scene="taric" type="button">TARIC</button>
+      <button class="chip" data-scene="origin" type="button">Произход</button>
+      <button class="chip" data-scene="value" type="button">Стойност</button>
+      <button class="chip" data-scene="xml" type="button">XML форма</button>
+      <button class="chip" data-scene="inspect" type="button">XML инспектор</button>
+    </div>
+  </div>
+
+  <header class="nav">
+    <div class="page">
+      <div class="brand">Митнически Асистент</div>
+      <span class="env">ТЕСТОВА СРЕДА</span>
+      <span class="nav-meta">PAT2024000000118 · Внос в България</span>
+      <span class="nav-pill">Асистент — вие подавате декларацията</span>
+    </div>
+  </header>
+
+  <nav class="stepper" aria-label="Стъпки">
+    <div class="page">
+      <div class="step is-done"><span class="step-num">✓</span> Документи</div>
+      <span class="step-line"></span>
+      <div class="step is-done"><span class="step-num">✓</span> Анализ</div>
+      <span class="step-line"></span>
+      <div class="step is-done"><span class="step-num">✓</span> Различия</div>
+      <span class="step-line"></span>
+      <div class="step is-active"><span class="step-num">4</span> Чернова</div>
+    </div>
+  </nav>
+
+  <!-- DRAFT -->
+  <div id="view-draft" class="view is-on">
+    <main class="stage is-wide">
+      <h1>Чернова на митническа декларация</h1>
+      <p class="legal">Предложенията не са правни решения. Кликнете правоъгълник или клетка, за да коригирате. Запис при излизане от полето.</p>
+
+      <div class="banner banner-warn">
+        <div class="grow">
+          <strong>Липсва митническо учреждение.</strong>
+          Черновата е готова. XML чака този код.
+        </div>
+        <div class="banner-action">
+          <label class="label" style="margin:0" for="office-draft">Учреждение</label>
+          <input class="field is-block" placeholder="BG003240" value="" id="office-draft" />
+        </div>
+      </div>
+
+      <div class="card strip" style="margin-bottom:16px">
+        <button class="strip-col" type="button" data-open="ship" id="tile-ship">
+          <div class="label">Пратка</div>
+          <div class="strip-line" id="sum-ship-line">Внос в България · DAP</div>
+          <div class="strip-sub" id="sum-ship-sub">PAT2024000000118 · 34 HLB 012</div>
+        </button>
+        <button class="strip-col" type="button" data-open="parties" id="tile-parties">
+          <div class="label">Страни</div>
+          <div class="strip-line" id="sum-parties-line">Plasmar Plastik → SAIPOL LTD</div>
+          <div class="strip-sub" id="sum-parties-sub">TR → BG · Декларант не е въведен</div>
+        </button>
+        <button class="strip-col" type="button" data-open="totals" id="tile-totals">
+          <div class="label">Стойности</div>
+          <div class="strip-line" id="sum-totals-line">EUR 25 712.50</div>
+          <div class="strip-sub" id="sum-totals-sub">Застраховка <span class="badge badge-warn" id="sum-ins-badge">не е намерена</span></div>
+        </button>
+        <button class="strip-col" type="button" data-open="office" id="tile-office">
+          <div class="label">Учреждение</div>
+          <div class="strip-line" id="sum-office-line" style="font-weight:500;color:var(--muted)">Въведете горе</div>
+          <div class="strip-sub">Задължително за BG415A</div>
+        </button>
+      </div>
+
+      <div class="card table-card">
+        <table class="data">
+          <colgroup>
+            <col class="col-row" />
+            <col class="col-desc" />
+            <col class="col-qty" />
+            <col class="col-kg" />
+            <col class="col-kg" />
+            <col class="col-chip" />
+            <col class="col-chip" />
+            <col class="col-chip" />
+            <col class="col-chip" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Ред</th>
+              <th>Описание</th>
+              <th class="num">Колета</th>
+              <th class="num">Нето (kg)</th>
+              <th class="num">Бруто (kg)</th>
+              <th>TARIC</th>
+              <th>Произход</th>
+              <th>Стойност</th>
+              <th>Мита (ориентир)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>1</td>
+              <td>
+                <input class="cell-in" id="line-desc" value="PE - HDPE PIPE - HOSTALEN CRP100" data-original="PE - HDPE PIPE - HOSTALEN CRP100" title="PE - HDPE PIPE - HOSTALEN CRP100" />
+              </td>
+              <td class="num">
+                <input class="cell-in cell-in-num" id="line-qty" value="935" data-original="935" inputmode="numeric" />
+              </td>
+              <td class="num">
+                <input class="cell-in cell-in-num" id="line-net" value="23 375.00" data-original="23 375.00" inputmode="decimal" />
+              </td>
+              <td class="num">
+                <input class="cell-in cell-in-num" id="line-gross" value="23 923.00" data-original="23 923.00" inputmode="decimal" />
+              </td>
+              <td>
+                <button class="cell-chip" type="button" data-open="taric" id="chip-taric">
+                  <span class="chip-code">3901 20 90 00</span>
+                  <span class="chip-meta">предложение</span>
+                </button>
+              </td>
+              <td>
+                <button class="cell-chip" type="button" data-open="origin" id="chip-origin">
+                  <span class="chip-code">DE</span>
+                  <span class="chip-meta">от фактура</span>
+                </button>
+              </td>
+              <td>
+                <button class="cell-chip" type="button" data-open="value" id="chip-value">
+                  <span class="chip-code">EUR 25 712.50</span>
+                  <span class="chip-meta">чл. 70</span>
+                </button>
+              </td>
+              <td>
+                <button class="cell-chip is-warn" type="button" id="chip-duty">
+                  <span class="chip-code" id="duty-label">Не са проверени</span>
+                  <span class="chip-meta" id="duty-meta">Повтори</span>
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+    <footer class="footer">
+      <div class="page">
+        <span class="footer-note">Неподписана локална чернова. Не е подаване.</span>
+        <div class="footer-actions">
+          <button class="btn btn-secondary" type="button">Назад към анализа</button>
+          <button class="btn btn-primary" type="button" data-scene="xml">Попълни учреждение и изтегли XML</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- XML BROKER FORM -->
+  <div id="view-xml" class="view">
+    <main class="stage">
+      <h1>Декларация за преглед</h1>
+      <p class="legal">Само полетата от пакета и това, което още липсва. Пълният XML каталог е в инспектора.</p>
+
+      <div class="banner banner-warn">
+        <div class="grow"><strong>1 задължително поле.</strong> Митническо учреждение на подаване.</div>
+        <span class="badge badge-ok">Останалото е от пакета</span>
+      </div>
+
+      <div class="tabs">
+        <button class="chip is-on" type="button">Форма</button>
+        <button class="chip" type="button" data-scene="inspect">XML инспектор</button>
+      </div>
+
+      <div class="card pad" style="margin-bottom:16px">
+        <div class="label" style="margin-bottom:8px">Страни</div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">Износител</div>
+            <div class="form-hint">От фактурата</div>
+          </div>
+          <input class="field" value="Plasmar Plastik San. ve Tic. A.S." />
+          <span class="badge badge-ok">От пакета</span>
+        </div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">Вносител</div>
+            <div class="form-hint">SAIPOL LTD, София</div>
+          </div>
+          <input class="field" value="SAIPOL LTD" />
+          <span class="badge badge-ok">От пакета</span>
+        </div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">Декларант TIN</div>
+            <div class="form-hint">Ако е различен от вносителя</div>
+          </div>
+          <input class="field" placeholder="BG123456789" />
+          <span class="badge badge-muted">Незадължително</span>
+        </div>
+      </div>
+
+      <div class="card pad" style="margin-bottom:16px">
+        <div class="label" style="margin-bottom:8px">Пратка</div>
+        <div class="form-row">
+          <div><div class="form-name">Валута на фактурата</div></div>
+          <input class="field mono" value="EUR" />
+          <span class="badge badge-ok">От пакета</span>
+        </div>
+        <div class="form-row">
+          <div><div class="form-name">Обща фактурна стойност</div></div>
+          <input class="field mono" value="25712.50" />
+          <span class="badge badge-ok">От пакета</span>
+        </div>
+        <div class="form-row">
+          <div><div class="form-name">Процедура</div><div class="form-hint">Искана / предходна</div></div>
+          <div style="display:flex;gap:8px">
+            <input class="field mono" value="40" style="width:80px" />
+            <input class="field mono" placeholder="00" style="width:80px" />
+          </div>
+          <span class="badge badge-muted">Шаблон</span>
+        </div>
+      </div>
+
+      <div class="card pad">
+        <div class="label" style="margin-bottom:8px">Подаване</div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">Митническо учреждение</div>
+            <div class="form-hint">Пример: BG003240</div>
+          </div>
+          <input class="field is-block mono" placeholder="BG003240" id="office-xml" />
+          <span class="badge badge-err">Липсва</span>
+        </div>
+      </div>
+    </main>
+    <footer class="footer">
+      <div class="page">
+        <span class="footer-note">Запис при напускане на полето. Няма бутон Запази на всеки ред.</span>
+        <div class="footer-actions">
+          <button class="btn btn-secondary" type="button" data-scene="draft">Назад към черновата</button>
+          <button class="btn btn-primary" type="button">Попълни и изтегли XML</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- XML INSPECTOR -->
+  <div id="view-inspect" class="view">
+    <main class="stage">
+      <h1>XML инспектор BG415A</h1>
+      <p class="legal">За отхвърляне от BMIS. Пътища и формат са тук, не във формата за брокера.</p>
+
+      <div class="tabs">
+        <button class="chip" type="button" data-scene="xml">Форма</button>
+        <button class="chip is-on" type="button">Инспектор</button>
+      </div>
+
+      <div class="banner banner-ok">
+        <div class="grow">Пликът на съобщението се попълва от профила. Не е ваша задача, освен при отхвърляне.</div>
+        <span class="badge badge-muted">Sender · Recipient · Authentication — генерирани</span>
+      </div>
+
+      <div class="card pad" style="margin-bottom:16px">
+        <div class="label" style="margin-bottom:8px">Заглавна част</div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">Код на декларацията</div>
+            <div class="xml-path">BG415A/DECHEA/DeclarationCode</div>
+          </div>
+          <input class="field mono" value="IM" />
+          <span class="badge badge-muted">Шаблон · a2</span>
+        </div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">LRN</div>
+            <div class="xml-path">BG415A/DECHEA/Lrn</div>
+          </div>
+          <input class="field mono" placeholder="ще се генерира" />
+          <span class="badge badge-muted">Генерира се · an..22</span>
+        </div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">Валута на фактурата</div>
+            <div class="xml-path">BG415A/DECHEA/InvoiceCurrency</div>
+          </div>
+          <input class="field mono" value="EUR" />
+          <span class="badge badge-ok">От пакета</span>
+        </div>
+      </div>
+
+      <div class="card pad">
+        <div class="label" style="margin-bottom:8px">Митническо учреждение</div>
+        <div class="form-row">
+          <div>
+            <div class="form-name">Код на учреждението</div>
+            <div class="xml-path">BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode</div>
+          </div>
+          <input class="field is-block mono" placeholder="BG003240" />
+          <span class="badge badge-err">Липсва · an8</span>
+        </div>
+      </div>
+    </main>
+    <footer class="footer">
+      <div class="page">
+        <span class="footer-note">Инспекторът не е екранът по подразбиране.</span>
+        <div class="footer-actions">
+          <button class="btn btn-secondary" type="button" data-scene="xml">Към формата</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="pop-origin" id="pop-origin" aria-hidden="true"></div>
+
+  <!-- TARIC SHEET -->
+  <aside class="sheet" id="sheet-taric" aria-label="Предложение за TARIC">
+    <div class="sheet-h">
+      <div class="sheet-top">
+        <span class="label">Предложение · не е решение</span>
+        <button class="sheet-x" type="button" data-close>×</button>
+      </div>
+      <h2>Предложение за TARIC</h2>
+      <div class="stat mono">3901 20 90 00</div>
+      <p class="preview">HDPE гранули Hostalen CRP100. Полимери на етилен в първична форма, плътност ≥ 0,94.</p>
+    </div>
+    <div class="sheet-b">
+      <div class="label" style="margin-bottom:8px">Защо този код</div>
+      <ul class="why">
+        <li>Продуктът е полиетилен във вид на гранули, не готова тръба.</li>
+        <li>Глава 39, забележка 6 → позиция 3901.20 (плътност ≥ 0,94).</li>
+        <li>3917 е отхвърлен: покрива готови тръби, маркучи и фитинги.</li>
+      </ul>
+
+      <details class="acc">
+        <summary>Други разгледани</summary>
+        <div class="acc-body">
+          <div class="alt">
+            <span class="code mono">3917 21 10</span>
+            <span class="name">Тръби от етиленови полимери</span>
+            <span class="badge badge-muted">Отхвърлен</span>
+            <span class="reason">Готов продукт. Документите описват гранули Hostalen CRP100.</span>
+          </div>
+          <div class="alt">
+            <span class="code mono">3901 20 10</span>
+            <span class="name">PE с плътност &lt; 0,94</span>
+            <span class="badge badge-muted">Отхвърлен</span>
+            <span class="reason">Hostalen CRP100 е HDPE, плътност над 0,94.</span>
+          </div>
+        </div>
+      </details>
+
+      <details class="acc">
+        <summary>Технически подробности</summary>
+        <div class="acc-body">
+          <div class="conflict">
+            <div>
+              <div class="src">Опаковъчен лист</div>
+              <div class="mono">23 375.00 kg</div>
+            </div>
+            <div>
+              <div class="src">Коносамент</div>
+              <div class="mono">24 750.00 kg</div>
+            </div>
+          </div>
+          <p class="muted" style="margin:0;font-size:12px">Разлика в нето теглото. Приоритет: опаковъчен лист, CMR, фактура. BTI/ECJ не са проверени.</p>
+        </div>
+      </details>
+
+      <div id="taric-change" class="hidden" style="margin-top:16px">
+        <div class="label" style="margin-bottom:8px">Вашият код</div>
+        <input class="field mono" value="3901 20 90 00" />
+        <p class="muted" style="font-size:12px;margin:8px 0 0">Ръчният код се записва като ваше решение.</p>
+      </div>
+    </div>
+    <div class="sheet-f">
+      <button class="btn btn-secondary" type="button" id="taric-toggle">Промени кода</button>
+      <button class="btn btn-primary" type="button" data-close>Приеми 3901 20 90 00</button>
+    </div>
+  </aside>
+
+  <!-- ORIGIN SHEET -->
+  <aside class="sheet" id="sheet-origin" aria-label="Произход">
+    <div class="sheet-h">
+      <div class="sheet-top">
+        <span class="label">Преглед · произход ≠ изпращане ≠ доказателство</span>
+        <button class="sheet-x" type="button" data-close>×</button>
+      </div>
+      <h2>Страна на произход</h2>
+      <div class="stat">Германия</div>
+      <p class="preview">От търговската фактура. A.TR не променя тази държава.</p>
+    </div>
+    <div class="sheet-b">
+      <div class="facts">
+        <div class="fact">
+          <div class="label">Произход</div>
+          <b>DE · Германия</b>
+        </div>
+        <div class="fact">
+          <div class="label">Изпращане</div>
+          <b>TR · Турция</b>
+        </div>
+      </div>
+      <div class="banner banner-warn" style="margin:0 0 16px">
+        A.TR е доказателство за свободно обращение. Не е държава на произход.
+      </div>
+      <details class="acc" open>
+        <summary>Доказателства</summary>
+        <div class="acc-body">
+          <div class="conflict">
+            <div>
+              <div class="src">Фактура</div>
+              <div>Germany</div>
+            </div>
+            <div>
+              <div class="src">Опаковъчен лист</div>
+              <div>Germany</div>
+            </div>
+          </div>
+          <p class="muted" style="margin:0;font-size:12px">A.TR е в пакета като отделен документ.</p>
+        </div>
+      </details>
+      <div style="margin-top:16px">
+        <div class="label" style="margin-bottom:8px">Промяна на произхода</div>
+        <select class="field">
+          <option selected>Германия (DE)</option>
+          <option>Турция (TR)</option>
+          <option>Друга държава…</option>
+        </select>
+      </div>
+    </div>
+    <div class="sheet-f">
+      <button class="btn btn-secondary" type="button" data-close>Затвори</button>
+      <button class="btn btn-primary" type="button" data-close>Запази Германия</button>
+    </div>
+  </aside>
+
+  <!-- VALUE SHEET -->
+  <aside class="sheet" id="sheet-value" aria-label="Митническа стойност">
+    <div class="sheet-h">
+      <div class="sheet-top">
+        <span class="label">Член 70 · сделка</span>
+        <button class="sheet-x" type="button" data-close>×</button>
+      </div>
+      <h2>Митническа стойност</h2>
+      <div class="stat">EUR 25 712.50</div>
+      <p class="preview">DAP. Товар и застраховка не са намерени в пакета.</p>
+    </div>
+    <div class="sheet-b">
+      <div class="label" style="margin-bottom:8px">Метод</div>
+      <select class="field" style="margin-bottom:16px">
+        <option selected>Фактура + товар до границата на ЕС</option>
+        <option>CIF — фактура включва товар и застраховка</option>
+        <option>EXW — добавете товар до ЕС</option>
+      </select>
+      <div class="ledger">
+        <div class="ledger-row"><span>Фактура</span><span>25 712.50</span></div>
+        <div class="ledger-row"><span>Товар до ЕС</span><span><span class="op">+</span>0.00</span></div>
+        <div class="ledger-row">
+          <span>Застраховка <span class="badge badge-warn">не е намерена</span></span>
+          <span><span class="op">+</span>0.00</span>
+        </div>
+        <div class="ledger-row is-total"><span>Митническа стойност</span><span>25 712.50</span></div>
+      </div>
+      <button class="cell-chip is-warn" type="button" id="value-retry" style="margin-bottom:16px">
+        <span class="chip-code" id="value-duty-label">Мита не са върнати</span>
+        <span class="chip-meta">Повтори проверката</span>
+      </button>
+      <details class="acc">
+        <summary>Ръчна корекция</summary>
+        <div class="acc-body">
+          <div class="label" style="margin-bottom:8px">Ваша стойност</div>
+          <input class="field mono" value="25712.50" />
+        </div>
+      </details>
+    </div>
+    <div class="sheet-f">
+      <button class="btn btn-secondary" type="button" data-close>Затвори</button>
+      <button class="btn btn-primary" type="button" data-close>Запази тази стойност</button>
+    </div>
+  </aside>
+
+  <!-- SHIPMENT TILE -->
+  <aside class="sheet" id="sheet-ship" aria-label="Пратка">
+    <div class="sheet-h">
+      <div class="sheet-top">
+        <span class="label">От пакета · може да се коригира</span>
+        <button class="sheet-x" type="button" data-close>×</button>
+      </div>
+      <h2>Пратка</h2>
+      <div class="stat" id="ship-stat">Внос · DAP</div>
+      <p class="preview">Номера и условия за декларацията. Не е XML каталог.</p>
+    </div>
+    <div class="sheet-b">
+      <div class="sheet-field">
+        <label class="label" for="f-kind">Вид на декларацията</label>
+        <select class="field" id="f-kind">
+          <option selected>Внос в България</option>
+          <option>Износ от България</option>
+        </select>
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-incoterm">Инкотермс</label>
+        <input class="field mono" id="f-incoterm" value="DAP" />
+        <div class="form-hint">От фактурата или договора</div>
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-invoice">Номер на фактура</label>
+        <input class="field mono" id="f-invoice" value="PAT2024000000118" />
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-cmr">Транспортен документ</label>
+        <input class="field mono" id="f-cmr" value="34 HLB 012" />
+        <div class="form-hint">CMR / товарителница</div>
+      </div>
+      <div class="sheet-pair">
+        <div class="sheet-field">
+          <label class="label" for="f-from">Изпращане</label>
+          <input class="field mono" id="f-from" value="TR" maxlength="2" />
+        </div>
+        <div class="sheet-field">
+          <label class="label" for="f-to">Получаване</label>
+          <input class="field mono" id="f-to" value="BG" maxlength="2" />
+        </div>
+      </div>
+    </div>
+    <div class="sheet-f">
+      <button class="btn btn-secondary" type="button" data-close>Отказ</button>
+      <button class="btn btn-primary" type="button" id="save-ship">Запази пратката</button>
+    </div>
+  </aside>
+
+  <!-- PARTIES TILE -->
+  <aside class="sheet" id="sheet-parties" aria-label="Страни">
+    <div class="sheet-h">
+      <div class="sheet-top">
+        <span class="label">Продавач и купувач</span>
+        <button class="sheet-x" type="button" data-close>×</button>
+      </div>
+      <h2>Страни</h2>
+      <div class="stat" id="parties-stat">TR → BG</div>
+      <p class="preview">Направлението следва държавите. Декларантът е отделно поле.</p>
+    </div>
+    <div class="sheet-b">
+      <div class="sheet-field">
+        <label class="label" for="f-seller">Продавач / износител</label>
+        <input class="field" id="f-seller" value="Plasmar Plastik San. ve Tic. A.S." />
+        <div class="form-hint">От фактурата</div>
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-seller-cc">Държава на продавача</label>
+        <input class="field mono" id="f-seller-cc" value="TR" maxlength="2" />
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-buyer">Купувач / вносител</label>
+        <input class="field" id="f-buyer" value="SAIPOL LTD" />
+        <div class="form-hint">SAIPOL LTD, София</div>
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-buyer-cc">Държава на купувача</label>
+        <input class="field mono" id="f-buyer-cc" value="BG" maxlength="2" />
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-declarant">Декларант</label>
+        <input class="field" id="f-declarant" placeholder="Ако е различен от вносителя" value="" />
+        <div class="form-hint">Незадължително</div>
+      </div>
+    </div>
+    <div class="sheet-f">
+      <button class="btn btn-secondary" type="button" data-close>Отказ</button>
+      <button class="btn btn-primary" type="button" id="save-parties">Запази страните</button>
+    </div>
+  </aside>
+
+  <!-- HEADER TOTALS TILE -->
+  <aside class="sheet" id="sheet-totals" aria-label="Стойности на пратката">
+    <div class="sheet-h">
+      <div class="sheet-top">
+        <span class="label">Заглавна част · не е чл. 70</span>
+        <button class="sheet-x" type="button" data-close>×</button>
+      </div>
+      <h2>Стойности на пратката</h2>
+      <div class="stat" id="totals-stat">EUR 25 712.50</div>
+      <p class="preview">Общата фактура. Редът в таблицата си има отделна митническа стойност.</p>
+    </div>
+    <div class="sheet-b">
+      <div class="sheet-pair">
+        <div class="sheet-field">
+          <label class="label" for="f-currency">Валута</label>
+          <input class="field mono" id="f-currency" value="EUR" maxlength="3" />
+        </div>
+        <div class="sheet-field" style="grid-column: 1 / -1">
+          <label class="label" for="f-amount">Обща фактурна стойност</label>
+          <input class="field mono" id="f-amount" value="25712.50" />
+        </div>
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-freight">Товар до ЕС</label>
+        <input class="field mono" id="f-freight" placeholder="не е намерен" value="" />
+      </div>
+      <div class="sheet-field">
+        <label class="label" for="f-insurance">Застраховка</label>
+        <input class="field mono" id="f-insurance" placeholder="не е намерена" value="" />
+        <div class="form-hint">Празно поле = не е намерена в пакета</div>
+      </div>
+    </div>
+    <div class="sheet-f">
+      <button class="btn btn-secondary" type="button" data-close>Отказ</button>
+      <button class="btn btn-primary" type="button" id="save-totals">Запази стойностите</button>
+    </div>
+  </aside>
+
+  <!-- OFFICE TILE -->
+  <aside class="sheet" id="sheet-office" aria-label="Митническо учреждение">
+    <div class="sheet-h">
+      <div class="sheet-top">
+        <span class="label">Задължително за XML</span>
+        <button class="sheet-x" type="button" data-close>×</button>
+      </div>
+      <h2>Митническо учреждение</h2>
+      <div class="stat" id="office-stat">Липсва</div>
+      <p class="preview">Кодът е един и същ тук и в жълтата лента горе.</p>
+    </div>
+    <div class="sheet-b">
+      <div class="sheet-field">
+        <label class="label" for="f-office">Код на учреждението</label>
+        <input class="field is-block mono" id="f-office" placeholder="BG003240" value="" />
+        <div class="form-hint">Пример: BG003240</div>
+      </div>
+    </div>
+    <div class="sheet-f">
+      <button class="btn btn-secondary" type="button" data-close>Отказ</button>
+      <button class="btn btn-primary" type="button" id="save-office">Запази учреждението</button>
+    </div>
+  </aside>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const DRAFT_SCENES = ["draft", "taric", "origin", "value", "ship", "parties", "totals", "office"];
+    const views = {
+      draft: $("view-draft"),
+      xml: $("view-xml"),
+      inspect: $("view-inspect"),
+    };
+    const sheets = {
+      taric: $("sheet-taric"),
+      origin: $("sheet-origin"),
+      value: $("sheet-value"),
+      ship: $("sheet-ship"),
+      parties: $("sheet-parties"),
+      totals: $("sheet-totals"),
+      office: $("sheet-office"),
+    };
+    const chips = {
+      taric: $("chip-taric"),
+      origin: $("chip-origin"),
+      value: $("chip-value"),
+    };
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let lastOrigin = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+    let closeTimer = 0;
+
+    function resetPanel(panel) {
+      panel.getAnimations().forEach((a) => a.cancel());
+      panel.classList.remove("is-open");
+      panel.style.transition = "";
+      panel.style.transform = "";
+      panel.style.opacity = "";
+    }
+
+    function closeSheets(opts) {
+      const instant = !!(opts && opts.instant);
+      clearTimeout(closeTimer);
+      const open = Object.values(sheets).find((el) => el.classList.contains("is-open"));
+      $("pop-origin").classList.remove("is-on");
+      Object.values(chips).forEach((el) => el && el.classList.remove("is-open"));
+      document.querySelectorAll(".strip-col").forEach((el) => el.classList.remove("is-open"));
+      if (open && !instant && !reduceMotion) {
+        const rect = open.getBoundingClientRect();
+        const dx = lastOrigin.x - (rect.left + rect.width / 2);
+        const dy = lastOrigin.y - (rect.top + rect.height / 2);
+        const start = "translate(-50%, -50%)";
+        const end = `translate(-50%, -50%) translate(${dx}px, ${dy}px) scale(0.08)`;
+        open.getAnimations().forEach((a) => a.cancel());
+        const anim = open.animate(
+          [
+            { transform: start, opacity: 1 },
+            { transform: end, opacity: 0 }
+          ],
+          { duration: 160, easing: "ease-in", fill: "none" }
+        );
+        const panel = open;
+        const finish = () => {
+          resetPanel(panel);
+          $("scrim").classList.remove("is-on");
+          document.body.classList.remove("sheet-open");
+        };
+        if (anim.playState === "paused") {
+          finish();
+        } else {
+          anim.onfinish = finish;
+          closeTimer = setTimeout(finish, 200);
+        }
+      } else {
+        if (open) resetPanel(open);
+        $("scrim").classList.remove("is-on");
+        document.body.classList.remove("sheet-open");
+      }
+    }
+
+    function animateFromClick(panel, x, y) {
+      lastOrigin = { x, y };
+      const dot = $("pop-origin");
+      dot.style.left = x + "px";
+      dot.style.top = y + "px";
+      dot.classList.add("is-on");
+      panel.getAnimations().forEach((a) => a.cancel());
+      panel.style.transform = "translate(-50%, -50%)";
+      panel.style.opacity = "1";
+      panel.classList.add("is-open");
+      panel.offsetWidth;
+      const rect = panel.getBoundingClientRect();
+      const dx = x - (rect.left + rect.width / 2);
+      const dy = y - (rect.top + rect.height / 2);
+      const from = `translate(-50%, -50%) translate(${dx}px, ${dy}px) scale(0.08)`;
+      const to = "translate(-50%, -50%)";
+      if (reduceMotion) return;
+      const anim = panel.animate(
+        [
+          { transform: from, opacity: 0.35 },
+          { transform: to, opacity: 1 }
+        ],
+        { duration: 260, easing: "cubic-bezier(.2,.7,.2,1)", fill: "none" }
+      );
+      if (anim.playState === "paused") anim.finish();
+    }
+
+    function showView(name) {
+      closeSheets({ instant: true });
+      if (name === "xml") {
+        views.draft.classList.remove("is-on");
+        views.inspect.classList.remove("is-on");
+        views.xml.classList.add("is-on");
+      } else if (name === "inspect") {
+        views.draft.classList.remove("is-on");
+        views.xml.classList.remove("is-on");
+        views.inspect.classList.add("is-on");
+      } else if (DRAFT_SCENES.includes(name)) {
+        views.xml.classList.remove("is-on");
+        views.inspect.classList.remove("is-on");
+        views.draft.classList.add("is-on");
+      }
+      document.querySelectorAll(".proto-paths .chip").forEach((btn) => {
+        const scene = btn.dataset.scene;
+        btn.classList.toggle("is-on", scene === name || (name !== "xml" && name !== "inspect" && scene === "draft" && DRAFT_SCENES.includes(name)));
+      });
+    }
+
+    function openSheet(kind, ev) {
+      showView(kind);
+      views.draft.classList.add("is-on");
+      const panel = sheets[kind];
+      if (!panel) return;
+      const x = ev && typeof ev.clientX === "number" ? ev.clientX : window.innerWidth / 2;
+      const y = ev && typeof ev.clientY === "number" ? ev.clientY : window.innerHeight / 2;
+      $("scrim").classList.add("is-on");
+      document.body.classList.add("sheet-open");
+      animateFromClick(panel, x, y);
+      if (chips[kind]) chips[kind].classList.add("is-open", "is-seen");
+      document.querySelectorAll(".strip-col").forEach((el) => {
+        el.classList.toggle("is-open", el.dataset.open === kind);
+      });
+      if (kind === "office") {
+        $("f-office").value = $("office-draft").value;
+        $("f-office").focus();
+      }
+    }
+
+    function shortParty(name) {
+      const t = name.trim();
+      if (!t) return "—";
+      if (t.length <= 16) return t;
+      return t.split(/\s+/)[0];
+    }
+
+    function money(raw) {
+      const n = Number(String(raw).replace(/\s/g, "").replace(",", "."));
+      if (Number.isNaN(n)) return raw;
+      return n.toLocaleString("bg-BG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function setOffice(code) {
+      const v = code.trim().toUpperCase();
+      $("office-draft").value = v;
+      $("f-office").value = v;
+      const filled = v.length >= 8;
+      $("sum-office-line").textContent = filled ? v : "Въведете горе";
+      $("sum-office-line").style.fontWeight = filled ? "600" : "500";
+      $("sum-office-line").style.color = filled ? "var(--ink)" : "var(--muted)";
+      $("office-stat").textContent = filled ? v : "Липсва";
+      $("office-draft").classList.toggle("is-block", !filled);
+      $("f-office").classList.toggle("is-block", !filled);
+      const banner = document.querySelector("#view-draft .banner");
+      banner.classList.toggle("banner-warn", !filled);
+      banner.classList.toggle("banner-ok", filled);
+      const grow = banner.querySelector(".grow");
+      grow.innerHTML = filled
+        ? "<strong>Учреждението е попълнено.</strong> XML може да се изтегли."
+        : "<strong>Липсва митническо учреждение.</strong> Черновата е готова. XML чака този код.";
+    }
+
+    document.querySelectorAll("[data-scene]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        const scene = btn.dataset.scene;
+        if (sheets[scene]) openSheet(scene, e);
+        else showView(scene);
+      });
+    });
+    document.querySelectorAll("[data-open]").forEach((btn) => {
+      btn.addEventListener("click", (e) => openSheet(btn.dataset.open, e));
+    });
+    document.querySelectorAll("[data-close]").forEach((btn) => {
+      btn.addEventListener("click", closeSheets);
+    });
+    $("scrim").addEventListener("click", closeSheets);
+
+    $("taric-toggle").addEventListener("click", () => {
+      $("taric-change").classList.toggle("hidden");
+    });
+
+    $("chip-duty").addEventListener("click", () => {
+      $("duty-label").textContent = "6,5% · EUR 1 671";
+      $("duty-meta").textContent = "ориентир";
+      $("chip-duty").classList.remove("is-warn");
+    });
+    $("value-retry").addEventListener("click", () => {
+      $("value-duty-label").textContent = "Ориентир 6,5% · EUR 1 671.31";
+      $("value-retry").classList.remove("is-warn");
+    });
+
+    $("save-ship").addEventListener("click", () => {
+      const kind = $("f-kind").value;
+      const inc = $("f-incoterm").value.trim() || "DAP";
+      const inv = $("f-invoice").value.trim();
+      const cmr = $("f-cmr").value.trim();
+      $("ship-stat").textContent = kind.split(" ")[0] + " · " + inc;
+      $("sum-ship-line").textContent = kind + " · " + inc;
+      $("sum-ship-sub").textContent = [inv, cmr].filter(Boolean).join(" · ");
+      $("tile-ship").classList.add("is-dirty");
+      closeSheets();
+    });
+
+    $("save-parties").addEventListener("click", () => {
+      const seller = $("f-seller").value.trim();
+      const buyer = $("f-buyer").value.trim();
+      const from = $("f-seller-cc").value.trim().toUpperCase();
+      const to = $("f-buyer-cc").value.trim().toUpperCase();
+      const decl = $("f-declarant").value.trim();
+      $("f-seller-cc").value = from;
+      $("f-buyer-cc").value = to;
+      $("parties-stat").textContent = from + " → " + to;
+      $("sum-parties-line").textContent = shortParty(seller) + " → " + shortParty(buyer);
+      $("sum-parties-sub").textContent = from + " → " + to + " · " + (decl || "Декларант не е въведен");
+      $("tile-parties").classList.add("is-dirty");
+      closeSheets();
+    });
+
+    $("save-totals").addEventListener("click", () => {
+      const cur = $("f-currency").value.trim().toUpperCase() || "EUR";
+      const amt = money($("f-amount").value);
+      const ins = $("f-insurance").value.trim();
+      $("f-currency").value = cur;
+      $("totals-stat").textContent = cur + " " + amt;
+      $("sum-totals-line").textContent = cur + " " + amt;
+      $("chip-value").querySelector(".chip-code").textContent = cur + " " + amt;
+      if (ins) {
+        $("sum-totals-sub").innerHTML = "Застраховка " + ins;
+      } else {
+        $("sum-totals-sub").innerHTML = 'Застраховка <span class="badge badge-warn" id="sum-ins-badge">не е намерена</span>';
+      }
+      $("tile-totals").classList.add("is-dirty");
+      closeSheets();
+    });
+
+    $("save-office").addEventListener("click", () => {
+      setOffice($("f-office").value);
+      $("tile-office").classList.add("is-dirty");
+      closeSheets();
+    });
+    $("office-draft").addEventListener("change", () => setOffice($("office-draft").value));
+    $("office-draft").addEventListener("blur", () => setOffice($("office-draft").value));
+
+    document.querySelectorAll(".cell-in").forEach((el) => {
+      const mark = () => el.classList.toggle("is-dirty", el.value !== el.dataset.original);
+      el.addEventListener("input", mark);
+      el.addEventListener("blur", mark);
+    });
+    $("line-desc").addEventListener("input", () => {
+      $("line-desc").title = $("line-desc").value;
+    });
+  </script>
+</body>
+</html>

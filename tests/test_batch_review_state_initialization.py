@@ -3,9 +3,7 @@
 from datetime import UTC, datetime
 from unittest.mock import patch
 
-from fasthtml.core import to_xml
 
-from app.components.batch_review_surface import render_packet_review_surface
 from app.routes.batch_review_surface import append_packet_review_command, build_packet_review_surface
 from customs_assistant.batch.decision_pipeline import _approved_domain_dossiers
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
@@ -264,13 +262,10 @@ def test_missing_layout_artifact_links_to_scoped_source_review() -> None:
     )
 
     surface = build_packet_review_surface(job)
-    html = to_xml(render_packet_review_surface(surface))
 
     assert surface.documents[0].source_href == (
         "/batch/ocr/review/77?sources=true&scope=document"
     )
-    assert "Layout text unavailable." not in html
-    assert 'href="/batch/ocr/review/77?sources=true&amp;scope=document"' in html
 
 
 def test_corrected_header_value_is_projected_with_original_source() -> None:
@@ -298,21 +293,3 @@ def test_corrected_header_value_is_projected_with_original_source() -> None:
     )
     assert invoice_fact.value == "INV-CORRECTED"
     assert invoice_fact.sources
-
-
-def test_segmented_source_href_matches_rendered_document_target() -> None:
-    bundle = _bundle()
-    bundle.documents[0].segment_id = "segment-1"
-    bundle.documents[0].page_range = [1]
-    ledger, log = initialize_packet_review_state(packet_id="packet-1", owner_id="owner-1", bundle=bundle)
-    job = BatchJob(
-        job_id="packet-1",
-        owner_id="owner-1",
-        document_bundle=bundle,
-        packet_snapshot_ledger=ledger,
-        packet_review_command_log=log,
-    )
-
-    html = to_xml(render_packet_review_surface(build_packet_review_surface(job)))
-    assert 'href="#source-segment-1-page-1"' in html
-    assert 'id="source-segment-1-page-1"' in html

@@ -785,6 +785,11 @@ def _build_duty_cell(
             state=CustomsDecisionCellState.STALE,
             reason_codes=["taric_enrichment.snapshot_unverified"],
         )
+    if getattr(item, "duty_review_reason", None):
+        return DutyDecisionCell(
+            state=CustomsDecisionCellState.FAILED if getattr(item, "duty_lookup_failed", False) else CustomsDecisionCellState.REQUIRES_INPUT,
+            reason_codes=["taric_enrichment.lookup_failed" if getattr(item, "duty_lookup_failed", False) else "taric.applicability_review_required"],
+        )
     rate = _decimal_or_none(
         _first_not_none(
             getattr(treatment, "duty_rate", None),

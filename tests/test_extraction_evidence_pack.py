@@ -8,6 +8,7 @@ import pytest
 from customs_assistant.batch.document_intelligence.extraction_evidence import (
     EvidenceRegionKind,
     build_extraction_evidence_pack,
+    join_evidence_chunk_prompts,
     render_evidence_chunk_prompt,
 )
 from customs_assistant.batch.document_intelligence.models import (
@@ -204,6 +205,23 @@ def test_prompt_fences_document_instructions_and_builder_does_not_log_text(caplo
     assert secret_instruction not in caplog.text
 
 
+def test_join_evidence_chunk_prompts_flags_dropped_tail_chunks() -> None:
+    """Joined editor prompts must not silently drop later chunks."""
+
+    pack = build_extraction_evidence_pack(
+        _artifact(long=True),
+        requested_schema_keys=["line_items.description"],
+        max_chars_per_chunk=1_500,
+    )
+    assert len(pack.chunks) > 2
+    joined, truncated = join_evidence_chunk_prompts(pack, max_chars=1_500)
+    late_region = next(region for region in pack.regions if "AFTER OLD CUTOFF" in region.text)
+
+    assert truncated is True
+    assert len(joined) <= 1_500
+    assert late_region.text not in joined
+
+
 class _PromptCaptureProvider:
     def __init__(self) -> None:
         self.prompts: list[str] = []
@@ -298,3 +316,12 @@ async def test_missing_layout_capability_is_persisted_in_the_run_trace() -> None
     assert evidence_event.status == ExtractionRunStatus.NEEDS_REVIEW
     assert "layout_geometry_unavailable" in trace.issue_codes
     assert trace.input_artifact_ids
+
+
+def test_first_data_row_is_not_header_when_layout_already_names_columns() -> None:
+    artifact = _artifact()
+    table = artifact.pages[0].tables[0]
+    table.cells = [cell for cell in table.cells if cell.row_index == 1]
+    pack = build_extraction_evidence_pack(artifact, requested_schema_keys=["line_items.description"])
+    region = next(r for r in pack.regions if r.table_id == table.table_id)
+    assert region.kind == EvidenceRegionKind.TABLE_ROW

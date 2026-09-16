@@ -9,6 +9,7 @@ from customs_assistant.batch.decision_pipeline import (
     _apply_duty_treatment_resolution,
     _duty_treatment_country_from_bundle,
     _origin_movement_evidence_from_bundle,
+    duty_lookup_context,
 )
 from customs_assistant.batch.document_intelligence.models import (
     CountryDeclarationFacts,
@@ -29,11 +30,13 @@ from customs_assistant.batch.duty_treatment import (
     PREFERENTIAL_AGREEMENT,
     UNRESOLVED_DUTY_RATE,
     DutyTreatmentResolverInput,
+    customs_union_duty_lookup_country,
     resolve_duty_treatment,
 )
 from customs_assistant.batch.filing_readiness import update_filing_readiness
 from customs_assistant.batch.models import BatchJob, OriginEvidenceAttachment, ProcessedLineItem
 from customs_assistant.batch.origin_results import DutyTreatmentResult
+from customs_assistant.batch.valuation import _duty_treatment_country_for_item
 from customs_assistant.core.models import EvidenceProvenance, ValuationResult
 
 _DEFAULT_DUTY_RATE = object()
@@ -624,3 +627,112 @@ def test_pipeline_mapping_does_not_apply_agreement_when_preference_unresolved() 
     assert "duty_treatment_review" not in item.missing_information
     assert item.duty_treatment_result is not None
     assert item.duty_treatment_result.treatment_basis == MFN_DUTY
+
+
+def test_customs_union_lookup_country_requires_atr_and_tr_dispatch() -> None:
+    """A.TR + Türkiye dispatch is the only case that swaps TARIC geography."""
+
+    assert (
+        customs_union_duty_lookup_country(
+            dispatch_country="TR",
+            proof_types=["A.TR"],
+        )
+        == "TR"
+    )
+    assert (
+        customs_union_duty_lookup_country(
+            dispatch_country=None,
+            proof_types=["A.TR"],
+        )
+        is None
+    )
+    assert (
+        customs_union_duty_lookup_country(
+            dispatch_country="TR",
+            proof_types=["EUR.1"],
+        )
+        is None
+    )
+    assert (
+        customs_union_duty_lookup_country(
+            dispatch_country="CN",
+            proof_types=[],
+        )
+        is None
+    )
+
+
+def test_method_a_lookup_country_uses_bundle_before_treatment_route() -> None:
+    """Method A can look up TR without waiting for duty_treatment_result.route."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        description="HDPE",
+        taric_code="3901209000",
+        origin_country="DE",
+    )
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="A_TR.pdf",
+                document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+            )
+        ],
+        declaration_facts=DeclarationFactBundle(
+            countries=CountryDeclarationFacts(
+                dispatch_country=DeclarationFact(
+                    key="country.dispatch_country",
+                    category=DeclarationFactCategory.COUNTRY,
+                    value="Türkiye",
+                )
+            )
+        ),
+    )
+    job = BatchJob(job_id="spr-070-lookup", document_bundle=bundle)
+
+    assert item.duty_treatment_result is None
+    assert _duty_treatment_country_for_item(item, job) == "TR"
+    assert item.origin_country == "DE"
+
+
+def test_eur1_with_tr_dispatch_does_not_select_customs_union_lookup() -> None:
+    """EUR.1 keeps origin lookup even when goods are dispatched from Türkiye."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Steel bolts",
+        taric_code="7318159500",
+        origin_country="GB",
+        proof_of_origin="EUR.1",
+        preference_eligible=True,
+        preference_agreement="EU-UK Trade and Cooperation Agreement",
+    )
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="EUR1.pdf",
+                document_type=DocumentType.EUR1_MOVEMENT_CERTIFICATE,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+            )
+        ],
+        declaration_facts=DeclarationFactBundle(
+            countries=CountryDeclarationFacts(
+                dispatch_country=DeclarationFact(
+                    key="country.dispatch_country",
+                    category=DeclarationFactCategory.COUNTRY,
+                    value="TR",
+                )
+            )
+        ),
+    )
+    job = BatchJob(job_id="spr-070-eur1", document_bundle=bundle)
+    dispatch, proofs = duty_lookup_context(bundle=bundle, item=item)
+
+    assert dispatch == "TR"
+    assert _duty_treatment_country_from_bundle(bundle) is None
+    assert _duty_treatment_country_for_item(item, job) is None
+    assert customs_union_duty_lookup_country(
+        dispatch_country=dispatch,
+        proof_types=proofs,
+    ) is None

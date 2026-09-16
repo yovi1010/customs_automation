@@ -738,7 +738,7 @@ class DeclarationValuationWorksheet(BaseModel):
     review_actions: list[DeclarationValuationReviewAction] = Field(default_factory=list)
     charge_sections: list[DeclarationValuationChargeSection] = Field(default_factory=list)
     total_customs_value_eur: Decimal = Decimal("0")
-    total_duty_amount_eur: Decimal = Decimal("0")
+    total_duty_amount_eur: Decimal | None = Decimal("0")
     total_landed_cost_eur: Decimal | None = None
     declaration_currency: str = "EUR"
     total_customs_value_declaration_currency: Decimal | None = None

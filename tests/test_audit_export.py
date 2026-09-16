@@ -81,3 +81,5 @@ def test_audit_trail_json_includes_lineage():
     assert payload["classification"]["decision_id"] == "classification-abc123"
     assert payload["lineage"]["classification"]["decision_id"] == "classification-abc123"
     assert payload["lineage"]["classification"]["model_id"] == "gpt-5-mini"
+    assert payload["lineage"]["classification"]["prompt_sha"] == "abc123def456"
+    assert payload["lineage"]["classification"]["context_sha"] == ""

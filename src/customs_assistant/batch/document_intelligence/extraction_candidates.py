@@ -17,7 +17,8 @@ from customs_assistant.batch.document_intelligence.extraction_evidence import (
 )
 
 CANDIDATE_RESPONSE_VERSION = "primary-invoice-candidates.v1"
-CANDIDATE_EXTRACTOR_PROFILE = "candidate_r4.layout_agent.v1"
+CANDIDATE_EXTRACTOR_PROFILE = "candidate_r4.layout_agent.v2"
+CANDIDATE_EXTRACTOR_PROFILES = frozenset({"candidate_r4.layout_agent.v1", CANDIDATE_EXTRACTOR_PROFILE})
 
 CandidateScalar: TypeAlias = str | int | float | bool | None
 
@@ -65,6 +66,10 @@ class CandidateInvoiceRow(BaseModel):
     package_count: CandidateScalar = None
     package_form: str | None = None
     unit_price: CandidateScalar = None
+    unit_price_unit: str | None = Field(
+        default=None,
+        description="Explicit printed price denominator, e.g. ton in Unit Price (Ton). Never infer from arithmetic.",
+    )
     line_value: CandidateScalar = None
     currency: str | None = None
     origin_country: str | None = None
