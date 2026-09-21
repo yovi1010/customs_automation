@@ -20,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from fasthtml.common import Div, P
+from fasthtml.common import A, Div, P
 from fasthtml.core import to_xml
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response
@@ -230,7 +230,7 @@ def _render_diffs_root(session, job: BatchJob) -> object:
     )
 
 
-def _hx_draft_after_proceed(appmain, session, job: BatchJob) -> Response:
+def _hx_draft_after_proceed(appmain, session, job: BatchJob, *, review_required: bool = False) -> Response:
     """Return the draft screen as an HTMX swap so Diffs is never replaced with nothing.
 
     A 204 plus HX-Redirect can leave #flow-diffs-body blank when the client
@@ -238,9 +238,21 @@ def _hx_draft_after_proceed(appmain, session, job: BatchJob) -> Response:
     paints the pending draft spinner in place and updates the URL.
     """
 
+    body = _draft_body(session, job, auto_quote=not review_required)
+    if review_required:
+        body = Div(
+            Div(
+                P(t("flow.review_calculate_pending")),
+                A(t("flow.source_compare"), href="#flow-source-review",
+                  onclick="document.getElementById('flow-source-review').open = true",
+                  cls="flow-btn flow-btn-secondary"),
+                cls="flow-banner flow-banner-warn", role="alert",
+            ),
+            body,
+        )
     page = render_flow_draft_page(
         job.job_id,
-        _draft_body(session, job),
+        body,
         skip_diffs=job.job_id not in _diffs_seen_job_ids(session)
         and job.job_id not in _flagged_job_ids(session),
     )
@@ -2531,6 +2543,10 @@ def register_batch_flow_routes(rt) -> None:
                     return _hx_draft_after_proceed(appmain, session, job)
                 except (ValueError, RuntimeError) as exc:
                     _log_flow_proceed_failure(exc, "flow.scan_calculation_pending")
+                    if str(exc).startswith("packet approval is blocked for revision "):
+                        job = _flow_job(session, job_id) or job
+                        _prepare_flow_draft(appmain, job)
+                        return _hx_draft_after_proceed(appmain, session, job, review_required=True)
                     return _hx_stay_on_scan_root(session, error_message=t("flow.review_calculate_pending"))
             _prepare_flow_draft(appmain, job)
             return _scan_continue_redirect(session, job_id, next_step)
@@ -2618,6 +2634,10 @@ def register_batch_flow_routes(rt) -> None:
             except (ValueError, RuntimeError) as exc:
                 _log_flow_proceed_failure(exc, "flow.proceed_calculation_pending")
                 latest = _flow_job(session, job_id) or job
+                if str(exc).startswith("packet approval is blocked for revision "):
+                    _prepare_flow_draft(appmain, latest)
+                    _mark_diffs_seen(session, job_id)
+                    return _hx_draft_after_proceed(appmain, session, latest, review_required=True)
                 message = t("flow.review_revision_changed") if type(exc).__name__ == "ReviewRevisionConflict" else t("flow.review_calculate_pending")
                 return _diffs_body_response(latest, job_id, error_message=message)
         else:

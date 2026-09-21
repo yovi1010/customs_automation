@@ -919,6 +919,9 @@ class SourceAnchorMatcher:
             return SourceAnchorMatch(False, "source_anchor_missing")
         source_has_context = bool(_INCOTERM_CONTEXT_RE.search(value.source_excerpt))
         for row in self.rows:
+            # PDF text extraction can join the code and its own column label.
+            if re.search(rf"\b(?:{re.escape(term)}incoterms?|incoterms?{re.escape(term)})\b", row, re.IGNORECASE):
+                return SourceAnchorMatch(True, "source_anchor_token_match", row)
             if not re.search(rf"\b{re.escape(term)}\b", row, flags=re.IGNORECASE):
                 continue
             if source_has_context or _INCOTERM_CONTEXT_RE.search(row):
@@ -3874,6 +3877,7 @@ class DocumentObjectExtractionAgent:
     ) -> SchemaExtractionResult:
         """Return a current value-plus-coverage result authored by the system."""
 
+        extraction.validation_issues.extend(self._reconcile_selected_field_keys(extraction, schema=schema))
         price_basis = printed_price_unit(ocr_text)
         for row in extraction.line_items:
             if not row.unit_price_unit and price_basis:
@@ -7883,6 +7887,73 @@ OCR text:
                 schema_document_type=schema_document_type or schema.document_type.value,
             )
         return valid, issues
+
+    def _reconcile_selected_field_keys(
+        self,
+        extraction: SchemaExtractionResult,
+        *,
+        schema: DocumentReviewSchema,
+    ) -> list[SchemaValidationIssue]:
+        """Collapse repeated values and retain conflicting candidates for review."""
+
+        selected: dict[str, list[SchemaFieldValue]] = {}
+        for value in [*extraction.fields, *extraction.totals]:
+            selected.setdefault(value.key, []).append(value)
+        alternatives: dict[str, list[SchemaFieldValue]] = {}
+        for value in extraction.alternatives:
+            alternatives.setdefault(value.key, []).append(value)
+        currencies = {
+            str(value.value)
+            for value in [
+                *selected.get("currency.transaction_currency", []),
+                *alternatives.get("currency.transaction_currency", []),
+            ]
+        }
+        currency = next(iter(currencies)) if len(currencies) == 1 else None
+
+        def comparable(value: SchemaFieldValue) -> object:
+            spec = schema.field_by_key(value.key)
+            if spec is not None and spec.field_type == ReviewFieldType.MONEY:
+                amount = self._parse_decimal(str(value.value))
+                evidence = _schema_currency_evidence(value.value, value.source_excerpt)
+                if amount is not None:
+                    return (amount, evidence.code if evidence is not None else currency)
+            return value.value
+
+        retained: dict[str, SchemaFieldValue] = {}
+        issues: list[SchemaValidationIssue] = []
+        for key, values in selected.items():
+            first = values[0]
+            candidates = [*values, *alternatives.get(key, [])]
+            if any(comparable(value) != comparable(first) for value in candidates[1:]):
+                extraction.alternatives.extend(values)
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key=key,
+                        message="Conflicting extracted values require reviewer selection.",
+                        severity="review_required",
+                        rule_id="duplicate_selected_field_conflict",
+                    )
+                )
+                continue
+            # Merge only validated selected evidence; an unanchored alternative
+            # cannot supply provenance to a selected value.
+            for value in values[1:]:
+                for source in value.source_provenance:
+                    if source not in first.source_provenance:
+                        first.source_provenance.append(source)
+                first.confidence = min(first.confidence, value.confidence)
+            retained[key] = first
+        seen: set[str] = set()
+        for name in ("fields", "totals"):
+            retained_values: list[SchemaFieldValue] = []
+            for value in getattr(extraction, name):
+                if value.key in retained and value.key not in seen:
+                    retained_values.append(retained[value.key])
+                    seen.add(value.key)
+            setattr(extraction, name, retained_values)
+        extraction.alternatives = [value for value in extraction.alternatives if value.key not in retained]
+        return issues
 
     def _emit_schema_validation_warnings(
         self,
