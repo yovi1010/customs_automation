@@ -1317,7 +1317,7 @@ def _candidate_review_facts(
             "line_value",
             "Line value",
             _exact_display(candidate.exact_value, candidate.value, candidate.currency),
-            "printed",
+            _enum_value(candidate.line_value_origin),
         ),
         ("currency", "Currency", candidate.currency, "printed"),
         ("origin_country", "Origin country", candidate.origin_country or "", "printed"),
@@ -1336,7 +1336,9 @@ def _candidate_review_facts(
                 if has_exact_source
                 else "missing"
             ),
-            value_origin=origin if origin in {"printed", "calculated", "reviewer"} else "printed",
+            value_origin=origin
+            if origin in {"printed", "calculated", "inferred", "missing", "reviewer"}
+            else "printed",
         )
         for field_key, label, value, origin in values
         if value
@@ -2172,7 +2174,9 @@ def _reviewed_goods_row_from_candidate(candidate: GoodsLineCandidate) -> Reviewe
         unit=candidate.unit,
         unit_price=candidate.exact_unit_price,
         unit_price_unit=candidate.unit_price_unit,
+        unit_price_origin=candidate.unit_price_origin,
         line_value=candidate.exact_value,
+        line_value_origin=candidate.line_value_origin,
         currency=candidate.currency or None,
         origin_country=candidate.origin_country,
         observation_ids=tuple(candidate.observation_ids),
@@ -2232,6 +2236,13 @@ def _rerun_review_validation(
             job.packet_review_command_log,
             ledger.current_snapshot if ledger and ledger.snapshots else None,
         ),
+    )
+    from customs_assistant.batch.document_intelligence.packet_consistency import review_current_packet
+
+    job.packet_consistency_report = review_current_packet(
+        effective_bundle,
+        job.packet_consistency_report,
+        evidence_changed=True,
     )
     job.document_validation_report = report
     job.packet_review_summary = build_packet_review_summary(report)

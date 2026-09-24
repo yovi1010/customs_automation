@@ -31,6 +31,14 @@ class OcrTerminalFailureError(RuntimeError):
         self.timed_out = timed_out
 
 
+class OcrNonRetryableFailureError(RuntimeError):
+    """Terminal provider failure that the OCR queue must not retry."""
+
+    def __init__(self, error_category: str) -> None:
+        super().__init__("OCR verification requires manual review.")
+        self.error_category = error_category or "failed"
+
+
 @dataclass(frozen=True)
 class OcrQueueRequest:
     """One file-scoped OCR operation submitted to the bounded queue."""
@@ -232,6 +240,19 @@ class BoundedOcrQueue:
             except Exception as exc:
                 timed_out = False
                 last_error_category = exc.__class__.__name__
+                if isinstance(exc, OcrNonRetryableFailureError):
+                    self._publish(
+                        OcrFileExecutionState(
+                            file_id=work.request.file_id,
+                            status=OcrExecutionStatus.FAILED,
+                            attempts=attempt,
+                            max_attempts=self.max_attempts,
+                            error_category=exc.error_category,
+                        )
+                    )
+                    if not work.future.done():
+                        work.future.set_exception(exc)
+                    return
             else:
                 if work.future.cancelled():
                     return

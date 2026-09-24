@@ -729,6 +729,10 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             )
             if current_revision != expected_revision:
                 raise ReviewRevisionConflict(expected_revision, current_revision)
+            commands = job.packet_review_command_log.commands if job.packet_review_command_log else []
+            if (commands and commands[-1].reason == "explicit_draft_review_confirmation"
+                    and persisted.provisional_decision_preview != job.provisional_decision_preview):
+                raise ReviewRevisionConflict(expected_revision, current_revision)
             c.execute(
                 "UPDATE batch_jobs SET payload=?,updated_at=?,owner_id=?,tenant_id=? "
                 "WHERE job_id=? AND owner_id=? AND tenant_id=?",
@@ -757,7 +761,9 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             ).fetchone()
             if row is None:
                 raise PermissionError("batch job is not accessible")
-            persisted = BatchJob.model_validate_json(row["payload"])
+            from customs_assistant.batch.provisional_decision import preview_view, retain_preview_edits
+            stored = BatchJob.model_validate_json(row["payload"])
+            persisted = preview_view(stored)
             if (
                 item_index < 0
                 or item_index >= len(job.items)
@@ -803,6 +809,7 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             persisted.items = items
             from customs_assistant.batch.declaration_classification import synchronize_manual_classification
             synchronize_manual_classification(persisted, item_index=item_index)
+            persisted = retain_preview_edits(stored, persisted)
             c.execute(
                 "UPDATE batch_jobs SET payload=?,updated_at=? "
                 "WHERE job_id=? AND owner_id=? AND tenant_id=?",
@@ -827,7 +834,9 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             ).fetchone()
             if row is None:
                 raise PermissionError("batch job is not accessible")
-            persisted = BatchJob.model_validate_json(row["payload"])
+            from customs_assistant.batch.provisional_decision import preview_view, retain_preview_edits
+            stored = BatchJob.model_validate_json(row["payload"])
+            persisted = preview_view(stored)
             if (persisted.items != expected_job.items
                     or persisted.regulatory_context != expected_job.regulatory_context
                     or persisted.regulatory_effective_date != expected_job.regulatory_effective_date
@@ -845,6 +854,7 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 before.customs_value = after.customs_value
                 before.duty_amount = after.duty_amount
                 before.user_edited = after.user_edited
+            persisted = retain_preview_edits(stored, persisted)
             c.execute(
                 "UPDATE batch_jobs SET payload=?,updated_at=? WHERE job_id=? AND owner_id=? AND tenant_id=?",
                 (persisted.model_dump_json(exclude_none=False), _iso(_now()), job.job_id, job.owner_id, job.tenant_id),

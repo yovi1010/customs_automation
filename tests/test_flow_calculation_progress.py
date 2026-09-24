@@ -50,10 +50,13 @@ def test_provisional_rows_show_processing_and_hide_calculate():
     assert "disabled" in re.search(r'<button[^>]*id="flow-export-xml"[^>]*>', html).group()
 
 
-def test_provisional_page_keeps_checking_for_background_results():
-    html = _render(_pending(), "unavailable")
-    assert 'hx-trigger="every 1.5s"' in html
+def test_uncalculated_page_does_not_poll_without_a_running_calculation():
+    job = _pending()
+    job.packet_snapshot_ledger = job.packet_snapshot_ledger.model_copy(update={"approvals": ()})
+    html = _render(job, "unavailable")
+    assert 'hx-trigger="every 1.5s"' not in html
     assert "flow-processing-banner" not in html
+    assert "/draft/preview" in html
 
 
 def test_completed_partial_results_stop_spinner():

@@ -16,11 +16,20 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
 from customs_assistant.batch.document_intelligence.review_questions import (
     ReviewImpactDomain,  # noqa: TC001 - Pydantic resolves this enum at runtime.
 )
+from customs_assistant.batch.document_intelligence.models import FieldValueOrigin
 from customs_assistant.core.observations import ExactCustomsNumber  # noqa: TC001
 
 
 class _ReviewModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ConfirmationReviewDecision(_ReviewModel):
+    """Audited interpretation of a proposed fact, without valuation approval."""
+
+    status: Literal["confirmed", "rejected"]
+    value: str
+    reason: str = Field(min_length=3, max_length=500)
 
 
 class ReviewCommandType(StrEnum):
@@ -63,7 +72,9 @@ class ReviewedGoodsRow(_ReviewModel):
     unit: str | None = None
     unit_price: ExactCustomsNumber | None = None
     unit_price_unit: str | None = None
+    unit_price_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
     line_value: ExactCustomsNumber | None = None
+    line_value_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     origin_country: str | None = None
     package_count: str | None = None

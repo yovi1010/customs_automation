@@ -40,6 +40,7 @@ from customs_assistant.origin.deterministic_evaluator import (
     evaluate_origin_deterministically,
 )
 from customs_assistant.origin.filing_requirements import OriginClaimRequirementService
+from customs_assistant.origin.batch_recommendation import BatchOriginRecommendation
 from customs_assistant.origin.rules_data import (
     AGREEMENT_RULES,
     CumulationType,
@@ -306,6 +307,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
     preference_claimed: bool = False
     preference_available: bool = False
     preference_needs_review: bool = False
+    batch_recommendation: BatchOriginRecommendation | None = None
 
     def to_origin_flow_result(self) -> OriginFlowResult:
         """Convert the declaration result to the shared origin flow contract.
@@ -345,6 +347,63 @@ class DeclarationOriginPreferenceResult(BaseModel):
             applied_override=self.applied_override,
             origin_evidence_pack=self.origin_evidence_pack,
         )
+
+
+def attach_batch_origin_recommendation(
+    result: DeclarationOriginPreferenceResult,
+    recommendation: BatchOriginRecommendation,
+) -> DeclarationOriginPreferenceResult:
+    """Attach an advisory recommendation and surface conflicts with domain checks."""
+
+    conflicts: list[str] = []
+    deterministic_country = result.non_preferential_origin_country
+    recommended_country = recommendation.supported_non_preferential_origin
+    if (
+        deterministic_country
+        and recommended_country
+        and deterministic_country.strip().casefold() != recommended_country.strip().casefold()
+    ):
+        conflicts.append(
+            "The origin recommendation conflicts with the deterministic non-preferential origin result."
+        )
+    if (
+        recommendation.potential_preference_country
+        and result.status
+        in {
+            DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY,
+            DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE,
+        }
+    ):
+        conflicts.append(
+            "The origin recommendation suggests potential preference where deterministic checks do not support it."
+        )
+    if conflicts:
+        conflict_reason = " ".join(conflicts)
+        recommendation = recommendation.model_copy(
+            update={
+                "status": "abstained",
+                "missing_evidence": tuple(dict.fromkeys([*recommendation.missing_evidence, *conflicts])),
+                "reason": " ".join([recommendation.reason, conflict_reason]),
+            },
+            deep=True,
+        )
+        result = result.model_copy(
+            update={
+                "warnings": list(dict.fromkeys([*result.warnings, *conflicts])),
+                "review_actions": [
+                    *result.review_actions,
+                    DeclarationOriginReviewAction(
+                        action_id=f"origin:recommendation-conflict:{result.line_id}",
+                        label="Review conflicting origin recommendation",
+                        category="recommendation_conflict",
+                        reason=conflict_reason,
+                        citation=(result.treaty_citations[0].citation if result.treaty_citations else None),
+                    ),
+                ],
+            },
+            deep=True,
+        )
+    return result.model_copy(update={"batch_recommendation": recommendation}, deep=True)
 
 
 class DeclarationOriginRuleProvider(Protocol):

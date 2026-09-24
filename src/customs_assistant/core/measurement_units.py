@@ -140,6 +140,13 @@ def canonical_unit(unit_text: object) -> str:
         return ""
     if token in _TOKEN_TO_CANONICAL:
         return _TOKEN_TO_CANONICAL[token]
+    # OCR commonly joins a quantity to its unit ("13300.00KGS"). Require
+    # an entire quantity/unit expression so product identifiers are not units.
+    attached = re.fullmatch(r"[-+]?\d[\d.,\s]*\s*([a-zA-Z³]+[23]?)", raw)
+    if attached:
+        canonical = _TOKEN_TO_CANONICAL.get(_normalize_token(attached[1]))
+        if canonical:
+            return canonical
     for part in _NON_TOKEN_RE.split(raw.casefold().replace("³", "3")):
         if part in _TOKEN_TO_CANONICAL:
             return _TOKEN_TO_CANONICAL[part]

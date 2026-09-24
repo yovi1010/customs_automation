@@ -85,7 +85,13 @@ RepairMode = Literal[
 class _DynamicRepairProvider(BaseLLMProvider):
     """Network-free provider driven by stable IDs in each runtime prompt."""
 
-    model = "synthetic-gemini-repair"
+    model = "gpt-6-luna"
+
+    async def generate_structured(self, prompt: str, *, response_model, system=None, **kwargs):
+        """Validate the candidate generation contract before repair is exercised."""
+        from types import SimpleNamespace
+        raw = await self.generate(prompt, system=system, json_mode=True)
+        return SimpleNamespace(parsed=response_model.model_validate_json(raw))
 
     def __init__(
         self,
@@ -139,6 +145,12 @@ class _DynamicRepairProvider(BaseLLMProvider):
 
     def _generation_response(self, prompt: str) -> str:
         regions = _candidate_prompt_regions(prompt)
+        def cited_field(key: str, value: str, excerpt: str) -> dict[str, object]:
+            field = _field(key, value, excerpt)
+            source = next(region for region in regions if excerpt in str(region["text"]))
+            field["observation_ids"] = source["observation_ids"]
+            return field
+
         row_responses: list[dict[str, object]] = []
         for region in regions:
             kind = str(region["kind"])
@@ -191,15 +203,15 @@ class _DynamicRepairProvider(BaseLLMProvider):
                 "document_type": "commercial_invoice",
                 "role": "primary_goods_invoice",
                 "fields": [
-                    _field("invoice.invoice_number", "INV-REPAIR-1", "Invoice Number: INV-REPAIR-1"),
-                    _field("invoice.invoice_date", "2026-07-16", "Invoice Date: 2026-07-16"),
-                    _field("party.seller", "Synthetic Exporter", "Seller: Synthetic Exporter"),
-                    _field("party.buyer", "Synthetic Importer", "Buyer: Synthetic Importer"),
-                    _field("currency.transaction_currency", "EUR", "Currency: EUR"),
+                    cited_field("invoice.invoice_number", "INV-REPAIR-1", "Invoice Number: INV-REPAIR-1"),
+                    cited_field("invoice.invoice_date", "2026-07-16", "Invoice Date: 2026-07-16"),
+                    cited_field("party.seller", "Synthetic Exporter", "Seller: Synthetic Exporter"),
+                    cited_field("party.buyer", "Synthetic Importer", "Buyer: Synthetic Importer"),
+                    cited_field("currency.transaction_currency", "EUR", "Currency: EUR"),
                 ],
                 "totals": [
-                    _field("invoice.goods_value", "50.00 EUR", "Goods value: 50.00 EUR"),
-                    _field("invoice.total_amount", "50.00 EUR", "Invoice total: 50.00 EUR"),
+                    cited_field("invoice.goods_value", "50.00 EUR", "Goods value: 50.00 EUR"),
+                    cited_field("invoice.total_amount", "50.00 EUR", "Invoice total: 50.00 EUR"),
                 ],
                 "alternatives": [],
                 "row_responses": row_responses,

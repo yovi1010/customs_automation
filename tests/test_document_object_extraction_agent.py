@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+from decimal import Decimal
 
 import pytest
 
@@ -41,6 +42,34 @@ Goods value 1200.00 EUR
 Invoice total 1200.00 EUR
 Fresh oranges 100 cartons 1200.00 EUR
 """
+
+
+def test_candidate_exact_number_retains_printed_numeric_token() -> None:
+    """Candidate normalization retains raw text beside its exact value."""
+
+    exact = DocumentObjectExtractionAgent._candidate_exact_number_contract(
+        "1 234,56",
+        currency="EUR",
+    )
+
+    assert exact is not None
+    assert exact.raw_token == "1 234,56"
+    assert exact.canonical == "1234.56"
+    assert exact.value == Decimal("1234.56")
+    assert exact.currency == "EUR"
+
+
+def test_candidate_zero_and_absent_costs_remain_distinct() -> None:
+    """An evidenced zero cost is not normalized into a missing cost."""
+
+    zero = DocumentObjectExtractionAgent._candidate_exact_number_contract(
+        "0.00",
+        currency="USD",
+    )
+
+    assert zero is not None and zero.value == Decimal("0.00")
+    assert DocumentObjectExtractionAgent._candidate_exact_number_contract(None) is None
+    assert DocumentObjectExtractionAgent._candidate_exact_number(None) is None
 
 REPAIRABLE_INVOICE_OCR = INVOICE_OCR.replace(
     "Currency EUR",

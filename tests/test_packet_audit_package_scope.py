@@ -89,8 +89,12 @@ def test_unlinked_package_rows_remain_reviewable_without_setting_totals():
     assert len(bundle.declaration_facts.packages.review_only_rows) == 2
     assert bundle.declaration_facts.packages.package_count is None
     bundle.declaration_facts.packages.rows = [_row("packing.pdf", "p1", "drums", 20), _row("packing.pdf", "p2", "IBC", 4)]
-    issue = next(i for i in PacketConsistencyReviewer().review(bundle).issues if i.issue_id == "package_composition_mismatch")
-    assert "link" in issue.suggested_action.lower()
+    report = PacketConsistencyReviewer().review(bundle)
+    assert not any(i.issue_id == "package_composition_mismatch" for i in report.issues)
+    # Unlinked sources remain inspectable, but cannot establish a disagreement
+    # with the current shipment or supply its declaration totals.
+    assert len(bundle.declaration_facts.packages.review_only_rows) == 2
+    assert bundle.declaration_facts.packages.package_count is None
 
 
 def test_draft_surfaces_package_breakdown_conflict_even_when_total_agrees():
@@ -105,8 +109,14 @@ def test_draft_surfaces_package_breakdown_conflict_even_when_total_agrees():
         message="Equal totals have different package breakdowns.", evidence_snippets=["packing.pdf: 20 drums, 4 IBC", "bill.pdf: 22 drums, 2 IBC"],
         suggested_action="Confirm shipment links and reconcile the packing breakdown.", section="packing",
     )]))
+    job.document_bundle = DocumentBundle()
+    job.document_bundle.declaration_facts.packages.rows = [
+        _row("packing.pdf", "p1", "drums", 20), _row("packing.pdf", "p2", "IBC", 4),
+        _row("bill.pdf", "b1", "drum", 22), _row("bill.pdf", "b2", "IBC", 2),
+    ]
     page = str(to_xml(render_flow_draft_body(job.job_id, items=[], matrix=build_packet_comparison_matrix(DocumentBundle()), worksheet=None, flagged=False, lodging_office="", job=job)))
     from app.i18n import t_strict
-    assert t_strict("batch.review_issue_conflict_consequence") in page
-    assert "20 drums, 4 IBC" in page
-    assert t_strict("batch.review_issue_conflict_action") in page
+    assert t_strict("flow.packet_open_diffs") in page
+    assert f'/batch/flow/{job.job_id}/diffs' in page
+    assert "20 drums, 4 IBC" not in page
+    assert t_strict("batch.review_issue_conflict_consequence") not in page

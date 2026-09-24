@@ -600,6 +600,8 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 }
 .flow-field-row { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr auto; gap: 12px; padding: 10px 12px; border-bottom: 1px solid #E2E8F0; align-items: center; }
 .flow-field-row:last-child { border-bottom: 0; }
+.flow-field-row > *, .flow-field-row form > input { min-width: 0; }
+.flow-decl-sources { display: flex; flex-direction: column; gap: 4px; font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .flow-diff-option { grid-template-columns:1fr; }
   #flow-root:has(#flow-diffs-body) .flow-stepper { flex-wrap:wrap; }
@@ -688,6 +690,9 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
 #flow-draft-body button.flow-strip-col.is-open.is-dirty {
   box-shadow: inset 3px 0 0 #CA8A04, inset 0 0 0 1px #2563EB;
 }
+#flow-draft-body input.is-missing, #flow-decl-body input.is-missing {
+  background: #FFFBEB; border: 1px solid #D97706;
+}
 #flow-draft-body button.flow-strip-col.is-missing,
 #flow-draft-body .flow-cell-chip.flow-duty-unavailable {
   background: #FFFBEB;
@@ -733,6 +738,10 @@ input.flow-text:focus, select.flow-text:focus { outline: 2px solid #2563EB; outl
   white-space: nowrap;
 }
 #flow-draft-body .flow-table-card { overflow-x: auto; overflow-y: visible; }
+#flow-draft-body .flow-edit-cell { display: flex; flex-direction: column; gap: 8px; min-width: 0; width: 100%; }
+#flow-draft-body .flow-edit-cell > * { min-width: 0; max-width: 100%; box-sizing: border-box; }
+#flow-draft-body .flow-source-action { white-space: normal; overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
+#flow-draft-body .flow-edit-cell .flow-source-action { align-self: flex-start; font-size: 12px; padding: 4px; white-space: nowrap; }
 #flow-draft-body table.flow-data { table-layout: fixed; width: 100%; }
 #flow-draft-body table.flow-data col.flow-col-row { width: 3%; }
 #flow-draft-body table.flow-data col.flow-col-desc { width: 24%; }
@@ -1288,8 +1297,7 @@ def taric_code_html(code: str | None, *, size: str = "") -> object:
     digits = "".join(ch for ch in str(code or "") if ch.isdigit())
     if not digits:
         return Span("—", cls="flow-muted")
-    digits = digits.ljust(10, "0")[:10]
-    parts = (digits[0:4], digits[4:6], digits[6:8], digits[8:10])
+    parts = tuple(part for part in (digits[0:4], digits[4:6], digits[6:8], digits[8:]) if part)
     cls = f"flow-taric-code {size}".strip()
     return Span(*(Span(part) for part in parts), cls=cls)
 

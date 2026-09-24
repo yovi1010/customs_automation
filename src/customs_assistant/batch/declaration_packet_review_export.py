@@ -27,6 +27,7 @@ from customs_assistant.batch.document_intelligence.packet_readiness import (
     PacketReadinessState,
     build_packet_readiness_state,
 )
+from customs_assistant.batch.document_intelligence.packet_consistency import PacketConsistencyReport
 from customs_assistant.batch.document_intelligence.review_corrections import (
     HumanCorrectionEvent,
 )
@@ -48,7 +49,7 @@ from customs_assistant.core.models import CustomsMetadataValue
 if TYPE_CHECKING:
     from customs_assistant.batch.models import BatchJob
 
-DECLARATION_PACKET_REVIEW_EXPORT_SCHEMA_VERSION = "T302.declaration_packet_review_export.v1"
+DECLARATION_PACKET_REVIEW_EXPORT_SCHEMA_VERSION = "T302.declaration_packet_review_export.v2"
 UNRESOLVED_REVIEW_ISSUES_WARNING = (
     "Unresolved packet review issues require human attention before relying on "
     "this export for declaration preparation or filing."
@@ -275,6 +276,7 @@ class DeclarationPacketReviewExport(BaseModel):
         taric_ntm_statuses: Group-level TARIC/NTM enrichment statuses.
         packet_readiness_status: Packet readiness lifecycle status or not_checked.
         packet_readiness: Optional readiness state preserving unresolved issue IDs.
+        packet_consistency_report: Canonical comparison issues and component outcomes.
         open_review_issues: Open blocking/review-required packet issues.
         review_issue_decisions: Resolved/ignored packet issue decisions.
         human_correction_events: Human correction events with old/new values.
@@ -298,6 +300,7 @@ class DeclarationPacketReviewExport(BaseModel):
     taric_ntm_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(default_factory=list)
     packet_readiness_status: str = "not_checked"
     packet_readiness: PacketReadinessState | None = None
+    packet_consistency_report: PacketConsistencyReport | None = None
     open_review_issues: list[DeclarationPacketReviewIssueAuditRecord] = Field(default_factory=list)
     review_issue_decisions: list[DeclarationPacketReviewIssueAuditRecord] = Field(default_factory=list)
     human_correction_events: list[DeclarationPacketReviewCorrectionEventExport] = Field(default_factory=list)
@@ -329,6 +332,7 @@ def build_declaration_packet_review_export(
     taric_ntm_statuses: Sequence[DeclarationGroupTaricEnrichmentStatus] | None = None,
     review_queue: ReviewQueue | None = None,
     packet_readiness: PacketReadinessState | None = None,
+    packet_consistency_report: PacketConsistencyReport | None = None,
     human_correction_events: Sequence[HumanCorrectionEvent] | None = None,
     domain_confirmations: Sequence[DomainConfirmationRecord] | None = None,
     export_warnings: Sequence[str] | None = None,
@@ -348,6 +352,8 @@ def build_declaration_packet_review_export(
         review_queue: Issue-focused packet review queue with action statuses.
         packet_readiness: Optional packet readiness lifecycle state. If omitted
             and a review queue is supplied, readiness is derived from the queue.
+        packet_consistency_report: Canonical packet comparison result to preserve
+            alongside the review queue and validation summary.
         human_correction_events: Human correction events to preserve for audit.
         domain_confirmations: Snapshot-bound reviewer confirmations to preserve for audit.
         export_warnings: Non-blocking export warnings.
@@ -432,6 +438,10 @@ def build_declaration_packet_review_export(
             readiness.status.value if readiness is not None else "not_checked"
         ),
         packet_readiness=readiness.model_copy(deep=True) if readiness is not None else None,
+        packet_consistency_report=(
+            packet_consistency_report.model_copy(deep=True)
+            if packet_consistency_report is not None else None
+        ),
         open_review_issues=open_review_issues,
         review_issue_decisions=review_issue_decisions,
         human_correction_events=correction_event_exports,
@@ -489,6 +499,7 @@ def build_declaration_packet_review_export_from_batch(
         taric_ntm_statuses=batch.declaration_group_taric_statuses,
         review_queue=batch.packet_review_queue,
         packet_readiness=batch.packet_readiness,
+        packet_consistency_report=batch.packet_consistency_report,
         human_correction_events=batch.human_correction_events,
         domain_confirmations=batch.domain_confirmations,
         export_warnings=export_warnings,

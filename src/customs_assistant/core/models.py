@@ -1339,6 +1339,7 @@ class Item(BaseModel):
     """Product to be classified."""
 
     description: str
+    regulatory_effective_date: date | None = None
     product_profile: ProductProfile = Field(default_factory=ProductProfile)
     material: str | None = None
     intended_use: str | None = None

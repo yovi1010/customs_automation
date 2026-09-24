@@ -21,6 +21,11 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 from customs_assistant.batch.language_detection import detect_document_languages
 from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.batch.ocr_artifacts import combine_layout_artifacts
+from customs_assistant.batch.mistral_ocr_client import (
+    MISTRAL_OCR_MODEL,
+    MISTRAL_OCR_PROFILE_VERSION,
+    MistralOcrClient,
+)
 from customs_assistant.batch.ocr_quality import (
     ImagePreprocessor,
     OcrBoundingBox,
@@ -66,46 +71,15 @@ except ImportError:
 
 HAS_MISTRAL = True
 
-
-class _MistralOcrResource(Protocol):
-    """Subset of the Mistral OCR client used by batch extraction."""
-
-    async def process_async(self, *args: object, **kwargs: object) -> object:
-        """Process a document with OCR."""
-
-
-class _MistralClient(Protocol):
-    """Mistral client surface required by this module."""
-
-    ocr: _MistralOcrResource
-
-
-class _MistralClientFactory(Protocol):
-    """Callable that builds a Mistral client."""
-
-    def __call__(self, *, api_key: str) -> _MistralClient:
-        """Create a client from an API key."""
-
-
-Mistral: _MistralClientFactory | None = None
-
-
-def _get_mistral_client_factory() -> _MistralClientFactory | None:
-    """Import and cache the Mistral client factory on first OCR use."""
-
-    global HAS_MISTRAL, Mistral
-    if not HAS_MISTRAL:
-        return None
-    if Mistral is None:
-        try:
-            from mistralai import Mistral as imported_mistral
-        except ImportError:
-            HAS_MISTRAL = False
-            return None
-        Mistral = imported_mistral
-    return Mistral
-
 logger = logging.getLogger(__name__)
+
+
+def _provider_value(provider: object, key: str, default: object = None) -> object:
+    """Read one provider field from a mapping or SDK-style object."""
+
+    if isinstance(provider, dict):
+        return provider.get(key, default)
+    return getattr(provider, key, default)
 
 
 class _HtmlTableParser(HTMLParser):
@@ -116,17 +90,22 @@ class _HtmlTableParser(HTMLParser):
 
         super().__init__()
         self.rows: list[list[str]] = []
-        self._current_row: list[str] | None = None
+        self.spanned_rows: list[list[tuple[str, int, int]]] = []
+        self._current_row: list[tuple[str, int, int]] | None = None
         self._current_cell_parts: list[str] | None = None
+        self._current_row_span = 1
+        self._current_column_span = 1
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Track row and cell starts."""
 
-        _ = attrs
         if tag.lower() == "tr":
             self._current_row = []
         elif tag.lower() in {"td", "th"}:
             self._current_cell_parts = []
+            attributes = dict(attrs)
+            self._current_row_span = _positive_span(attributes.get("rowspan"))
+            self._current_column_span = _positive_span(attributes.get("colspan"))
 
     def handle_data(self, data: str) -> None:
         """Append data to the active cell."""
@@ -141,12 +120,24 @@ class _HtmlTableParser(HTMLParser):
         if lowered in {"td", "th"} and self._current_cell_parts is not None:
             if self._current_row is not None:
                 cell_text = " ".join(" ".join(self._current_cell_parts).split())
-                self._current_row.append(cell_text)
+                self._current_row.append(
+                    (cell_text, self._current_row_span, self._current_column_span)
+                )
             self._current_cell_parts = None
         elif lowered == "tr" and self._current_row is not None:
-            if any(cell.strip() for cell in self._current_row):
-                self.rows.append(self._current_row)
+            self.spanned_rows.append(self._current_row)
+            if any(cell[0].strip() for cell in self._current_row):
+                self.rows.append([cell[0] for cell in self._current_row])
             self._current_row = None
+
+
+def _positive_span(value: str | None) -> int:
+    """Return a safe positive HTML table span, defaulting malformed values."""
+
+    try:
+        return max(1, int(value or "1"))
+    except (TypeError, ValueError):
+        return 1
 
 
 class OcrResult(BaseModel):
@@ -171,6 +162,7 @@ class OcrResult(BaseModel):
     source: str = ""
     success: bool = False
     error: str | None = None
+    retryable: bool = False
     provider: str = ""
     attempts: int = Field(default=0, ge=0)
     pages: int | None = Field(default=None, ge=0)
@@ -757,15 +749,16 @@ class DocumentExtractor:
     def _page_markdown_with_tables(self, page: object) -> str:
         """Return page markdown with Mistral table placeholders replaced."""
 
-        header = getattr(page, "header", None) or ""
-        footer = getattr(page, "footer", None) or ""
-        page_md = f"{header}\n\n{page.markdown}" if header else str(page.markdown)
+        header = _provider_value(page, "header", "") or ""
+        footer = _provider_value(page, "footer", "") or ""
+        markdown = _provider_value(page, "markdown", "") or ""
+        page_md = f"{header}\n\n{markdown}" if header else str(markdown)
         if footer:
             page_md = f"{page_md}\n\n{footer}"
 
-        for table in getattr(page, "tables", []) or []:
-            table_id = str(getattr(table, "id", "") or "")
-            table_content = str(getattr(table, "content", "") or "")
+        for table in _provider_value(page, "tables", []) or []:
+            table_id = str(_provider_value(table, "id", "") or "")
+            table_content = str(_provider_value(table, "content", "") or "")
             if not table_id or not table_content:
                 continue
             placeholder = f"[{table_id}]({table_id})"
@@ -795,27 +788,36 @@ class DocumentExtractor:
             Provider-neutral page layout artifact.
         """
 
-        markdown = str(getattr(page, "markdown", "") or "")
-        dimensions = getattr(page, "dimensions", None)
-        width = self._number_attr(page, "width") or self._number_attr(dimensions, "width")
-        height = self._number_attr(page, "height") or self._number_attr(dimensions, "height")
+        markdown = str(_provider_value(page, "markdown", "") or "")
+        dimensions = _provider_value(page, "dimensions", None)
+        width = self._provider_number(page, "width") or self._provider_number(dimensions, "width")
+        height = self._provider_number(page, "height") or self._provider_number(dimensions, "height")
+        provider_index = _provider_value(page, "index", None)
         tables = [
             self._layout_table_from_mistral_table(
                 table,
                 page_number=page_number,
             )
-            for table in (getattr(page, "tables", []) or [])
+            for table in (_provider_value(page, "tables", []) or [])
         ]
         blocks = self._layout_blocks_from_provider_page(page, markdown)
         tokens = self._layout_tokens_from_provider_page(page)
-        confidence_values = [
-            *[block.confidence for block in blocks if block.confidence],
-            *[token.confidence for token in tokens if token.confidence],
-            *[table.confidence for table in tables if table.confidence],
-        ]
-        confidence = min(confidence_values) if confidence_values else (0.82 if markdown.strip() else 0.25)
+        warnings = []
+        confidence_missing = any(not block.confidence_available for block in blocks)
+        if confidence_missing:
+            warnings.append("provider_confidence_missing")
+        confidence_values = [block.confidence for block in blocks]
+        confidence = min(confidence_values) if confidence_values and not confidence_missing else 0.0
+        has_region_geometry = (
+            any(block.bbox is not None for block in blocks)
+            or any(token.bbox is not None for token in tokens)
+            or any(table.bbox is not None for table in tables)
+        )
+        if not has_region_geometry:
+            warnings.append("provider_geometry_missing")
         return OcrPageLayout(
             page_number=page_number,
+            page_id=f"page-{page_number}",
             width=width,
             height=height,
             source_provider=source_provider,
@@ -824,10 +826,16 @@ class DocumentExtractor:
             tokens=tokens,
             tables=tables,
             provider_metadata={
+                "provider_page_index": provider_index,
                 "markdown_chars": len(markdown),
                 "table_count": len(tables),
                 "markdown_table_detected": self._markdown_has_table_shape(markdown),
+                "header": str(_provider_value(page, "header", "") or ""),
+                "footer": str(_provider_value(page, "footer", "") or ""),
+                "rotation_degrees": int(_provider_value(page, "rotation_angle", 0) or 0),
             },
+            rotation_degrees=int(_provider_value(page, "rotation_angle", 0) or 0),
+            extraction_warnings=warnings,
         )
 
     def _layout_table_from_mistral_table(
@@ -838,11 +846,14 @@ class DocumentExtractor:
     ) -> OcrLayoutTable:
         """Convert one provider table into structured OCR cells."""
 
-        table_id = str(getattr(table, "id", "") or "")
-        content = str(getattr(table, "content", "") or "")
-        html_rows = self._html_table_rows(content)
-        columns = self._canonical_columns_from_html_rows(html_rows)
-        provider_cells = list(getattr(table, "cells", []) or [])
+        table_id = str(_provider_value(table, "id", "") or "")
+        content = str(_provider_value(table, "content", "") or "")
+        grid = self._html_table_grid(content)
+        columns = [
+            self._canonical_column_name(cell[0])
+            for cell in (grid[0] if grid else [])
+        ]
+        provider_cells = list(_provider_value(table, "cells", []) or [])
         if provider_cells:
             cells = [
                 self._layout_cell_from_provider_cell(
@@ -854,17 +865,19 @@ class DocumentExtractor:
             ]
         else:
             cells = self._layout_cells_from_html_rows(
-                html_rows,
+                grid,
                 columns=columns,
                 page_number=page_number,
             )
         return OcrLayoutTable(
             table_id=table_id,
             raw_provider_id=table_id,
-            bbox=self._bbox_from_provider(getattr(table, "bbox", None)),
-            confidence=self._confidence_from_provider(table, default=0.82),
+            bbox=self._bbox_from_provider(_provider_value(table, "bbox", None)),
+            confidence=self._optional_confidence(table),
+            confidence_available=_provider_value(table, "confidence", None) is not None,
             columns=columns,
             cells=cells,
+            html_content=content,
         )
 
     def _layout_cell_from_provider_cell(
@@ -878,14 +891,16 @@ class DocumentExtractor:
 
         row_index = self._int_attr(cell, "row_index", "row", "row_idx")
         column_index = self._int_attr(cell, "column_index", "column", "col_index", "col")
-        column_name = self._column_name_for_index(columns, column_index, str(getattr(cell, "text", "") or ""))
+        text = str(_provider_value(cell, "text", "") or _provider_value(cell, "content", "") or "")
+        column_name = self._column_name_for_index(columns, column_index, text)
         return OcrTableCell(
             row_index=row_index,
             column_index=column_index,
             column_name=column_name,
-            text=str(getattr(cell, "text", "") or ""),
-            bbox=self._bbox_from_provider(getattr(cell, "bbox", None)),
-            confidence=self._confidence_from_provider(cell, default=0.82),
+            text=text,
+            bbox=self._bbox_from_provider(_provider_value(cell, "bbox", None)),
+            confidence=self._optional_confidence(cell),
+            confidence_available=_provider_value(cell, "confidence", None) is not None,
             page_number=page_number,
             row_span=max(1, self._int_attr(cell, "row_span", "rowspan")),
             column_span=max(1, self._int_attr(cell, "column_span", "col_span", "colspan")),
@@ -893,7 +908,7 @@ class DocumentExtractor:
 
     def _layout_cells_from_html_rows(
         self,
-        rows: list[list[str]],
+        rows: list[list[tuple[str, int, int]]],
         *,
         columns: list[str],
         page_number: int,
@@ -902,15 +917,17 @@ class DocumentExtractor:
 
         cells: list[OcrTableCell] = []
         for row_index, row in enumerate(rows):
-            for column_index, text in enumerate(row):
+            for column_index, (text, row_span, column_span) in enumerate(row):
                 cells.append(
                     OcrTableCell(
                         row_index=row_index,
                         column_index=column_index,
                         column_name=self._column_name_for_index(columns, column_index, text),
                         text=text,
-                        confidence=0.8,
+                        confidence=0.0,
                         page_number=page_number,
+                        row_span=row_span,
+                        column_span=column_span,
                     )
                 )
         return cells
@@ -922,15 +939,16 @@ class DocumentExtractor:
     ) -> list[OcrLayoutBlock]:
         """Return layout blocks from provider page objects or markdown lines."""
 
-        provider_blocks = list(getattr(page, "blocks", []) or [])
+        provider_blocks = list(_provider_value(page, "blocks", []) or [])
         if provider_blocks:
             return [
                 OcrLayoutBlock(
-                    block_id=str(getattr(block, "id", "") or getattr(block, "block_id", "") or f"block-{index}"),
-                    kind=str(getattr(block, "kind", "") or getattr(block, "type", "") or "text"),
-                    text=str(getattr(block, "text", "") or ""),
-                    bbox=self._bbox_from_provider(getattr(block, "bbox", None)),
-                    confidence=self._confidence_from_provider(block, default=0.82),
+                    block_id=str(_provider_value(block, "id", "") or _provider_value(block, "block_id", "") or f"block-{index}"),
+                    kind=str(_provider_value(block, "kind", "") or _provider_value(block, "type", "") or "text"),
+                    text=str(_provider_value(block, "content", "") or _provider_value(block, "text", "") or ""),
+                    bbox=self._bbox_from_provider(_provider_value(block, "bbox", None) or block),
+                    confidence=self._optional_confidence(block),
+                    confidence_available=self._measured_confidence(block) is not None,
                 )
                 for index, block in enumerate(provider_blocks, 1)
             ]
@@ -943,7 +961,7 @@ class DocumentExtractor:
                         block_id=f"line-{index}",
                         kind="line",
                         text=line,
-                        confidence=0.82,
+                        confidence=0.0,
                     )
                 )
         return blocks
@@ -952,15 +970,15 @@ class DocumentExtractor:
         """Return OCR tokens from provider page objects when available."""
 
         tokens: list[OcrLayoutToken] = []
-        for token in list(getattr(page, "tokens", []) or getattr(page, "words", []) or []):
-            text = str(getattr(token, "text", "") or getattr(token, "word", "") or "")
+        for token in list(_provider_value(page, "tokens", []) or _provider_value(page, "words", []) or []):
+            text = str(_provider_value(token, "text", "") or _provider_value(token, "word", "") or "")
             if not text:
                 continue
             tokens.append(
                 OcrLayoutToken(
                     text=text,
-                    bbox=self._bbox_from_provider(getattr(token, "bbox", None)),
-                    confidence=self._confidence_from_provider(token, default=0.82),
+                    bbox=self._bbox_from_provider(_provider_value(token, "bbox", None)),
+                    confidence=self._optional_confidence(token),
                 )
             )
         return tokens
@@ -972,6 +990,33 @@ class DocumentExtractor:
         parser = _HtmlTableParser()
         parser.feed(content or "")
         return parser.rows
+
+    @staticmethod
+    def _html_table_grid(content: str) -> list[list[tuple[str, int, int]]]:
+        """Expand HTML row/column spans into stable canonical grid positions."""
+
+        parser = _HtmlTableParser()
+        parser.feed(content or "")
+        occupied: dict[tuple[int, int], tuple[str, int, int]] = {}
+        for row_index, row in enumerate(parser.spanned_rows):
+            column_index = 0
+            for text, row_span, column_span in row:
+                while (row_index, column_index) in occupied:
+                    column_index += 1
+                occupied[(row_index, column_index)] = (text, row_span, column_span)
+                for row_offset in range(row_span):
+                    for column_offset in range(column_span):
+                        if row_offset or column_offset:
+                            occupied[(row_index + row_offset, column_index + column_offset)] = ("", 1, 1)
+                column_index += column_span
+        if not occupied:
+            return []
+        height = max(row for row, _column in occupied) + 1
+        width = max(column for _row, column in occupied) + 1
+        return [
+            [occupied.get((row, column), ("", 1, 1)) for column in range(width)]
+            for row in range(height)
+        ]
 
     @staticmethod
     def _markdown_has_table_shape(markdown: str) -> bool:
@@ -1036,10 +1081,26 @@ class DocumentExtractor:
         if value is None:
             return None
         if isinstance(value, dict):
-            return OcrBoundingBox.model_validate(value)
+            if {"x0", "y0", "x1", "y1"}.issubset(value):
+                return OcrBoundingBox.model_validate(value)
+            keys = ("top_left_x", "top_left_y", "bottom_right_x", "bottom_right_y")
+            if all(value.get(key) is not None for key in keys):
+                return OcrBoundingBox(
+                    x0=float(value["top_left_x"]),
+                    y0=float(value["top_left_y"]),
+                    x1=float(value["bottom_right_x"]),
+                    y1=float(value["bottom_right_y"]),
+                )
+            return None
         coordinates: dict[str, float] = {}
         for key in ("x0", "y0", "x1", "y1"):
             raw = getattr(value, key, None)
+            if raw is None:
+                raw = getattr(
+                    value,
+                    {"x0": "top_left_x", "y0": "top_left_y", "x1": "bottom_right_x", "y1": "bottom_right_y"}[key],
+                    None,
+                )
             if raw is None:
                 return None
             try:
@@ -1047,6 +1108,35 @@ class DocumentExtractor:
             except (TypeError, ValueError):
                 return None
         return OcrBoundingBox(**coordinates)
+
+    @staticmethod
+    def _optional_confidence(provider: object) -> float:
+        """Return measured provider confidence or zero when it was omitted."""
+
+        return DocumentExtractor._measured_confidence(provider) or 0.0
+
+    @staticmethod
+    def _measured_confidence(provider: object) -> float | None:
+        """Read content confidence from both legacy and current Mistral shapes."""
+
+        value = _provider_value(provider, "confidence", None)
+        if value is None:
+            scores = _provider_value(provider, "confidence_scores", None)
+            value = _provider_value(scores, "average_content_confidence_score", None)
+        try:
+            return max(0.0, min(1.0, float(value))) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _provider_number(provider: object, key: str) -> float:
+        """Read a numeric dimension from a mapping or provider object."""
+
+        value = _provider_value(provider, key, None)
+        try:
+            return float(value) if value is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
 
     @staticmethod
     def _number_attr(value: object, name: str) -> float:
@@ -1063,7 +1153,7 @@ class DocumentExtractor:
         """Return the first integer-like attribute from a provider object."""
 
         for name in names:
-            raw = getattr(value, name, None)
+            raw = _provider_value(value, name, None)
             try:
                 return max(0, int(raw))
             except (TypeError, ValueError):
@@ -1696,14 +1786,14 @@ class DocumentExtractor:
         data["items"] = items
         return data
 
-    async def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
+    async def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 1) -> str:
         """Extract text from PDF using Mistral OCR with retry for transient errors."""
         return (await self._extract_with_mistral_ocr_result(content, max_retries)).text
 
     async def _extract_with_mistral_ocr_result(
         self,
         content: bytes,
-        max_retries: int = 3,
+        max_retries: int = 1,
         file_type: str = "pdf",
         mime_type: str | None = None,
     ) -> OcrResult:
@@ -1720,19 +1810,8 @@ class DocumentExtractor:
         """
 
         api_key = get_settings().mistral_api_key
-        if not api_key:
-            logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
-            return OcrResult(
-                source="mistral_ocr",
-                provider="mistral",
-                success=False,
-                error="mistral_unavailable",
-                attempts=0,
-            )
-
-        client_factory = _get_mistral_client_factory()
-        if client_factory is None:
-            logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
+        if not api_key or not HAS_MISTRAL:
+            logger.warning("Mistral OCR requested but not available (key missing or adapter disabled)")
             return OcrResult(
                 source="mistral_ocr",
                 provider="mistral",
@@ -1744,29 +1823,27 @@ class DocumentExtractor:
         import asyncio
 
         last_exception: Exception | None = None
-        client = client_factory(api_key=api_key)
         document = self._mistral_ocr_document_payload(content, file_type, mime_type)
         for attempt in range(max_retries):
             try:
-                response = await client.ocr.process_async(
-                    document=document,
-                    model="mistral-ocr-latest",
-                    table_format="html",
-                    include_image_base64=False,
-                    extract_header=True,
-                    extract_footer=True,
-                )
+                client = MistralOcrClient(api_key)
+                try:
+                    response = await client.process(document=document)
+                finally:
+                    await client.aclose()
 
                 # Combine pages (include header/footer extracted by Mistral)
-                pages = list(getattr(response, "pages", []) or [])
+                pages = list(response.pages)
                 page_texts = [self._page_markdown_with_tables(page) for page in pages]
                 text = "\n\n".join(page_texts)
-                usage = getattr(response, "usage_info", None)
-                pages_processed = getattr(usage, "pages_processed", len(pages))
+                usage = response.usage_info
+                pages_processed = usage.get("pages_processed", len(pages))
+                if not isinstance(pages_processed, int) or isinstance(pages_processed, bool):
+                    pages_processed = len(pages)
                 layout_pages = [
                     self._page_layout_from_mistral_page(
                         page,
-                        page_number=index,
+                        page_number=self._mistral_physical_page_number(page, index),
                         source_provider="mistral",
                     )
                     for index, page in enumerate(pages, 1)
@@ -1777,8 +1854,18 @@ class DocumentExtractor:
                     normalized_text=text,
                     pages=layout_pages,
                     provider_metadata={
-                        "model": "mistral-ocr-latest",
-                        "table_format": "html",
+                        "requested_model": MISTRAL_OCR_MODEL,
+                        "returned_model": response.model,
+                        "request_profile": MISTRAL_OCR_PROFILE_VERSION,
+                        "request_options": {
+                            "table_format": "html",
+                            "include_blocks": True,
+                            "confidence_scores_granularity": "block",
+                            "include_image_base64": False,
+                            "extract_header": True,
+                            "extract_footer": True,
+                        },
+                        "usage_info": usage,
                         "pages_processed": pages_processed,
                     },
                     raw_provider_payload=self._mistral_raw_payload_summary(
@@ -1866,8 +1953,12 @@ class DocumentExtractor:
 
             except Exception as e:
                 last_exception = e
+                raw_status = getattr(e, "status_code", None)
+                if raw_status is None and getattr(e, "response", None) is not None:
+                    raw_status = getattr(e.response, "status_code", None)
+                http_status = raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else None
                 error_str = str(e).lower()
-                is_transient = any(
+                is_transient = http_status in {408, 429, 500, 502, 503, 504} if http_status else any(
                     x in error_str
                     for x in [
                         "500",
@@ -1893,13 +1984,15 @@ class DocumentExtractor:
                         metrics={
                             "attempt": attempt + 1,
                             "max_attempts": max_retries,
+                            "http_status": http_status,
                         },
                     )
                     return OcrResult(
                         source="mistral_ocr",
                         provider="mistral",
                         success=False,
-                        error=f"mistral_ocr_failed: {type(e).__name__}",
+                        error="mistral_rate_limited" if http_status == 429 else f"mistral_ocr_failed: {type(e).__name__}",
+                        retryable=is_transient,
                         attempts=attempt + 1,
                     )
                 delay = 2**attempt
@@ -1911,6 +2004,7 @@ class DocumentExtractor:
                     metrics={
                         "attempt": attempt + 1,
                         "max_attempts": max_retries,
+                        "http_status": http_status,
                         "retry_delay_seconds": delay,
                     },
                 )
@@ -1947,29 +2041,31 @@ class DocumentExtractor:
             JSON-safe provider metadata without raw binary payloads.
         """
 
-        usage = getattr(response, "usage_info", None)
-        usage_summary: dict[str, object] = {}
-        if usage is not None:
-            for name in ("pages_processed", "doc_size_bytes"):
-                value = getattr(usage, name, None)
-                if value is not None:
-                    usage_summary[name] = value
+        usage_summary = dict(_provider_value(response, "usage_info", {}) or {})
         return {
             "usage_info": usage_summary,
             "pages": [
                 {
-                    "index": index - 1,
-                    "markdown_chars": len(str(getattr(page, "markdown", "") or "")),
+                    "index": _provider_value(page, "index", index - 1),
+                    "physical_page_number": self._mistral_physical_page_number(page, index),
+                    "markdown_chars": len(str(_provider_value(page, "markdown", "") or "")),
                     "table_ids": [
-                        str(getattr(table, "id", "") or "")
-                        for table in (getattr(page, "tables", []) or [])
-                        if str(getattr(table, "id", "") or "")
+                        str(_provider_value(table, "id", "") or "")
+                        for table in (_provider_value(page, "tables", []) or [])
+                        if str(_provider_value(table, "id", "") or "")
                     ],
-                    "table_count": len(getattr(page, "tables", []) or []),
+                    "table_count": len(_provider_value(page, "tables", []) or []),
                 }
                 for index, page in enumerate(pages, 1)
             ],
         }
+
+    @staticmethod
+    def _mistral_physical_page_number(page: object, fallback: int) -> int:
+        """Map Mistral's zero-based page index to the one-based source page."""
+
+        index = _provider_value(page, "index", None)
+        return int(index) + 1 if isinstance(index, int) and index >= 0 else fallback
 
     def _manual_page_result(
         self,
@@ -2129,6 +2225,20 @@ class DocumentExtractor:
         elif not text.strip():
             error = "no_text_extracted"
         layout_artifact = None
+        # Preserve pages supplied by embedded PDF text alongside provider pages.
+        # Otherwise mixed PDFs appear incomplete after restart and repeat OCR.
+        covered_pages = {page.page_number for artifact in layout_artifacts for page in artifact.pages}
+        layout_artifacts = list(layout_artifacts)
+        for result in ordered_results:
+            if result.page_number in covered_pages:
+                continue
+            fallback = OcrFallbackRouter._layout_artifact_from_result(OcrResult(
+                text=result.text, source=result.source, provider="local",
+                page_texts=[result.text], page_results=[result.model_copy(update={"page_number": 1})],
+            ))
+            rebased = self._rebase_preview_layout_artifact(fallback, page_number=result.page_number)
+            if rebased is not None:
+                layout_artifacts.append(rebased)
         if layout_artifacts:
             layout_artifact = combine_layout_artifacts(
                 layout_artifacts,
@@ -2141,6 +2251,10 @@ class DocumentExtractor:
             source=source,
             success=success,
             error=error,
+            retryable=any(
+                bool(result.debug_metadata.get("retryable"))
+                for result in ordered_results
+            ),
             provider=provider,
             attempts=attempts,
             pages=len(ordered_results),
@@ -2263,7 +2377,7 @@ class DocumentExtractor:
         plan_actions: list[str],
         plan_quality_score: float,
         embedded_text: str = "",
-        max_retries: int = 3,
+        max_retries: int = 1,
     ) -> tuple[OcrPageResult, OcrLayoutArtifact | None, int, bool]:
         """Preprocess and OCR one rendered page image with Mistral.
 
@@ -2322,7 +2436,10 @@ class DocumentExtractor:
                     issues=list(dict.fromkeys(issues)),
                     image_metadata=preprocessed.metadata,
                     source_decision="ocr",
-                    debug_metadata={"selected_source_decision": "ocr"},
+                    debug_metadata={
+                        "selected_source_decision": "ocr",
+                        "retryable": mistral_result.retryable,
+                    },
                 ),
                 self._rebase_preview_layout_artifact(
                     mistral_result.layout_artifact,
@@ -2371,7 +2488,7 @@ class DocumentExtractor:
         plan_actions: list[str],
         plan_quality_score: float,
         embedded_text: str = "",
-        max_retries: int = 3,
+        max_retries: int = 1,
     ) -> tuple[OcrPageResult, OcrLayoutArtifact | None, int, bool]:
         """OCR one PDF page through Mistral when image rendering fails.
 
@@ -2442,7 +2559,10 @@ class DocumentExtractor:
                     preprocessing_actions=actions,
                     issues=list(dict.fromkeys(issues)),
                     source_decision="ocr",
-                    debug_metadata={"selected_source_decision": "ocr"},
+                    debug_metadata={
+                        "selected_source_decision": "ocr",
+                        "retryable": mistral_result.retryable,
+                    },
                 ),
                 self._rebase_preview_layout_artifact(
                     mistral_result.layout_artifact,

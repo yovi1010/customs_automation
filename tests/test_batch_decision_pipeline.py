@@ -149,7 +149,9 @@ class FakeExpansionProvider:
 
 
 @pytest.mark.asyncio
-async def test_pipeline_promotes_document_hs_code_and_selects_declarable_taric() -> None:
+@pytest.mark.parametrize("provisional", [False, True])
+@pytest.mark.parametrize("package_problem", [False, True])
+async def test_pipeline_promotes_document_hs_code_and_selects_declarable_taric(provisional: bool, package_problem: bool) -> None:
     invoice = "commercial_invoice.pdf"
     certificate = "certificat_origin.pdf"
     invoice_total = _declaration_fact("invoice.goods_value", "25712.50 EUR", invoice)
@@ -207,12 +209,20 @@ async def test_pipeline_promotes_document_hs_code_and_selects_declarable_taric()
         ),
     )
     pipeline = BatchDecisionPipeline()
+    if package_problem:
+        from tests.test_packet_discrepancy_regressions import packet_rows
+        bundle.declaration_facts.packages = packet_rows().declaration_facts.packages
     pipeline._determine_origin_preferences = AsyncMock(return_value=[])
     pipeline._enrich_taric_lines = AsyncMock(return_value=[])
     classifier = FakeClassifier(hostalen_classification_result())
 
+    job = BatchJob(job_id=bundle.bundle_id, document_bundle=bundle)
+    if provisional:
+        from app.routes.batch_flow_resolution import ensure_job_packet_review_state
+        ensure_job_packet_review_state(job)
     result = await pipeline.run(
-        job=BatchJob(job_id=bundle.bundle_id),
+        job=job,
+        provisional=provisional,
         document_bundle=bundle,
         classifier=classifier,
         document_code_expansion_provider=FakeExpansionProvider(),
@@ -224,6 +234,11 @@ async def test_pipeline_promotes_document_hs_code_and_selects_declarable_taric()
     assert result.processed_items[0].taric_code == "3901209000"
     assert result.processed_items[0].customs_value == 25712.5
     assert result.line_set_integrity.status == "ready"
+    pipeline._determine_origin_preferences.assert_awaited_once()
+
+    if provisional:
+        assert job.packet_snapshot_ledger.active_approval is None
+        assert job.approved_extraction_handoff is None
 
 
 def _declaration_fact(

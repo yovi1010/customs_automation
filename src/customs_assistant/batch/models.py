@@ -19,6 +19,7 @@ from customs_assistant.batch.declaration_group_classification import Declaration
 from customs_assistant.batch.declaration_line_grouping import DeclarationLineReviewGroup
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
+from customs_assistant.origin.batch_recommendation import BatchOriginRecommendation
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     ExtractionRunStatus,
@@ -35,6 +36,7 @@ from customs_assistant.batch.document_intelligence.review_corrections import (
 )
 from customs_assistant.batch.document_intelligence.review_queue import ReviewQueue
 from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
+from customs_assistant.batch.document_intelligence.packet_consistency import PacketConsistencyReport
 from customs_assistant.batch.document_intelligence.snapshots import (
     DerivedArtifact,
     PacketSnapshotLedger,
@@ -43,6 +45,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.batch.domain_confirmation_models import DomainConfirmationRecord
 from customs_assistant.batch.domain_failures import DomainFailureOutcome
+from customs_assistant.batch.domain_dossiers import SnapshotBoundDomainDossiers
 from customs_assistant.batch.domain_readiness import BatchReadinessAggregate
 from customs_assistant.batch.line_set_integrity import (
     LineSetChangeEvent,
@@ -832,6 +835,8 @@ class ProcessedLineItem(BaseModel):
     preference_agreement: str | None = None
     origin_rule: str | None = None
     origin_reasoning: str | None = None
+    origin_recommendation: BatchOriginRecommendation | None = None
+    origin_recommendation_review_reasons: list[str] = Field(default_factory=list)
     proof_of_origin: str | None = None
     required_documents: list[str] = Field(default_factory=list)
     origin_confidence: ConfidenceLevel | None = None
@@ -1114,6 +1119,59 @@ class DecisionOutputArchive(BaseModel):
     export_state: Bg415AExportJobState | None = None
 
 
+class BatchDecisionPipelineResult(BaseModel):
+    """Hardened batch decision outputs plus UI-compatible line items.
+
+    Args:
+        normalized_lines: Declaration lines normalized from the document bundle.
+        classification_workbenches: Per-line classification reviewer workbenches.
+        valuation_worksheet: Shipment valuation worksheet, when valuation can run.
+        origin_preferences: Per-line origin preference determinations.
+        taric_enrichments: Per-line TARIC enrichment results, when available.
+        completeness_resolution: Declaration completeness result, when available.
+        line_groups: Review groups built from classified declaration lines.
+        group_taric_statuses: Group-level TARIC/NTM status summaries.
+        processed_items: UI-grid compatibility items mapped from hardened outputs.
+        synthesis: Shipment-level broker decision synthesis.
+    """
+
+    normalized_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
+    valuation_worksheet: DeclarationValuationWorksheet | None = None
+    origin_preferences: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
+    taric_enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
+    completeness_resolution: DeclarationCompletenessResolution | None = None
+    line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
+    group_taric_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(default_factory=list)
+    processed_items: list[ProcessedLineItem] = Field(default_factory=list)
+    synthesis: BatchDecisionSynthesis
+    provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
+    domain_failures: list[DomainFailureOutcome] = Field(default_factory=list)
+    domain_dossiers: SnapshotBoundDomainDossiers | None = None
+    approved_snapshot_handoff: ApprovedExtractionSnapshotHandoff | None = None
+    derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
+    line_set_integrity: LineSetIntegrityReport
+
+
+
+class ProvisionalDecisionPreview(BaseModel):
+    """Unapproved, revision-bound calculation results for draft review only."""
+
+    snapshot_sha256: str
+    input_sha256: str
+    status: Literal["running", "completed", "failed"] = "running"
+    started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    items: list[ProcessedLineItem] = Field(default_factory=list)
+    classifications: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
+    origins: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
+    valuation: DeclarationValuationWorksheet | None = None
+    failure_code: str | None = None
+    failure_stage: str | None = None
+    correlation_id: str | None = None
+    duration_ms: int | None = None
+    calculation: BatchDecisionPipelineResult | None = None
+
+
 def _restored_reviewed_row_taric_code(
     snapshot: object,
     row: ReviewedGoodsRow,
@@ -1248,6 +1306,8 @@ class BatchJob(BaseModel):
     job_id: str
     owner_id: str = "legacy"
     tenant_id: str = "default"
+    extraction_profile_name: str = "legacy"
+    extraction_profile_version: str = "legacy.v1"
     legal_hold: bool = False
     status: JobStatus = JobStatus.PROCESSING
     language: str = "en"
@@ -1274,6 +1334,7 @@ class BatchJob(BaseModel):
     supporting_context: SupportingDocContext | None = None
     document_bundle: DocumentBundle | None = None
     document_validation_report: DocumentValidationReport | None = None
+    packet_consistency_report: PacketConsistencyReport | None = None
     packet_review_summary: PacketReviewSummary | None = None
     human_correction_events: list[HumanCorrectionEvent] = Field(default_factory=list)
     packet_review_queue: ReviewQueue | None = None
@@ -1283,6 +1344,7 @@ class BatchJob(BaseModel):
     decision_output_snapshot_id: str | None = None
     decision_output_snapshot_sha256: str | None = None
     decision_outputs_stale: bool = False
+    provisional_decision_preview: ProvisionalDecisionPreview | None = None
     decision_output_history: list[DecisionOutputArchive] = Field(default_factory=list)
     line_set_change_events: list[LineSetChangeEvent] = Field(default_factory=list)
     line_set_integrity: LineSetIntegrityReport | None = None
@@ -1397,13 +1459,38 @@ class BatchJob(BaseModel):
 
     def provisional_draft_items(self) -> list[ProcessedLineItem]:
         """Project saved source rows for display without approving or persisting them."""
+        from customs_assistant.batch.document_intelligence.review_state import project_reviewed_packet
+        from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+
         ledger = self.packet_snapshot_ledger
         if ledger is None or not ledger.snapshots:
             return []
-        return [
+        items = [
             _failed_draft_item_from_reviewed_row(index, ledger.current_snapshot, row, self.document_bundle)
             for index, row in enumerate(ledger.current_snapshot.reviewed_rows, 1)
         ]
+        if self.document_bundle is None:
+            return items
+        bundle = project_reviewed_packet(self.document_bundle, ledger.current_snapshot)
+        normalization = normalize_declaration_lines(bundle.declaration_facts,
+            source_document_types={d.filename: d.document_type for d in bundle.documents},
+            primary_goods_document=bundle.primary_goods_document,
+            primary_goods_document_id=bundle.primary_goods_document_id,
+            primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(include_adjustments=False),
+            entity_graph=bundle.entity_graph, document_records=bundle.documents)
+        by_source = {line.source_line_id: line for line in normalization.lines}
+        for item, row in zip(items, ledger.current_snapshot.reviewed_rows):
+            line = by_source.get(row.line_id)
+            if line is None:
+                continue
+            for field in ("package_count", "net_mass", "gross_mass"):
+                if getattr(item, field) is None and field not in row.cleared_fields:
+                    setattr(item, field, getattr(line, field))
+            item.source_provenance = [ref.to_provenance() for ref in line.document_references]
+            item.origin_country = line.origin_country
+            # A code printed on a source is evidence, not a completed suggestion.
+            item.taric_code = None
+        return items
 
     def restore_failed_draft_inputs(self, *, overlay_existing: bool = False) -> None:
         """Expose saved review rows after failure without inventing decisions."""

@@ -39,6 +39,7 @@ from app.review_issue_localization import localize_review_issue, review_issue_do
 from customs_assistant.batch.draft_valuation import build_draft_valuation, draft_invoice_header_total, draft_invoice_basis
 from app.pages.batch_flow.duty_panel import render_duty_estimate
 from app.pages.batch_flow.scan import source_filename
+from app.pages.batch_flow.source_review import source_action, source_revision
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_banner,
@@ -302,7 +303,11 @@ def _line_measure_chip(
     field: str,
     value: str,
     meta: str,
+    *,
+    item: object | None = None,
+    job: object | None = None,
 ) -> object:
+    actions = _row_source_actions(job, item, field) if job is not None and item is not None else []
     return Div(
         _goods_input(
             job_id,
@@ -311,10 +316,34 @@ def _line_measure_chip(
             value,
             extra_cls="flow-mono flow-measure-value",
             display_value=_weight_display(value) if field in {"net_mass", "gross_mass"} else None,
+            item=item, job=job,
         ),
         Span(meta or "\u00a0", cls="flow-chip-meta"),
+        *actions,
         cls="flow-cell-chip flow-measure-chip",
     )
+
+
+def _row_source_actions(job: object, item: object, field: str) -> list[object]:
+    """Expose only source anchors whose field path supports this displayed row value."""
+    aliases = {
+        "description": {"description", "goods.description", "line.description"},
+        "quantity": {"quantity", "goods.quantity", "line.quantity"},
+        "package_count": {"package_count", "packages", "package.package_count", "goods.package_count"},
+        "net_mass": {"net_mass", "weight.net", "goods.net_mass", "goods.net_weight", "package.net_weight"},
+        "gross_mass": {"gross_mass", "weight.gross", "goods.gross_mass", "goods.gross_weight", "package.gross_weight"},
+        "customs_value": {"goods.value", "goods.line_value", "invoice_value", "valuation.invoice_value", "valuation.base_price", "customs_value"},
+    }.get(field, {field})
+    revision = source_revision(job)
+    result: list[object] = []
+    for source in getattr(item, "source_provenance", ()) or ():
+        field_path = str(getattr(source, "field_path", "") or "").casefold()
+        if field_path in aliases:
+            action = source_action(str(getattr(job, "job_id", "")), revision, field_path, source, compact=True)
+            if field == "customs_value" and field_path != "customs_value":
+                action = Span(action, Span(t("flow.invoice_value_source_note"), cls="d-block small text-muted"))
+            result.append(action)
+    return result
 
 
 def _line_measure_meta(item: object, displayed: str) -> str:
@@ -437,17 +466,28 @@ def _goods_input(
     *,
     extra_cls: str = "",
     display_value: str | None = None,
+    item: object | None = None,
+    job: object | None = None,
 ) -> object:
+    import json
+    payload = {"field": field}
+    if item is not None and job is not None:
+        payload.update(source_row_id=getattr(item, "source_line_id", ""),
+                       expected_revision=getattr(getattr(job, "packet_review_command_log", None), "revision", 0))
     return Input(
-        cls=f"flow-text {extra_cls}".strip(),
+        cls=f"flow-text {extra_cls} {'is-missing' if not str(value or '').strip() else ''}".strip(),
         name="value",
         value=(value if display_value is None else display_value) or "",
+        placeholder=t("flow.decl_status_missing") if not str(value or "").strip() else None,
+        aria_label=t({"description": "flow.draft_col_description", "package_count": "flow.draft_col_packages",
+                      "net_mass": "flow.draft_col_net", "gross_mass": "flow.draft_col_gross",
+                      "line_value": "flow.draft_col_value"}.get(field, "flow.source_compare")),
         data_original=(value if display_value is None else display_value) or "",
         data_raw_value=value or "",
         hx_on__config_request=("if(this.value===this.dataset.original) event.detail.parameters.value=this.dataset.rawValue" if display_value is not None else None),
         hx_post=f"/batch/flow/{job_id}/line/{line_number}/goods",
-        hx_trigger="change, blur",
-        hx_vals=f'{{"field": "{field}"}}',
+        hx_trigger="change",
+        hx_vals=json.dumps(payload),
         hx_target="#flow-draft-save-status",
         hx_swap="innerHTML",
         hx_include="this",
@@ -1042,8 +1082,13 @@ def _duty_cell(job_id: str, item: object, *, job: object | None = None) -> objec
         if estimate.standard_rate is not None:
             headline = f"{estimate.standard_rate:g}% · {t('flow.duty_estimate_standard')}"
             rate_available = True
+    if not rate_available and (len(digits) != 10 or getattr(item, "duty_lookup_error_code", None) == "taric_code_not_declarable"):
+        meta = t("flow.duty_declarable_code_required")
+        retry = None
     return Div(
         Div(headline, cls="flow-mono" if rate_available else "flow-duty-status", style="font-weight:600"),
+        P(str(meta or t("flow.duty_no_checked_lookup")), cls="flow-chip-meta") if not rate_available else None,
+        retry if not rate_available else None,
         Div(str(meta or t("flow.draft_duty_not_checked")), cls="flow-muted") if rate_available and (not percent or review_reason) else None,
         Details(Summary(t("flow.duty_estimate_details")), estimate_panel, meta_row, cls="mt-2 small") if rate_available else None,
         Details(Summary(t("flow.manual_duty_enter")), editor, cls="mt-2 small"),
@@ -1095,24 +1140,28 @@ def _line_row(
     return Tr(
         Td(str(line_number)),
         Td(
+            Div(
             _goods_input(
                 job_id,
                 line_number,
                 "description",
                 description,
-                extra_cls="flow-cell-in",
+                extra_cls="flow-cell-in", item=item, job=job,
+            ),
+            *(_row_source_actions(job, item, "description") if job is not None else []),
+            cls="flow-row-source-value",
             )
         ),
         Td(
-            _line_measure_chip(job_id, line_number, "package_count", packages, packages_meta),
+            _line_measure_chip(job_id, line_number, "package_count", packages, packages_meta, item=item, job=job),
             cls="flow-num",
         ),
         Td(
-            _line_measure_chip(job_id, line_number, "net_mass", net_display, net_meta),
+            _line_measure_chip(job_id, line_number, "net_mass", net_display, net_meta, item=item, job=job),
             cls="flow-num",
         ),
         Td(
-            _line_measure_chip(job_id, line_number, "gross_mass", gross, gross_meta),
+            _line_measure_chip(job_id, line_number, "gross_mass", gross, gross_meta, item=item, job=job),
             cls="flow-num",
         ),
         Td(
@@ -1143,14 +1192,24 @@ def _line_row(
             )
         ),
         Td(
-            _skeleton_cell() if calculating else Button(
-                Span(f"{currency} {_money(customs_value)}", cls="flow-chip-code"),
-                Span(t("flow.draft_value_unavailable") if customs_value is None else t("flow.draft_cost_review_label") if view.cost_review_required else t("flow.draft_estimate") if view.is_estimate else t("flow.draft_chip_article_70"), cls="flow-chip-meta"),
-                type="button",
-                cls="flow-cell-chip",
-                hx_target="#flow-sheet",
-                hx_swap="outerHTML",
-                hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
+            _skeleton_cell() if calculating else Div(
+                Button(
+                    Span(f"{currency} {_money(customs_value)}", cls="flow-chip-code"),
+                    Span(t("flow.draft_value_unavailable") if customs_value is None else t("flow.draft_cost_review_label") if view.cost_review_required else t("flow.draft_estimate") if view.is_estimate else t("flow.draft_chip_article_70"), cls="flow-chip-meta"),
+                    type="button",
+                    cls="flow-cell-chip",
+                    hx_target="#flow-sheet",
+                    hx_swap="outerHTML",
+                    hx_get=f"/batch/flow/{job_id}/sheet/value/{line_number}",
+                ),
+                *(_row_source_actions(job, item, "customs_value") if job is not None else []),
+                P(
+                    t("flow.draft_missing_inputs") + ": " + ", ".join(
+                        t("flow.draft_input_" + name) for name in view.missing_inputs
+                    ),
+                    cls="flow-muted",
+                    role="status",
+                ) if view.missing_inputs else None,
             )
         ),
         Td(_skeleton_cell() if calculating else _duty_cell(job_id, item, job=job), cls="flow-num"),
@@ -1254,11 +1313,12 @@ def render_flow_draft_body(
             t("flow.draft_checks_pending" if review_only else "flow.draft_refresh_failed"),
             "warn" if review_only else "err",
         ))
-        banners.append(
-            A(t("flow.source_compare"), href="#flow-source-review",
-              onclick="document.getElementById('flow-source-review').open = true",
-              cls="flow-btn flow-btn-secondary", style="margin-bottom:12px")
-        )
+        if review_only:
+            banners.append(
+                A(t("flow.source_compare"), href="#flow-source-review",
+                  onclick="document.getElementById('flow-source-review').open = true",
+                  cls="flow-btn flow-btn-secondary", style="margin-bottom:12px")
+            )
         integrity = getattr(job, "line_set_integrity", None)
         if any(issue.severity == "blocking" for issue in getattr(integrity, "issues", ())):
             banners.append(flow_banner(t("flow.draft_rows_need_review"), "err"))
@@ -1294,20 +1354,10 @@ def render_flow_draft_body(
                 "valuation": "flow.valuation_check_failed",
             }.get(str(failure.domain), "flow.domain_failure")
             banners.append(flow_banner(t_strict(message_key), "warn"))
-    packet_summary = getattr(job, "packet_review_summary", None)
-    for issue in getattr(packet_summary, "issues", ()) or ():
-        if str(issue.severity) == "blocking":
-            guidance = localize_review_issue(issue.issue_id)
-            # Selection reasons are audit tags (including positive signals), not source quotations.
-            evidence = [] if guidance.issue_code == "invalid_primary_selection" else issue.evidence_snippets
-            banners.append(flow_banner(Div(
-                P(guidance.consequence),
-                Span(review_issue_document_label(source_filename(issue.document)), cls="flow-hint"),
-                Span(f" · {t_strict('batch.review_issue_pages_label')}: {', '.join(map(str, issue.page_range))}", cls="flow-hint") if issue.page_range else None,
-                *(P(snippet, cls="flow-hint") for snippet in evidence),
-                P(guidance.action),
-                data_issue_id=issue.issue_id,
-            ), "warn"))
+    from app.pages.batch_flow.packet_issues import dispute_issues
+    if job is not None and (dispute_issues(job) or getattr(matrix, "question_fields", ())):
+        banners.append(flow_banner(Div(P(t("flow.packet_open_issues")),
+            A(t("flow.packet_open_diffs"), href=f"/batch/flow/{job_id}/diffs", cls="flow-btn flow-btn-secondary")), "warn"))
 
     shipment = getattr(worksheet, "shipment", None)
     freight = getattr(shipment, "freight_to_eu_border", None) if shipment else None
@@ -1654,10 +1704,22 @@ def render_flow_draft_body(
                         calculating=refresh_state == "refreshing",
                     ) if job is None or job.items else Tr(
                         Td(item.line_number),
-                        Td(A(item.description, href="#flow-source-review")),
-                        Td(item.package_count or "—"), Td(item.net_mass or "—"), Td(item.gross_mass or "—"),
+                        Td(Div(_goods_input(job_id, item.line_number, "description", item.description, item=item, job=job),
+                           *_row_source_actions(job, item, "description"),
+                           Details(Summary(t("flow.source_compare")),
+                               *[Div(Label(label), _goods_input(job_id, item.line_number, field, str(value or ""), item=item, job=job))
+                                 for field, label, value in (
+                                     ("quantity", t("batch.review_issue_quantity_field"), item.quantity),
+                                     ("unit", t("flow.packet_unit_label"), item.unit),
+                                     ("line_value", t("batch.review_issue_goods_value_field"), item.invoice_value),
+                                     ("currency", t("flow.packet_currency_label"), item.currency))]), cls="flow-edit-cell")),
+                        *(Td(Div(_goods_input(job_id, item.line_number, field, str(getattr(item, field, "") or ""), item=item, job=job),
+                             *_row_source_actions(job, item, field), cls="flow-edit-cell"))
+                          for field in ("package_count", "net_mass", "gross_mass")),
                         Td(_skeleton_cell() if refresh_state == "refreshing" else "—"), Td(item.origin_country or "—"),
-                        Td(_skeleton_cell() if refresh_state == "refreshing" else "—"),
+                        Td(Div(_goods_input(job_id, item.line_number, "line_value", str(item.invoice_value) if item.invoice_value is not None else "",
+                                        item=item, job=job), Span(item.currency or "", cls="flow-muted"),
+                           *_row_source_actions(job, item, "customs_value"), cls="flow-edit-cell")),
                         Td(_skeleton_cell() if refresh_state == "refreshing" else t("flow.draft_duty_not_checked")),
                     )
                     for item in items
@@ -1671,42 +1733,28 @@ def render_flow_draft_body(
     back_href = f"/batch/flow/{job_id}/diffs" if diffs_seen else "/batch/flow/scan"
     back_label = t("flow.draft_back_diffs") if diffs_seen else t("flow.draft_back_scan")
     export_label = t("flow.draft_export_calculating" if refresh_state == "refreshing" else "flow.draft_export_xml")
-    refresh_retry = (
-        Button(
-            t("flow.draft_refresh_retry"),
-            cls="flow-btn flow-btn-secondary",
-            hx_post=f"/batch/flow/{job_id}/draft/refresh",
-            hx_target="#flow-draft-body",
-            hx_swap="outerHTML",
-        )
-        if refresh_state == "failed"
-        else None
-    )
+    approved = bool(job and job.packet_snapshot_ledger and job.packet_snapshot_ledger.active_approval)
+    revision = job.packet_review_command_log.revision if job and job.packet_review_command_log else 0
+    needs_calculation = refresh_state in {"failed", "stale", "unavailable"}
+    from customs_assistant.batch.provisional_decision import preview_review_digest
+    review_digest = preview_review_digest(job) if job else ""
     footer = flow_footer(
         Span(t("flow.draft_footer_hint"), cls="flow-hint"),
         Span(id="flow-draft-save-status", cls="flow-hint"),
         Div(cls="flow-spacer"),
-        refresh_retry,
-        Button(t("flow.draft_review_calculate"),
-            disabled=refresh_state == "refreshing",
-            hx_vals={"expected_revision": job.packet_review_command_log.revision if job and job.packet_review_command_log else 0},
+        Button(t("flow.draft_refresh_retry" if refresh_state == "failed" else "flow.draft_recalculate"),
+            hx_vals={"expected_revision": revision},
+            hx_post=f"/batch/flow/{job_id}/draft/" + ("refresh" if approved else "preview"),
+            hx_target="#flow-draft-body", hx_swap="outerHTML", hx_disabled_elt="this",
+            cls="flow-btn flow-btn-secondary") if needs_calculation else None,
+        Span(t("flow.draft_review_confirmed"), cls="flow-hint") if approved else
+        Button(t("flow.draft_review_calculate"), disabled=refresh_state != "provisional",
+            hx_vals={"expected_revision": revision, "preview_digest": review_digest},
             hx_post=f"/batch/flow/{job_id}/draft/calculate", hx_target="#flow-draft-body", hx_swap="outerHTML",
-            cls="flow-btn flow-btn-secondary") if refresh_state != "refreshing" else None,
-        A(
-            back_label,
-            href=back_href,
+            hx_disabled_elt="this", cls="flow-btn flow-btn-primary"),
+        Button(export_label, id="flow-export-xml", disabled=refresh_state == "refreshing",
             cls="flow-btn flow-btn-secondary",
-            style="text-decoration:none",
-        ),
-        Button(
-            export_label,
-            id="flow-export-xml",
-            disabled=refresh_state == "refreshing",
-            cls="flow-btn flow-btn-primary",
-            hx_get=f"/batch/flow/{job_id}/export/modal",
-            hx_target="#flow-modal",
-            hx_swap="innerHTML",
-        ),
+            hx_get=f"/batch/flow/{job_id}/export/modal", hx_target="#flow-modal", hx_swap="innerHTML"),
     )
 
     refresh_poll = (
@@ -1716,7 +1764,7 @@ def render_flow_draft_body(
             "hx_target": "#flow-draft-body",
             "hx_swap": "outerHTML",
         }
-        if refresh_state in {"refreshing", "unavailable", "stale"}
+        if refresh_state == "refreshing"
         else {}
     )
     from app.pages.batch_flow.source_review import render_draft_source_review
@@ -1728,7 +1776,16 @@ def render_flow_draft_body(
     )
     return Div(
         Div(
+            A(back_label, href=back_href, cls="flow-hint"),
             H1(t("flow.draft_title")),
+            Form(Label(t("batch.regulatory_effective_date"), fr="draft-declaration-date"),
+                Input(type="date", name="value", id="draft-declaration-date",
+                      value=str(job.regulatory_context.effective_date or ""), required=True,
+                      cls="form-control", style="max-width:220px", disabled=refresh_state == "refreshing"),
+                Input(type="hidden", name="expected_revision", value=revision),
+                hx_post=f"/batch/flow/{job_id}/draft/date", hx_trigger="change", hx_target="#flow-draft-body", hx_swap="outerHTML",
+                cls="mb-3") if job else None,
+            Div(t("flow.draft_preview_notice"), cls="alert alert-info", role="status") if refresh_state == "provisional" else None,
             Div(t("flow.draft_rate_wait"), hx_post=f"/batch/flow/{job_id}/draft/exchange-rates", hx_trigger="load", hx_target="#flow-draft-body", hx_swap="outerHTML", role="status") if need_quote else None,
             *banners,
             strip,
@@ -1887,6 +1944,7 @@ def render_taric_sheet(
     workbench: object | None = None,
     definitions: dict[str, str] | None = None,
     historical: bool = False,
+    job: object | None = None,
 ) -> object:
     """Render the TARIC suggestion side sheet for one line.
 
@@ -1908,6 +1966,8 @@ def render_taric_sheet(
     validator_notes = _workbench_validator_notes(workbench)
     code = str(getattr(item, "taric_code", "") or "")
     candidates = list(getattr(workbench, "candidates", ()) or ())
+    comparison = getattr(getattr(workbench, "candidate_comparison", None), "evidence_comparison", None)
+    verified_codes = {c.code for c in comparison.official_candidates if c.declarable} if comparison is not None else None
     selected = next((c for c in candidates if str(getattr(c, "taric_code", "")) == code), None)
     if not code:
         selected_candidates = [c for c in candidates if getattr(c, "selected", False)]
@@ -1930,9 +1990,11 @@ def render_taric_sheet(
     seen = {digits}
     for alternative in alternatives:
         alt_code = str(getattr(alternative, "code", "") or getattr(alternative, "taric_code", "") or "")
-        if not alt_code or alt_code in seen:
+        if not alt_code or alt_code in seen or (verified_codes is not None and alt_code not in verified_codes):
             continue
         seen.add(alt_code)
+        if len(alt_blocks) >= 3:
+            break
         alt_blocks.append(
             Div(
                 Div(
@@ -1947,7 +2009,21 @@ def render_taric_sheet(
         )
 
     why_items = _why_bullets(reasoning)
-    body: list[object] = []
+    body: list[object] = [Div(id="flow-taric-error", role="alert")]
+    if job is not None:
+        revision = source_revision(job)
+        citations = [
+            source for source in getattr(item, "source_provenance", ()) or ()
+            if str(getattr(source, "field_path", "") or "").casefold().startswith("classification.")
+        ]
+        if citations:
+            body.append(_sheet_accordion(
+                t("flow.taric_evidence_documents"),
+                *(source_action(job_id, revision, str(getattr(source, "field_path", "classification.evidence")), source)
+                  for source in citations),
+                *(source_card(t("flow.taric_evidence_documents"), str(getattr(source, "excerpt", "") or getattr(source, "source_document", "source")))
+                  for source in citations),
+            ))
     if historical:
         body.append(flow_banner(t("flow.taric_previous_analysis"), "warn"))
     comparison = getattr(getattr(workbench, "candidate_comparison", None), "evidence_comparison", None)
@@ -1957,7 +2033,9 @@ def render_taric_sheet(
         official = {candidate.code: candidate for candidate in comparison.official_candidates}
         facts = {fact.reference: fact for fact in comparison.facts}
         rows = []
-        for assessment in comparison.candidates:
+        shown_assessments = [row for row in comparison.candidates if row.code == code]
+        shown_assessments += [row for row in comparison.candidates if row.code != code][:3]
+        for assessment in shown_assessments:
             definition = official.get(assessment.code)
             refs = list(dict.fromkeys(assessment.supporting_fact_refs + assessment.conflicting_fact_refs))
             rows.append(Div(
@@ -2029,9 +2107,13 @@ def render_taric_sheet(
                     cls="flow-text flow-mono",
                     name="value",
                     value=code,
+                    pattern="[0-9]{10}", required=True, inputmode="numeric",
+                    aria_describedby="flow-taric-format",
                 ),
                 Input(type="hidden", name="kind", value="taric"),
+                P(t("flow.error_invalid_taric"), id="flow-taric-format", cls="flow-muted"),
                 P(t("flow.sheet_taric_manual_note"), cls="flow-muted", style="margin-top:8px"),
+                Button(t("flow.sheet_taric_save"), type="submit", cls="flow-btn flow-btn-primary"),
                 id=change_form_id,
                 hx_post=f"/batch/flow/{job_id}/line/{line_number}/override",
                 hx_target="#flow-draft-body",
@@ -2086,6 +2168,7 @@ def render_origin_sheet(
     form_id = f"flow-sheet-form-origin-{line_number}"
     reasoning = str(getattr(item, "origin_reasoning", "") or "")
     evidence = list(getattr(item, "origin_evidence", ()) or ())
+    rule_citations = list(getattr(item, "origin_citations", ()) or ())
     proof = getattr(item, "proof_of_origin", None)
     resolved_dispatch = _origin_sheet_dispatch_country(
         item,
@@ -2095,8 +2178,23 @@ def render_origin_sheet(
     show_atr_warning = _origin_sheet_has_atr(item, job=job)
 
     details: list[object] = []
+    recommendation = getattr(item, "origin_recommendation", None)
+    if recommendation is not None:
+        details.append(Div(
+            Strong(t("flow.origin_advisory_title")),
+            P(recommendation.reason),
+            P(t("flow.origin_advisory_status") + ": " + recommendation.status),
+            *(P(reason, cls="flow-banner flow-banner-warn") for reason in
+              getattr(item, "origin_recommendation_review_reasons", ()) or ()),
+            *(source_card(t("flow.sheet_origin_evidence"), citation) for citation in
+              (*recommendation.observation_citations, *recommendation.rule_citations)),
+            *(P(value) for value in recommendation.missing_evidence),
+            cls="flow-card flow-pad",
+        ))
     if reasoning:
         details.append(P(reasoning))
+    for citation in rule_citations:
+        details.append(source_card(t("flow.sheet_origin_rule_citation"), str(citation)))
     for entry in evidence[:4]:
         details.append(source_card(t("flow.sheet_origin_evidence"), str(entry)))
     if proof:
@@ -2119,6 +2217,11 @@ def render_origin_sheet(
                     resolved_dispatch or t("flow.sheet_origin_dispatch_missing"),
                     cls="flow-mono" if resolved_dispatch else "flow-muted",
                 ),
+                cls="flow-fact",
+            ),
+            Div(
+                Div(t("flow.sheet_origin_status"), cls="flow-label"),
+                Span(str(getattr(item, "origin_flow_status", None) or "not_checked"), cls="flow-mono"),
                 cls="flow-fact",
             ),
             cls="flow-facts",
@@ -2275,6 +2378,13 @@ def render_value_sheet(
         row(t("flow.draft_incoterm_basis"), " · ".join(filter(None, (view.incoterm, view.named_place))) or "—"),
         P(t("flow.draft_cost_scope_unknown"), cls="flow-banner flow-banner-warn") if "review_required" in view.cost_treatments.values() else None,
         P(t("flow.draft_cost_reconfirm"), cls="flow-banner flow-banner-warn") if view.cost_review_required else None,
+        P(
+            t("flow.draft_missing_inputs") + ": " + ", ".join(
+                t("flow.draft_input_" + name) for name in view.missing_inputs
+            ),
+            cls="flow-banner flow-banner-warn",
+            role="status",
+        ) if view.missing_inputs else None,
         P(t("flow.draft_ddp_scope"), cls="flow-banner flow-banner-warn") if view.incoterm == "DDP" else None,
         Label(f"{t('flow.sheet_value_invoice')} ({view.invoice_currency})",
               Input(name="invoice_amount", type="number", min="0", step="0.01",

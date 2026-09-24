@@ -1605,6 +1605,27 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         title="Unknown document",
         fields=[
             _field(
+                "goods.description",
+                "Visible goods description",
+                material=True,
+                source_priority=[DocumentType.UNKNOWN],
+                form_field="field_goods_description",
+            ),
+            _field(
+                "goods.material_family",
+                "Visible material or composition",
+                material=True,
+                source_priority=[DocumentType.UNKNOWN],
+                form_field="field_goods_material_family",
+            ),
+            _field(
+                "goods.grade_or_application",
+                "Visible grade or application",
+                material=True,
+                source_priority=[DocumentType.UNKNOWN],
+                form_field="field_goods_grade_or_application",
+            ),
+            _field(
                 "invoice.invoice_number",
                 "Reference number",
                 source_priority=[DocumentType.UNKNOWN],

@@ -882,7 +882,7 @@ async def test_provider_failure_is_reviewable_and_retryable_without_payload_leak
     )
     assert failed is not None
     assert failed.status is JobStatus.AWAITING_REVIEW
-    assert failed.error == "Approved decision processing failed. Review the packet and retry."
+    assert failed.error == "Approved decision processing failed. Saved inputs are preserved; retry the calculation."
     assert "provider payload" not in failed.error
     assert len(processor.stage_orchestrator.recoverable()) == 1
 

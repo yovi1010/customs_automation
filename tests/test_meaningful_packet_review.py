@@ -231,7 +231,7 @@ def test_two_references_on_same_invoice_are_a_source_repair() -> None:
     field = _field(bundle, "invoice.invoice_number")
     assert field.comparison_basis == "not_comparable"
     assert field.action == "confirm_source"
-    assert field.requires_question
+    assert not field.requires_question
     assert len(field.options) == 2
 
 

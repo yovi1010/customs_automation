@@ -86,6 +86,7 @@ class DeclarationFieldView:
     form_key: str | None
     format_type: str | None = None
     source_label: str | None = None
+    source_links: tuple[tuple[str, str], ...] = ()
 
 
 def state_form_values(state: object) -> dict[str, str]:
@@ -250,7 +251,7 @@ def build_declaration_field_views(
         for concrete in matches or [path]:
             values = {path: xml_values[concrete]} if concrete in xml_values else {}
             sections = _build_declaration_field_views(
-                (entry,), xml_values=values, field_sources=field_sources,
+                (entry,), xml_values=values, field_sources={**field_sources, **({path: field_sources[concrete]} if concrete in field_sources else {})},
                 reviewer_edited_paths=frozenset({path}) if concrete in reviewer_edited_paths else frozenset(),
             )
             for key, views in sections:
@@ -269,6 +270,27 @@ def add_declaration_review_context(
 
     result = [(key, list(views)) for key, views in sections]
     bundle = effective_document_bundle_for_job(job)
+    # Resolve only sources already linked to this packet. Preview routes perform
+    # the normal session ownership check; no arbitrary file path is accepted.
+    documents = bundle.documents if bundle else []
+    for _, views in result:
+        for index, view in enumerate(views):
+            links: list[tuple[str, str]] = []
+            for reference in (view.source_label or "").split(" · "):
+                matches = [doc for doc in documents if any(
+                    reference == name or reference.startswith(name + "#")
+                    for name in (doc.filename, doc.document_id, doc.segment_id) if name)]
+                if len(matches) != 1:
+                    continue
+                doc = matches[0]
+                page_match = re.search(r"#pages=(\d+)", reference)
+                page = int(page_match[1]) if page_match else (doc.page_range[0] if doc.page_range else 1)
+                if doc.page_range and page not in doc.page_range:
+                    continue
+                if doc.source_file_id:
+                    links.append((f"{doc.filename.split('#pages=')[0]} · {page}", f"/batch/flow/file/{doc.source_file_id}/preview?page={page}"))
+            if links:
+                views[index] = replace(view, source_links=tuple(dict.fromkeys(links)), source_label=None)
     facts = getattr(bundle, "declaration_facts", None)
     extra: list[DeclarationFieldView] = []
     for group, field, label in (
@@ -390,6 +412,7 @@ def _build_declaration_field_views(
                 required=required,
                 form_key=EDITABLE_XML_PATHS.get(xml_path, xml_path),
                 format_type=getattr(entry, "format_type", None),
+                source_label=" · ".join(getattr(record, "source_references", ()) or ()) or None,
             )
         )
     return [(key, sections[key]) for key in order]
@@ -417,7 +440,7 @@ def _field_row(job_id: str, view: DeclarationFieldView) -> object:
     elif view.form_key:
         value_cell = Form(
             Input(
-                cls="flow-text",
+                cls="flow-text is-missing" if view.status == "missing" else "flow-text",
                 name="value",
                 value=view.value,
                 placeholder=view.format_type or "",
@@ -441,7 +464,8 @@ def _field_row(job_id: str, view: DeclarationFieldView) -> object:
     return Div(
         Div(
             Div(view.display_name, style="font-weight:600;color:#0F172A"),
-            Div(view.source_label or view.xml_path, cls="flow-muted flow-mono", style="font-size:11px"),
+            Div(*(A(label, href=url, hx_get=url, hx_target="#flow-modal", cls="flow-decl-source") for label, url in view.source_links), cls="flow-decl-sources")
+            if view.source_links else Div(view.source_label or view.xml_path, cls="flow-muted flow-mono", style="font-size:11px"),
             Div(t("flow.decl_shared_procedure"), cls="flow-muted")
             if view.form_key and "/Procedure/" in view.xml_path and "[" not in view.xml_path
             else None,

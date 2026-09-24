@@ -11,10 +11,17 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, TypeVar
+
+from pydantic import BaseModel, ValidationError
 
 import httpx
 
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+
 from customs_assistant.core.config import (
+    LLMProvider as ConfigLLMProvider,
     ModelConfig,
     NvidiaJsonModeStrategy,
     NvidiaModelProfile,
@@ -22,6 +29,7 @@ from customs_assistant.core.config import (
     get_config,
     resolve_nvidia_model_profile,
 )
+from customs_assistant.core.extraction_profiles import ExtractionDeploymentProfile
 from customs_assistant.core.log_safety import (
     CONTENT_SAFE_LOG_RECORD_MARKER,
     safe_debug_text,
@@ -41,6 +49,48 @@ _logged_mock_provider: "BaseLLMProvider | None" = None
 _DEFAULT_TEMPERATURE = 0.1
 _DEFAULT_MAX_TOKENS = 4096
 _LLM_PROMPT_LOG_CHARS = 8000
+StructuredModelT = TypeVar("StructuredModelT", bound=BaseModel)
+
+
+@dataclass(frozen=True)
+class StructuredTokenUsage:
+    """Token usage reported by one structured response request."""
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class StructuredLLMResponse:
+    """Validated structured response and provider metadata."""
+
+    parsed: BaseModel
+    status: str
+    model: str
+    response_id: str | None
+    usage: StructuredTokenUsage
+
+
+class StructuredResponseError(RuntimeError):
+    """A structured response was refused, incomplete, or invalid."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: str,
+        model: str,
+        response_id: str | None = None,
+        usage: StructuredTokenUsage | None = None,
+        incomplete_reason: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.model = model
+        self.response_id = response_id
+        self.usage = usage or StructuredTokenUsage()
+        self.incomplete_reason = incomplete_reason
 
 
 def _log_llm_trace(
@@ -165,6 +215,24 @@ class BaseLLMProvider(ABC):
                 f"{safe_llm_response_log(raw, source_id='generate_json')}"
             ) from exc
 
+    async def generate_structured(
+        self,
+        prompt: str,
+        *,
+        response_model: type[StructuredModelT],
+        system: str | None = None,
+        images: list[str] | None = None,
+        max_tokens: int = 4096,
+        reasoning_effort: str = "medium",
+    ) -> StructuredLLMResponse:
+        """Generate and validate a typed response when supported by the provider.
+
+        Existing providers remain source-compatible; providers without strict
+        structured output support fail explicitly instead of accepting loose JSON.
+        """
+
+        raise NotImplementedError(f"{self.__class__.__name__} does not support strict structured output")
+
     async def close(self) -> None:
         """Clean up resources."""
         return None
@@ -230,6 +298,17 @@ class _LoggingLLMProvider(BaseLLMProvider):
     def _source_id(self) -> str:
         return f"{self._inner.__class__.__name__}:{self.model}"
 
+    async def generate_structured(
+        self, prompt: str, *, response_model: type[StructuredModelT],
+        system: str | None = None, images: list[str] | None = None,
+        max_tokens: int = 4096, reasoning_effort: str = "medium",
+    ) -> StructuredLLMResponse:
+        """Forward typed requests without logging document payloads."""
+        return await self._inner.generate_structured(
+            prompt, response_model=response_model, system=system, images=images,
+            max_tokens=max_tokens, reasoning_effort=reasoning_effort,
+        )
+
     async def generate(
         self,
         prompt: str,
@@ -239,6 +318,15 @@ class _LoggingLLMProvider(BaseLLMProvider):
         json_mode: bool = False,
         tools: list | None = None,
     ) -> str:
+        if "gpt-6-luna" in self.model.lower():
+            return await self._inner.generate(
+                prompt,
+                system=system,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=json_mode,
+                tools=tools,
+            )
         source_id = self._source_id()
         _log_llm_trace(
             phase="request",
@@ -266,6 +354,14 @@ class _LoggingLLMProvider(BaseLLMProvider):
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
+        if "gpt-6-luna" in self.model.lower():
+            return await self._inner.generate_with_image(
+                prompt,
+                image_base64,
+                system=system,
+                temperature=temperature,
+                json_mode=json_mode,
+            )
         source_id = self._source_id()
         _log_llm_trace(
             phase="request",
@@ -298,13 +394,32 @@ def _wrap_logging_provider(client: BaseLLMProvider) -> BaseLLMProvider:
 class OpenAIProvider(BaseLLMProvider):
     """OpenAI API provider (GPT-4o, GPT-5-mini, etc.)."""
 
-    def __init__(self, model: str = "gpt-5-mini"):
+    def __init__(self, model: str = "gpt-5-mini") -> None:
         from openai import AsyncOpenAI
         api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
             raise ValueError("OPENAI_API_KEY is required when provider=openai.")
-        self.client = AsyncOpenAI(api_key=api_key)
+        self._client_factory = lambda: AsyncOpenAI(api_key=api_key)
+        self._loop_clients: dict[asyncio.AbstractEventLoop, AsyncOpenAI] = {}
+        self._client_lock = threading.Lock()
+        self._injected_client = None
         self.model = model
+
+    @property
+    def client(self) -> "AsyncOpenAI":
+        """Keep HTTP connections on the event loop that created them."""
+        if self._injected_client is not None:
+            return self._injected_client
+        loop = asyncio.get_running_loop()
+        with self._client_lock:
+            if loop not in self._loop_clients:
+                self._loop_clients[loop] = self._client_factory()
+            return self._loop_clients[loop]
+
+    @client.setter
+    def client(self, value: "AsyncOpenAI") -> None:
+        """Allow explicit transport injection, including offline test clients."""
+        self._injected_client = value
 
     async def generate(
         self,
@@ -320,10 +435,164 @@ class OpenAIProvider(BaseLLMProvider):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
+        if "gpt-6-luna" in self.model.lower():
+            return await self._call_with_retry(self._generate_luna, messages, max_tokens, json_mode, tools)
         if "gpt-5" in self.model.lower() or tools:
             return await self._call_with_retry(self._generate_responses, messages, max_tokens, json_mode, tools)
 
         return await self._call_with_retry(self._generate_chat, messages, temperature, max_tokens, json_mode, tools)
+
+    async def _generate_luna(
+        self,
+        messages: list[dict],
+        max_tokens: int,
+        json_mode: bool,
+        tools: list | None,
+    ) -> str:
+        """Use the Responses API for Luna while preserving the string interface."""
+
+        kwargs: dict = {
+            "model": self.model,
+            "input": messages,
+            "max_output_tokens": max_tokens,
+            "reasoning": {"effort": "none" if max_tokens < 256 else "low" if max_tokens < 2048 else "medium"},
+            "store": False,
+        }
+        if json_mode:
+            kwargs["text"] = {"format": {"type": "json_object"}}
+        if tools:
+            kwargs["tools"] = tools
+        response = await self.client.responses.create(**kwargs)
+        _record_provider_usage("openai", self.model, getattr(response, "usage", None))
+        status = str(getattr(response, "status", "completed") or "completed")
+        if _openai_refusal(response):
+            raise StructuredResponseError(
+                "OpenAI Luna refused the response.",
+                status="refused",
+                model=str(getattr(response, "model", self.model) or self.model),
+                response_id=getattr(response, "id", None),
+                usage=_structured_usage(getattr(response, "usage", None)),
+            )
+        if status != "completed":
+            reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+            raise StructuredResponseError(
+                "OpenAI Luna response did not complete.",
+                status=status,
+                model=str(getattr(response, "model", self.model) or self.model),
+                response_id=getattr(response, "id", None),
+                usage=_structured_usage(getattr(response, "usage", None)),
+                incomplete_reason=reason,
+            )
+        text = str(getattr(response, "output_text", "") or "")
+        if not text.strip():
+            raise StructuredResponseError(
+                "OpenAI returned empty output.", status="empty", model=self.model,
+                response_id=getattr(response, "id", None),
+                usage=_structured_usage(getattr(response, "usage", None)),
+            )
+        return text
+
+    async def generate_structured(
+        self,
+        prompt: str,
+        *,
+        response_model: type[StructuredModelT],
+        system: str | None = None,
+        images: list[str] | None = None,
+        max_tokens: int = 4096,
+        reasoning_effort: str = "medium",
+    ) -> StructuredLLMResponse:
+        """Generate a strict schema-constrained response with the Responses API."""
+
+        if "gpt-6-luna" not in self.model.lower():
+            raise NotImplementedError("strict structured output is currently configured for gpt-6-luna")
+        user_content: str | list[dict[str, object]] = prompt
+        if images:
+            user_content = [{"type": "input_text", "text": prompt}]
+            user_content.extend(
+                {
+                    "type": "input_image",
+                    "image_url": _openai_image_url(image),
+                }
+                for image in images
+            )
+        input_messages: list[dict[str, object]] = []
+        if system:
+            input_messages.append({"role": "system", "content": system})
+        input_messages.append({"role": "user", "content": user_content})
+        schema = _strict_json_schema(response_model)
+        schema_name = "".join(character.lower() if character.isalnum() else "_" for character in response_model.__name__).strip("_")
+        kwargs: dict[str, object] = {
+            "model": self.model,
+            "input": input_messages,
+            "max_output_tokens": max_tokens,
+            "reasoning": {"effort": reasoning_effort},
+            "store": False,
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": schema_name,
+                    "schema": schema,
+                    "strict": True,
+                }
+            },
+        }
+        try:
+            response = await self._call_with_retry(self._create_structured_response, kwargs)
+        except Exception as exc:
+            status = "timeout" if "timeout" in type(exc).__name__.casefold() else "failed"
+            raise StructuredResponseError(
+                "OpenAI Luna structured response request failed.", status=status, model=self.model
+            ) from exc
+
+        response_model_name = str(getattr(response, "model", self.model) or self.model)
+        response_id = getattr(response, "id", None)
+        usage = getattr(response, "usage", None)
+        typed_usage = _structured_usage(usage)
+        _record_provider_usage("openai", response_model_name, usage)
+        status = str(getattr(response, "status", "completed") or "completed")
+        refusal = _openai_refusal(response)
+        if refusal:
+            raise StructuredResponseError(
+                "OpenAI Luna refused the structured response.",
+                status="refused",
+                model=response_model_name,
+                response_id=response_id,
+                usage=typed_usage,
+            )
+        if status != "completed":
+            incomplete_reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+            raise StructuredResponseError(
+                "OpenAI Luna structured response did not complete.",
+                status=status,
+                model=response_model_name,
+                response_id=response_id,
+                usage=typed_usage,
+                incomplete_reason=incomplete_reason,
+            )
+        output_text = str(getattr(response, "output_text", "") or "")
+        try:
+            parsed = response_model.model_validate_json(output_text)
+        except (ValidationError, ValueError) as exc:
+            raise StructuredResponseError(
+                "OpenAI Luna returned an invalid structured response.",
+                status="invalid",
+                model=response_model_name,
+                response_id=response_id,
+                usage=typed_usage,
+            ) from exc
+        return StructuredLLMResponse(
+            parsed=parsed,
+            status="completed",
+            model=response_model_name,
+            response_id=response_id,
+            usage=typed_usage,
+        )
+
+    async def _create_structured_response(self, request_kwargs: dict[str, object]) -> object:
+        """Create a Responses request for the shared retry and timeout wrapper."""
+
+        return await self.client.responses.create(**request_kwargs)
 
     async def _generate_responses(
         self,
@@ -340,10 +609,24 @@ class OpenAIProvider(BaseLLMProvider):
         if tools:
             kwargs["tools"] = tools
         if json_mode:
-            pass
+            kwargs["text"] = {"format": {"type": "json_object"}}
+        kwargs["store"] = False
         response = await self.client.responses.create(**kwargs)
         _record_provider_usage("openai", self.model, getattr(response, "usage", None))
-        return response.output_text
+        status = str(getattr(response, "status", "completed") or "completed")
+        text = str(getattr(response, "output_text", "") or "")
+        if _openai_refusal(response):
+            status = "refused"
+        elif status == "completed" and not text.strip():
+            status = "empty"
+        if status != "completed":
+            raise StructuredResponseError(
+                "OpenAI response did not produce usable output.", status=status,
+                model=self.model, response_id=getattr(response, "id", None),
+                usage=_structured_usage(getattr(response, "usage", None)),
+                incomplete_reason=getattr(getattr(response, "incomplete_details", None), "reason", None),
+            )
+        return text
 
     async def _generate_chat(
         self,
@@ -376,6 +659,26 @@ class OpenAIProvider(BaseLLMProvider):
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
+        if "gpt-6-luna" in self.model.lower():
+            messages: list[dict] = []
+            if system:
+                messages.append({"role": "system", "content": system})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": prompt},
+                        {"type": "input_image", "image_url": _openai_image_url(image_base64)},
+                    ],
+                }
+            )
+            return await self._call_with_retry(
+                self._generate_luna,
+                messages,
+                4096,
+                json_mode,
+                None,
+            )
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -404,8 +707,15 @@ class OpenAIProvider(BaseLLMProvider):
         _record_provider_usage("openai", self.model, getattr(response, "usage", None))
         return response.choices[0].message.content
 
-    async def close(self):
-        await self.client.close()
+    async def close(self) -> None:
+        """Close only the current event loop's OpenAI transport."""
+        if self._injected_client is not None:
+            await self._injected_client.close()
+            return
+        with self._client_lock:
+            client = self._loop_clients.pop(asyncio.get_running_loop(), None)
+        if client is not None:
+            await client.close()
 
 
 class DeepSeekProvider(BaseLLMProvider):
@@ -1223,6 +1533,22 @@ def get_llm_provider(
         return wrapped
 
 
+def get_document_extraction_provider(
+    profile: ExtractionDeploymentProfile | None = None,
+) -> BaseLLMProvider:
+    """Resolve the BATCH extraction provider selected by task config/profile."""
+
+    if profile is not None and profile.llm_provider and profile.llm_model:
+        config = ModelConfig(
+            provider=ConfigLLMProvider(profile.llm_provider),
+            model=profile.llm_model,
+            temperature=0.0,
+        )
+    else:
+        config = get_config().document_extraction
+    return get_llm_provider(config=config)
+
+
 def get_search_provider(config: ModelConfig | None = None) -> GoogleProviderWithSearch:
     """
     Get Google provider with search capabilities for ECJ lookups.
@@ -1245,6 +1571,16 @@ def get_search_provider(config: ModelConfig | None = None) -> GoogleProviderWith
         return client
 
 
+async def close_current_loop_openai_clients() -> None:
+    """Release cached OpenAI transports before a worker's event loop closes."""
+    with _clients_lock:
+        providers = [client._inner if isinstance(client, _LoggingLLMProvider) else client
+                     for client in _clients.values()]
+    for provider in providers:
+        if isinstance(provider, OpenAIProvider):
+            await provider.close()
+
+
 async def shutdown():
     """Close all cached LLM providers."""
     with _clients_lock:
@@ -1254,6 +1590,68 @@ async def shutdown():
             await client.close()
         _clients.clear()
         _search_clients.clear()
+
+
+def _openai_image_url(value: str) -> str:
+    """Normalize a supplied image URL or base64 payload for Responses input."""
+
+    if value.startswith(("https://", "http://", "data:")):
+        return value
+    return f"data:image/jpeg;base64,{value}"
+
+
+def _openai_refusal(response: object) -> str | None:
+    """Return a refusal marker without exposing its content in logs."""
+
+    output = getattr(response, "output", None) or []
+    for item in output:
+        content_items = item.get("content", []) if isinstance(item, dict) else getattr(item, "content", [])
+        for content in content_items or []:
+            content_type = content.get("type") if isinstance(content, dict) else getattr(content, "type", None)
+            if content_type == "refusal":
+                refusal = content.get("refusal") if isinstance(content, dict) else getattr(content, "refusal", None)
+                return str(refusal or "refusal")
+    return None
+
+
+def _structured_usage(usage: object | None) -> StructuredTokenUsage:
+    """Normalize token counters from the OpenAI Responses usage object."""
+
+    return StructuredTokenUsage(
+        input_tokens=_usage_int(usage, ("input_tokens", "prompt_tokens")),
+        output_tokens=_usage_int(usage, ("output_tokens", "completion_tokens")),
+        total_tokens=_usage_int(usage, ("total_tokens",)),
+    )
+
+
+def _strict_json_schema(model: type[BaseModel]) -> dict[str, object]:
+    """Build a strict-compatible JSON Schema from a Pydantic model."""
+
+    schema = model.model_json_schema()
+
+    def tighten(node: object) -> None:
+        if isinstance(node, dict):
+            # Pydantic emits defaults next to enum $refs. Responses strict
+            # schemas reject those siblings; defaults are local parse behavior.
+            node.pop("default", None)
+            pattern = node.get("pattern")
+            if isinstance(pattern, str) and any(token in pattern for token in ("(?=", "(?!", "(?<=", "(?<!")):
+                # Decimal constraints may use Python-only regex lookarounds.
+                # Pydantic still enforces the full constraint after decoding.
+                node.pop("pattern")
+            if node.get("type") == "object":
+                properties = node.get("properties", {})
+                if isinstance(properties, dict):
+                    node["required"] = list(properties)
+                node["additionalProperties"] = False
+            for value in node.values():
+                tighten(value)
+        elif isinstance(node, list):
+            for value in node:
+                tighten(value)
+
+    tighten(schema)
+    return schema
 
 
 def _record_provider_usage(provider: str, model_id: str, usage: object | None) -> None:

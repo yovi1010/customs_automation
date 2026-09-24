@@ -17,7 +17,7 @@ import re
 import threading
 import uuid
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from fasthtml.common import A, Div, P
@@ -33,6 +33,7 @@ from customs_assistant.batch.draft_valuation import (
     draft_invoice_total, draft_invoice_header_total, draft_invoice_basis,
 )
 from customs_assistant.valuation.currency_service import CurrencyService, CustomsExchangeRateQuote
+from customs_assistant.batch.provisional_decision import current_preview, preview_view, start_provisional_decision
 from app.i18n import get_lang, t
 from app.pages.batch_flow.declaration import (
     EDITABLE_XML_PATHS,
@@ -164,6 +165,19 @@ def _flow_job(session, job_id: str) -> BatchJob | None:
     return _appmain()._authorized_batch_job(job_id, session)
 
 
+def _citation_preview_page(source: object, record: object | None) -> int | None:
+    """Return a citation page only when both source and document bounds allow it."""
+    source_pages = [int(page) for page in (getattr(source, "page_range", ()) or ())]
+    record_pages = [int(page) for page in (getattr(record, "page_range", ()) or ())] if record else []
+    requested = getattr(source, "page_number", None)
+    if requested is None:
+        requested = source_pages[0] if source_pages else record_pages[0] if record_pages else 1
+    page = int(requested)
+    if page < 1 or (source_pages and page not in source_pages) or (record_pages and page not in record_pages):
+        return None
+    return page
+
+
 def _log_revision(job: BatchJob) -> int:
     log = job.packet_review_command_log
     return log.revision if log is not None else 0
@@ -225,7 +239,7 @@ def _render_diffs_root(session, job: BatchJob) -> object:
         job.job_id,
         matrix,
         _unknown_document_cards(job),
-        expected_revision=_log_revision(job),
+        job=job, expected_revision=_log_revision(job),
         origin_explicitly_unknown=origin_is_explicitly_unknown(job),
     )
 
@@ -238,6 +252,16 @@ def _hx_draft_after_proceed(appmain, session, job: BatchJob, *, review_required:
     paints the pending draft spinner in place and updates the URL.
     """
 
+    # Draft navigation is provisional, but the draft should still explain
+    # material approval blockers and keep their source-review controls handy.
+    # This is a read-only gate check: only the explicit Calculate action may
+    # append APPROVE_DOMAIN or schedule domain work.
+    if not review_required:
+        from customs_assistant.batch.document_intelligence.approval_gate import (
+            build_material_approval_gate,
+        )
+
+        review_required = not build_material_approval_gate(job).can_approve
     body = _draft_body(session, job, auto_quote=not review_required)
     if review_required:
         body = Div(
@@ -326,7 +350,7 @@ def _diffs_body_response(
                 job_id,
                 comparison_matrix_for_job(job),
                 _unknown_document_cards(job),
-                expected_revision=_log_revision(job),
+                job=job, expected_revision=_log_revision(job),
                 origin_explicitly_unknown=origin_is_explicitly_unknown(job),
                 error_message=error_message,
                 updated_field_key=updated_field_key,
@@ -395,14 +419,29 @@ def _flow_ready_for_draft(job: BatchJob) -> bool:
     return flow_visible_diffs_resolved(job)
 
 
+def _flow_declaration_date(session: Mapping[str, object]) -> str:
+    """Use the date explicitly chosen for this packet, otherwise today's date."""
+    return str(session.get("flow_declaration_date") or datetime.date.today().isoformat())
+
+
 def _prepare_flow_draft(appmain, job: BatchJob) -> None:
     """Persist editable review state without claiming a human approved it."""
     ensure_job_packet_review_state(job)
     matrix = comparison_matrix_for_job(job)
-    _logger.info("flow.review_policy policy=meaningful_review.v1 questions=%d repairs=%d rejected_sources=%d",
+    _logger.info("flow.review_policy policy=meaningful_review.v3 questions=%d repairs=%d rejected_sources=%d",
                  len(matrix.question_fields), len(matrix.repair_fields),
                  sum(len(field.rejected_sources) for field in matrix.fields))
     appmain.batch_processor.save_authorized_job(job)
+    # First entry starts suggestions, never approval. Existing/failed previews
+    # require an explicit retry so polling or navigation cannot spend repeatedly.
+    if (job.document_bundle is not None and current_preview(job) is None
+            and job.packet_snapshot_ledger.active_approval is None
+            and (not job.error or job.error in _BLOCKING_JOB_ERRORS or job.error == _INPUTS_CHANGED_ERROR)):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        start_provisional_decision(appmain.batch_processor, job, expected_revision=_log_revision(job))
 
 
 def _scan_continue_redirect(session, job_id: str, next_step: str) -> Response:
@@ -559,7 +598,7 @@ def _seed_scan_file_types(
     triage_types: dict[int, str] | None = None,
     review_state_types: dict[int, str] | None = None,
 ) -> dict[int, str]:
-    """Restore durable picks and fill missing types from triage or filename hints."""
+    """Prefer durable reviewer picks, then fresh triage, over cached suggestions."""
 
     previous = _scan_file_types(session)
     current_ids = {file_id for file_id, *_rest in ocr_files if file_id is not None}
@@ -575,12 +614,14 @@ def _seed_scan_file_types(
             changed = changed or seeded.get(file_id) != reviewed
             seeded[file_id] = reviewed
             continue
-        if file_id in seeded and seeded[file_id] != "unknown":
-            continue
         triaged = str(triage.get(file_id) or "").strip()
         if triaged in FLOW_SCAN_TYPE_VALUES and triaged != "unknown":
+            changed = changed or seeded.get(file_id) != triaged
             seeded[file_id] = triaged
-            changed = True
+            continue
+        # Cookies also contain automatic suggestions. They are only a fallback
+        # while triage is unavailable, never evidence of a reviewer correction.
+        if file_id in seeded and seeded[file_id] != "unknown":
             continue
         hinted = _filename_type_hint(name)
         if not hinted:
@@ -728,7 +769,27 @@ async def _save_draft_review(request, job_id: str, session, *, action: str) -> o
         if revision != _log_revision(job):
             raise ValueError("revision_changed")
         actor_id = _session_id(session) or "reviewer"
+        if action == "preview":
+            start_provisional_decision(appmain.batch_processor, job, expected_revision=revision)
+            return _draft_body(session, job)
+        if action == "date":
+            chosen_date = datetime.date.fromisoformat(str(form.get("value") or ""))
+            if chosen_date == job.regulatory_context.effective_date:
+                return _draft_body(session, job)
+            append_packet_review_command(job, actor_id=actor_id, expected_revision=revision,
+                command_type=ReviewCommandType.CORRECT_FACT, target_id="flow.declaration_date",
+                field_key="flow.declaration_date", after_value=chosen_date.isoformat(),
+                reason="reviewer_changed_declaration_date")
+            job.regulatory_context = job.regulatory_context.model_copy(update={"effective_date": chosen_date})
+            job.regulatory_effective_date = chosen_date
+            job.invalidate_decision_outputs(reason="Reviewer changed declaration date")
+            appmain.batch_processor.save_reviewed_job(job, expected_revision=revision)
+            return _draft_body(session, job)
         if action == "calculate":
+            from customs_assistant.batch.provisional_decision import preview_review_digest
+            preview = current_preview(job)
+            if preview and preview.calculation and str(form.get("preview_digest") or "") != preview_review_digest(job):
+                raise ValueError("revision_changed")
             job = _approve_flow_calculation(
                 appmain, job, expected_revision=revision, actor_id=actor_id,
             )
@@ -766,13 +827,28 @@ async def _save_draft_review(request, job_id: str, session, *, action: str) -> o
 
 
 def _approve_flow_calculation(appmain, job: BatchJob, *, expected_revision: int, actor_id: str) -> BatchJob:
-    """Approve the displayed revision explicitly, then resume the existing pipeline."""
+    """Record input review and retain current calculations without another model run."""
     reviewed = job.model_copy(deep=True)
     ensure_job_packet_review_state(reviewed)
     if expected_revision != _log_revision(reviewed):
         raise ValueError("revision_changed")
     if not _flow_ready_for_draft(reviewed):
         raise ValueError("review_pending")
+    preview = current_preview(reviewed)
+    if preview is not None and preview.status == "completed" and preview.calculation is not None:
+        from customs_assistant.batch.decision_pipeline import bind_reviewed_preview
+
+        append_packet_review_command(
+            reviewed, actor_id=actor_id, expected_revision=expected_revision,
+            command_type=ReviewCommandType.APPROVE_DOMAIN,
+            target_id="packet", reason="explicit_draft_review_confirmation",
+        )
+        # Both approval and checked outputs commit together. A failed handoff
+        # leaves the displayed preview untouched and records no false approval.
+        result = bind_reviewed_preview(reviewed, preview.calculation)
+        appmain.batch_processor._apply_approved_resume_result(reviewed, result)
+        appmain.batch_processor.save_reviewed_job(reviewed, expected_revision=expected_revision)
+        return reviewed
     # This flow explicitly presents "Import into Bulgaria". Carry that known
     # destination to TARIC discovery; procedure and preference stay unresolved.
     if (reviewed.packet_snapshot_ledger.active_approval is None
@@ -1138,7 +1214,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
                 "field_document_review_confirmed": "true",
                 "field_document_review_confirmation_mode": "agentic_auto",
                 "field_document_review_confirmation_actor": "reviewer",
-                "field_document_review_confirmation_at": confirmed_at,
+                "field_document_review_confirmation_at": fields.get("field_document_review_confirmation_at") or confirmed_at,
             }
         )
         type_fields = appmain._flow_scan_review_state_fields(
@@ -1159,8 +1235,9 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
     origin_config = dict(stored_origin) if isinstance(stored_origin, dict) else {}
     stored_regulatory = session.get(appmain._BATCH_REGULATORY_CONTEXT_SESSION_KEY)
     regulatory_context = appmain._batch_regulatory_context_from_form(
-        {"regulatory_destination_country": "BG"}
-        if not (isinstance(stored_regulatory, dict) and stored_regulatory.get("destination_country")) else {},
+        {"regulatory_destination_country": (stored_regulatory.get("destination_country") or "BG")
+            if isinstance(stored_regulatory, dict) else "BG",
+         "regulatory_effective_date": _flow_declaration_date(session)},
         fallback=stored_regulatory if isinstance(stored_regulatory, dict) else None,
     )
     form_snapshot, ocr_text = _agentic_finalization_form(appmain, files, review_state)
@@ -1192,6 +1269,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
             if (file_id := appmain._batch_row_id(row)) is not None
         ),
     )
+    reserved_job = appmain.batch_processor.jobs.get(reservation.job_id)
     finalization_request = appmain._ConfirmedBatchFinalizationRequest(
         job_id=reservation.job_id,
         session_id=session_id,
@@ -1205,6 +1283,8 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         retention_epoch=appmain._retention_epoch_by_job.get(reservation.job_id, 0),
         file_type_overrides=tuple(sorted(file_types.items())),
         locked_file_type_ids=tuple(sorted(file_types)),
+        extraction_profile_name=reserved_job.extraction_profile_name if reserved_job is not None else None,
+        extraction_profile_version=reserved_job.extraction_profile_version if reserved_job is not None else None,
     )
     if reservation.created:
         appmain._launch_confirmed_batch_finalization(finalization_request)
@@ -1216,6 +1296,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
         }:
             existing_job.status = appmain.JobStatus.PROCESSING
             existing_job.error = None
+            existing_job.provisional_decision_preview = None
             existing_job.packet_finalization.stage = (
                 appmain.PacketFinalizationStage.QUEUED
             )
@@ -1225,6 +1306,7 @@ def _auto_confirm_and_start(appmain, session, files: list[dict[str, object]]) ->
             existing_job.packet_finalization.percent = 0
             existing_job.packet_finalization.completed_at = None
             existing_job.packet_finalization.safe_message = ""
+            appmain.batch_processor.save_authorized_job(existing_job)
             appmain._launch_confirmed_batch_finalization(finalization_request)
     return reservation.job_id
 
@@ -1341,6 +1423,9 @@ _PACKET_INCONSISTENCY_ERROR = (
     "Resolve the highlighted packet inconsistency before classification."
 )
 _MISSING_EVIDENCE_ERROR = "Resolve the missing evidence before classification."
+_EXTRACTION_REVIEW_REQUIRED_ERROR = (
+    "Packet validation needs reviewer confirmation before customs decisions can start."
+)
 _NO_NORMALIZED_LINES_ERROR = (
     "Document bundle was present but no normalized declaration lines could be produced; "
     "reviewer action required."
@@ -1366,6 +1451,9 @@ _BLOCKING_JOB_ERRORS: frozenset[str] = frozenset(
     {
         _PACKET_INCONSISTENCY_ERROR,
         _MISSING_EVIDENCE_ERROR,
+        # Finalization parks unapproved evidence here. This is a review gate,
+        # not a failed provider call; provisional suggestions may still run.
+        _EXTRACTION_REVIEW_REQUIRED_ERROR,
         _NO_NORMALIZED_LINES_ERROR,
     }
 )
@@ -1418,7 +1506,7 @@ def _flow_diffs_error_body(job: BatchJob, job_id: str, error_message: str) -> ob
         job_id,
         comparison_matrix_for_job(job),
         _unknown_document_cards(job),
-        error_message=error_message,
+        job=job, error_message=error_message,
     )
 
 
@@ -1435,6 +1523,12 @@ def _draft_ready(job: BatchJob) -> bool:
 def _draft_refresh_state(job: BatchJob) -> str:
     """Classify visible Draft output freshness without blanking old results."""
 
+    preview = current_preview(job)
+    if preview is not None and not (job.packet_snapshot_ledger and job.packet_snapshot_ledger.active_approval):
+        if preview.status == "running":
+            elapsed = (datetime.datetime.now(datetime.UTC) - preview.started_at).total_seconds()
+            return "refreshing" if elapsed < 310 else "failed"
+        return "provisional" if preview.status == "completed" else "failed"
     error = str(getattr(job, "error", "") or "").strip()
     if getattr(job.status, "value", "") == "error":
         return "failed"
@@ -1445,6 +1539,9 @@ def _draft_refresh_state(job: BatchJob) -> str:
         not error or error == _INPUTS_CHANGED_ERROR
     ):
         return "unavailable"
+    if (error and error not in {_INPUTS_CHANGED_ERROR, _PARTIAL_DECISION_ERROR}
+            and error not in _BLOCKING_JOB_ERRORS):
+        return "failed"
     if not _draft_ready(job):
         return "refreshing" if _draft_pipeline_waiting(job) else "unavailable"
     if not job.decision_outputs_stale and _draft_results_match_current_approval(job):
@@ -1504,6 +1601,7 @@ async def _get_draft_exchange_quote(currency: str, customs_date: datetime.date) 
 
 
 def _draft_body(session, job: BatchJob, *, auto_quote: bool = True) -> object:
+    job = preview_view(job)
     if not _draft_ready(job) and job.document_bundle is None:
         raw_error = str(getattr(job, "error", "") or "")
         waiting = _draft_pipeline_waiting(job)
@@ -1561,7 +1659,7 @@ def _line_items(job: BatchJob, line_number: int) -> list[object]:
 
     return [
         item
-        for item in job.items
+        for item in preview_view(job).items
         if int(getattr(item, "line_number", -1)) == line_number
     ]
 
@@ -1669,6 +1767,7 @@ def _declaration_body(job: BatchJob) -> object:
 
 def _taric_review_data(job: BatchJob, item: object) -> tuple[object, object, bool]:
     """Use the master workbench projection; keep archived analysis read-only."""
+    job = preview_view(job)
     from types import SimpleNamespace
     from app.pages.batch.fasthtml_routes import _classification_workbench_data
 
@@ -1689,7 +1788,7 @@ def _taric_review_data(job: BatchJob, item: object) -> tuple[object, object, boo
                 workbenches = list(archive.classifications)
                 historical = True
                 break
-    if not getattr(item, "taric_code", None):
+    if not workbenches and not getattr(item, "taric_code", None):
         candidates = [
             candidate for candidate in job.provisional_draft_items() if candidate.line_number == item.line_number
         ]
@@ -1710,7 +1809,9 @@ def _taric_review_data(job: BatchJob, item: object) -> tuple[object, object, boo
         ]
     data = item.model_dump()
     if len(matches) == 1:
-        data["classification_workbench"] = matches[0].model_dump()
+        # Keep nested evidence contracts typed; dict conversion loses the
+        # comparison in the side sheet's attribute-based renderer.
+        return item, matches[0], historical
     projected = _classification_workbench_data(data)
     projected["candidates"] = [SimpleNamespace(**candidate) for candidate in projected.get("candidates", [])]
     return item, SimpleNamespace(**projected), historical
@@ -1979,7 +2080,7 @@ def register_batch_flow_routes(rt) -> None:
         )
 
     @rt("/batch/flow/analyze")
-    async def post(session):
+    async def post(request, session):
         appmain = _appmain()
         session_id = _session_id(session)
         files = list(appmain.get_session_batch_files(session_id))
@@ -1988,6 +2089,13 @@ def register_batch_flow_routes(rt) -> None:
         primary = appmain._explicit_primary_batch_file(files)
         if primary is None:
             return _error_fragment(t("flow.error_no_primary"))
+        form = await request.form()
+        try:
+            declaration_date = datetime.date.fromisoformat(
+                str(form.get("regulatory_effective_date") or datetime.date.today().isoformat()))
+        except ValueError:
+            return _error_fragment(t("flow.declaration_date_invalid"))
+        session["flow_declaration_date"] = declaration_date.isoformat()
         session.pop(_FLOW_JOB_SESSION_KEY, None)
         if appmain._ordered_ocr_batch_files(files):
             appmain._start_ocr_batch_tasks(files, session_id)
@@ -2135,8 +2243,6 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
-        if _flow_ready_for_draft(job):
-            return Response(status_code=303, headers={"Location": f"/batch/flow/{job_id}/draft"})
         return appmain.layout(
             _render_diffs_root(session, job),
         )
@@ -2147,6 +2253,8 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return _htmx_ignore()
+        # A failed compare-and-swap must not leave the cached packet edited.
+        job = job.model_copy(deep=True)
         try:
             form = await request.form()
             field_key = str(form.get("field_key") or "")
@@ -2238,8 +2346,6 @@ def register_batch_flow_routes(rt) -> None:
                     return _diffs_body_response(
                         _flow_job(session, job_id) or job, job_id, error_message=t("flow.error_review_pending")
                     )
-            else:
-                appmain.batch_processor.save_authorized_job(job)
             if field_key == "country.origin_country":
                 try:
                     matrix = comparison_matrix_for_job(job)
@@ -2440,12 +2546,11 @@ def register_batch_flow_routes(rt) -> None:
         next_step = str(form.get("next") or "diffs").strip()
         retry_id = str(form.get("reextract_document_id") or "").strip()
         retry_document_ids = (retry_id,) if retry_id else ()
-        approve_calculation = form.get("approve_calculation") == "yes"
         try:
             displayed_revision = int(str(form.get("expected_revision", "-1")))
         except ValueError:
             displayed_revision = -1
-        if (approve_calculation or retry_id) and displayed_revision != _log_revision(job):
+        if retry_id and displayed_revision != _log_revision(job):
             return _hx_stay_on_scan_root(session, error_message=t("flow.review_revision_changed"))
         if next_step not in {"diffs", "draft"}:
             next_step = "diffs"
@@ -2534,20 +2639,6 @@ def register_batch_flow_routes(rt) -> None:
         overlays = _type_overrides(job)
         changed = changed_scan_type_overrides(job.document_bundle, overlays, retry_document_ids=retry_document_ids)
         if not changed:
-            if approve_calculation and displayed_revision == _log_revision(job) and _flow_ready_for_draft(job):
-                try:
-                    job = _approve_flow_calculation(
-                        appmain, job, expected_revision=displayed_revision,
-                        actor_id=_session_id(session) or "reviewer",
-                    )
-                    return _hx_draft_after_proceed(appmain, session, job)
-                except (ValueError, RuntimeError) as exc:
-                    _log_flow_proceed_failure(exc, "flow.scan_calculation_pending")
-                    if str(exc).startswith("packet approval is blocked for revision "):
-                        job = _flow_job(session, job_id) or job
-                        _prepare_flow_draft(appmain, job)
-                        return _hx_draft_after_proceed(appmain, session, job, review_required=True)
-                    return _hx_stay_on_scan_root(session, error_message=t("flow.review_calculate_pending"))
             _prepare_flow_draft(appmain, job)
             return _scan_continue_redirect(session, job_id, next_step)
         if _changed_file_ids_missing_ocr(appmain, job, changed):
@@ -2577,15 +2668,13 @@ def register_batch_flow_routes(rt) -> None:
             return _htmx_ignore()
         form = await request.form()
         mode = str(form.get("mode") or "resolve")
-        approve_calculation = form.get("approve_calculation") == "yes" and mode != "flag"
         try:
             displayed_revision = int(str(form.get("expected_revision", "-1")))
         except ValueError:
             displayed_revision = -1
-        if approve_calculation and displayed_revision != _log_revision(job):
+        if displayed_revision != _log_revision(job):
             return _diffs_body_response(job, job_id, error_message=t("flow.review_revision_changed"))
-        if approve_calculation:
-            job = job.model_copy(deep=True)
+        job = job.model_copy(deep=True)
         origin_typed = str(form.get("origin_country") or "").strip()
         if origin_typed:
             if len(origin_typed) == 2:
@@ -2603,20 +2692,16 @@ def register_batch_flow_routes(rt) -> None:
                     appmain.batch_processor.save_reviewed_job(
                         job, expected_revision=expected_origin_revision
                     )
-                    if not approve_calculation:
-                        job = _flow_job(session, job_id) or job
             except ValueError as exc:
                 _log_flow_proceed_failure(exc, "flow.proceed_origin_pick_failed")
-                if approve_calculation:
-                    return _diffs_body_response(job, job_id, error_message=_flow_review_error_message(exc))
+                return _diffs_body_response(job, job_id, error_message=_flow_review_error_message(exc))
 
         ensure_job_packet_review_state(job)
         if job.packet_snapshot_ledger is None or not job.packet_snapshot_ledger.snapshots:
             return _diffs_body_response(
                 job, job_id, error_message=t("flow.error_review_pending")
             )
-        if not approve_calculation:
-            appmain.batch_processor.save_authorized_job(job)
+        appmain.batch_processor.save_authorized_job(job)
 
         if mode == "flag":
             flagged = _flagged_job_ids(session)
@@ -2625,23 +2710,7 @@ def register_batch_flow_routes(rt) -> None:
 
         if mode != "flag" and not _flow_ready_for_draft(job):
             return _diffs_body_response(job, job_id, error_message=t("flow.diffs_to_draft_blocked"))
-        if approve_calculation:
-            try:
-                job = _approve_flow_calculation(
-                    appmain, job, expected_revision=_log_revision(job),
-                    actor_id=_session_id(session) or "reviewer",
-                )
-            except (ValueError, RuntimeError) as exc:
-                _log_flow_proceed_failure(exc, "flow.proceed_calculation_pending")
-                latest = _flow_job(session, job_id) or job
-                if str(exc).startswith("packet approval is blocked for revision "):
-                    _prepare_flow_draft(appmain, latest)
-                    _mark_diffs_seen(session, job_id)
-                    return _hx_draft_after_proceed(appmain, session, latest, review_required=True)
-                message = t("flow.review_revision_changed") if type(exc).__name__ == "ReviewRevisionConflict" else t("flow.review_calculate_pending")
-                return _diffs_body_response(latest, job_id, error_message=message)
-        else:
-            _prepare_flow_draft(appmain, job)
+        _prepare_flow_draft(appmain, job)
         _mark_diffs_seen(session, job_id)
         return _hx_draft_after_proceed(appmain, session, job)
 
@@ -2653,6 +2722,7 @@ def register_batch_flow_routes(rt) -> None:
             return PlainTextResponse("Job not found", status_code=404)
         if job_id not in _flagged_job_ids(session) and not _flow_ready_for_draft(job):
             return Response(status_code=303, headers={"Location": f"/batch/flow/{job_id}/diffs"})
+        _prepare_flow_draft(appmain, job)
         page = render_flow_draft_page(
             job_id,
             _draft_body(session, job),
@@ -2671,50 +2741,161 @@ def register_batch_flow_routes(rt) -> None:
         return _draft_body(session, job)
 
     @rt("/batch/flow/{job_id}/draft/evidence")
-    async def get(job_id: str, session, field_key: str = "", source_index: int = 0):
-        """Preview only a source belonging to this authorized job and session."""
+    async def get(job_id: str, session, citation_id: str = "", revision: str = ""):
+        """Preview a revision-bound source belonging to this authorized job and session."""
         import base64
         from fasthtml.common import A, Button, Img
-        from app.pages.batch_flow.evidence_preview import render_evidence_crop
+        from app.pages.batch_flow.evidence_preview import render_evidence_region
+        from app.pages.batch_flow.source_review import source_revision, stable_source_id
 
         appmain = _appmain()
         job = _flow_job(session, job_id)
         if job is None or job.document_bundle is None:
             return PlainTextResponse("Not found", status_code=404)
-        field = next((f for f in comparison_matrix_for_job(job).fields if f.field_key == field_key), None)
-        if field is None or not 0 <= source_index < len(field.sources):
+        job = preview_view(job)
+        current_revision = source_revision(job)
+        if not citation_id or revision != current_revision:
+            return PlainTextResponse("Source citation is stale", status_code=409)
+        target = None
+        target_field = ""
+        matrix = comparison_matrix_for_job(job)
+        for field in matrix.fields:
+            for source in field.sources:
+                if stable_source_id(job_id, current_revision, field.field_key, source) == citation_id:
+                    target, target_field = source, field.field_key
+                    break
+            if target is not None:
+                break
+        if target is None:
+            for item in job.items or job.provisional_draft_items():
+                for source in getattr(item, "source_provenance", ()) or ():
+                    field_key = str(getattr(source, "field_path", "") or "goods.row")
+                    if stable_source_id(job_id, current_revision, field_key, source) == citation_id:
+                        target, target_field = source, field_key
+                        break
+                if target is not None:
+                    break
+        if target is None:
             return PlainTextResponse("Not found", status_code=404)
-        source = field.sources[source_index]
-        row = appmain._get_session_batch_file(_session_id(session), source.source_file_id)
+        source = target
+        source_file_id = getattr(source, "source_file_id", None)
+        document_name = str(getattr(source, "source_document", "") or "")
+        document_id = str(getattr(source, "source_document_id", "") or "")
+        record = next((d for d in job.document_bundle.documents
+                       if source_file_id is not None and d.source_file_id == source_file_id
+                       and ((document_name and d.filename == document_name)
+                            or (document_id and document_id in {d.document_id, d.segment_id}))), None)
+        if record is None:
+            record = next((d for d in job.document_bundle.documents
+                           if (document_name and d.filename == document_name)
+                           or (document_id and document_id in {d.document_id, d.segment_id})), None)
+        if source_file_id is None and record is not None:
+            source_file_id = record.source_file_id
+        if source_file_id is None:
+            return PlainTextResponse("Not found", status_code=404)
+        row = appmain._get_session_batch_file(_session_id(session), source_file_id)
         if row is None:
             return PlainTextResponse("Not found", status_code=404)
-        page = source.page_range[0] if source.page_range else 1
+        page = _citation_preview_page(source, record)
+        if page is None:
+            return PlainTextResponse("Not found", status_code=404)
         content = appmain._batch_file_content(row)
-        record = next((d for d in job.document_bundle.documents
-                       if d.filename == source.source_document and d.source_file_id == source.source_file_id), None)
         store = getattr(appmain, "_ocr_layout_artifact_store", None)
-        crop = None
-        if record is not None and store is not None and record.source_content_sha256 == hashlib.sha256(content).hexdigest():
+        rendered = None
+        content_hash = hashlib.sha256(content).hexdigest()
+        if record is not None and store is not None and record.source_content_sha256 == content_hash:
             for artifact_id in record.source_artifact_ids:
                 try:
                     artifact = await asyncio.to_thread(store.load, artifact_id)
-                    if artifact is not None:
-                        crop = await asyncio.to_thread(render_evidence_crop, content, artifact, page, source.excerpt)
+                    if artifact is not None and artifact.source_sha256 == content_hash:
+                        rendered = await asyncio.to_thread(
+                            render_evidence_region,
+                            content,
+                            artifact,
+                            page,
+                            source_region=str(getattr(source, "source_region", "") or ""),
+                            table_id=str(getattr(source, "table_id", "") or ""),
+                            row_number=getattr(source, "row_number", None),
+                            cell_ids=tuple(getattr(source, "cell_ids", ()) or ()),
+                            excerpt=str(getattr(source, "excerpt", "") or ""),
+                        )
                 except (OSError, ValueError):
                     continue
-                if crop:
+                if rendered:
                     break
-        if crop is None:
-            return render_document_preview(source.source_file_id, source_filename(source.source_document),
-                                           str(appmain._batch_row_value(row, "mime_type", "")), page=page)
-        url = f"/batch/flow/file/{source.source_file_id}/preview?page={page}"
+        if rendered is None:
+            fallback = render_document_preview(source_file_id, source_filename(document_name),
+                                               str(appmain._batch_row_value(row, "mime_type", "")), page=page)
+            label = t("flow.source_page_fallback")
+            if getattr(source, "table_id", None):
+                label += " · " + t("flow.source_table_fallback").format(table=getattr(source, "table_id"))
+            return Div(P(label, cls="flow-hint"), fallback, cls="flow-source-preview")
+        crop, crop_label = rendered
+        crop_label = t("flow.source_table_level") if crop_label == "table-level source" else t("flow.source_region_verified")
+        url = f"/batch/flow/file/{source_file_id}/preview?page={page}"
         return Div(Div(
             Button("×", hx_get="/batch/flow/modal/close", hx_target="#flow-modal", aria_label=t("flow.scan_preview_close")),
-            P(source_filename(source.source_document)),
+            P(source_filename(document_name), " · ", t("flow.source_page_label").format(page=page), " · ", crop_label),
             Img(src="data:image/png;base64," + base64.b64encode(crop).decode("ascii"),
-                alt=source.excerpt, style="max-width:100%;height:auto"),
+                alt=str(getattr(source, "excerpt", "") or target_field), style="max-width:100%;height:auto"),
             A(t("flow.repair_open_document"), href=url, hx_get=url, hx_target="#flow-modal"),
             cls="flow-card flow-pad"), cls="flow-modal-back flow-preview-back")
+
+    @rt("/batch/flow/{job_id}/diffs/repair")
+    async def post(request, job_id: str, session):
+        from app.pages.batch_flow.packet_issues import repair_issues, normalize_repair_value, apply_package_source_choice
+        from customs_assistant.batch.document_intelligence.review_commands import ConfirmationReviewDecision
+        original = _flow_job(session, job_id)
+        if original is None:
+            return PlainTextResponse("Job not found", status_code=404)
+        job = original.model_copy(deep=True)
+        form = await request.form()
+        error = ""
+        try:
+            revision = int(str(form.get("expected_revision", "-1")))
+            if revision != _log_revision(job):
+                raise ValueError("revision_changed")
+            issue = next((i for i in repair_issues(job) if i.issue_id == str(form.get("issue_id") or "")), None)
+            if issue is None:
+                raise ValueError("unknown_issue")
+            if form.get("source_document"):
+                apply_package_source_choice(job, issue, str(form["source_document"]), actor_id=_session_id(session) or "reviewer")
+            elif issue.confirmation_id:
+                action = str(form.get("action") or "")
+                if action not in {"confirm", "correct", "reject"}:
+                    raise ValueError("invalid_action")
+                reason = str(form.get("reason") or "").strip()
+                if not reason and (issue.source_references or issue.evidence_options):
+                    reason = f"reviewer_{action}_cited_interpretation"
+                value = str(form.get("value") or "").strip()
+                if not value and action != "reject":
+                    raise ValueError("empty_value")
+                if issue.field_keys == ["invoice.tax_amount"] and action != "reject":
+                    from customs_assistant.core.money import parse_money_amount
+                    amount = parse_money_amount(value)
+                    if amount is None or not amount.currency or amount.amount < 0:
+                        raise ValueError("invalid_tax_amount")
+                decision = ConfirmationReviewDecision(status="rejected" if action == "reject" else "confirmed", value=value, reason=reason)
+                key = f"flow.confirmation.{issue.confirmation_id}"
+                append_packet_review_command(job, actor_id=_session_id(session) or "reviewer", expected_revision=revision,
+                    command_type=ReviewCommandType.CORRECT_FACT, target_id=key, field_key=key,
+                    after_value=decision.model_dump_json(), reason=reason)
+            else:
+                for field in issue.field_keys:
+                    if not field.startswith("package."):
+                        continue
+                    value = str(form.get(field) or "").strip()
+                    if not value:
+                        raise ValueError("empty_value")
+                    value = normalize_repair_value(field, value)
+                    append_packet_review_command(job, actor_id=_session_id(session) or "reviewer", expected_revision=_log_revision(job),
+                        command_type=ReviewCommandType.CORRECT_FACT, target_id=field, field_key=field,
+                        after_value=value, reason="packet_source_correction")
+            _appmain().batch_processor.save_reviewed_job(job, expected_revision=revision)
+        except (ValueError, RuntimeError) as exc:
+            job = _flow_job(session, job_id) or original
+            error = t("flow.review_revision_changed" if str(exc) == "revision_changed" or type(exc).__name__ == "ReviewRevisionConflict" else "flow.error_invalid_value")
+        return _diffs_body_response(job, job_id, error_message=error)
 
     @rt("/batch/flow/{job_id}/draft/review-field")
     async def post(request, job_id: str, session):
@@ -2727,6 +2908,14 @@ def register_batch_flow_routes(rt) -> None:
     @rt("/batch/flow/{job_id}/draft/calculate")
     async def post(request, job_id: str, session):
         return await _save_draft_review(request, job_id, session, action="calculate")
+
+    @rt("/batch/flow/{job_id}/draft/preview")
+    async def post(request, job_id: str, session):
+        return await _save_draft_review(request, job_id, session, action="preview")
+
+    @rt("/batch/flow/{job_id}/draft/date")
+    async def post(request, job_id: str, session):
+        return await _save_draft_review(request, job_id, session, action="date")
 
     @rt("/batch/flow/{job_id}/draft/refresh")
     async def post(job_id: str, session):
@@ -2791,7 +2980,7 @@ def register_batch_flow_routes(rt) -> None:
         if kind == "taric":
             item, workbench, historical = _taric_review_data(job, item)
             definitions = await asyncio.to_thread(_taric_sheet_definitions, item, workbench)
-            return render_taric_sheet(job_id, item, workbench=workbench, definitions=definitions, historical=historical)
+            return render_taric_sheet(job_id, item, workbench=workbench, definitions=definitions, historical=historical, job=job)
         if kind == "origin":
             return render_origin_sheet(
                 job_id,
@@ -2812,6 +3001,7 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
+        job = preview_view(job)
         item = _line_item(job, line_number)
         if item is None:
             return PlainTextResponse("Line not found", status_code=404)
@@ -2904,9 +3094,24 @@ def register_batch_flow_routes(rt) -> None:
         old_value: str | None = None
         refresh_duty = False
         if kind == "taric":
-            digits = "".join(ch for ch in value if ch.isdigit())
-            if len(digits) != 10:
-                return _error_fragment(t("flow.error_invalid_taric"))
+            def taric_error(message: str) -> Response:
+                return Response(to_xml(_error_fragment(message)), media_type="text/html",
+                    headers={"HX-Retarget": "#flow-taric-error", "HX-Reswap": "innerHTML"})
+
+            digits = "".join(value.split())
+            if len(digits) != 10 or not digits.isascii() or not digits.isdigit():
+                return taric_error(t("flow.error_invalid_taric"))
+            from customs_assistant.core.duty_service import TaricDutyService, DeclarabilityStatus
+
+            try:
+                verified = await TaricDutyService().check_declarable_status(
+                    digits, reference_date=job.regulatory_context.effective_date)
+            except Exception:
+                return taric_error(t("flow.taric_verification_unavailable"))
+            if verified.status is not DeclarabilityStatus.AVAILABLE or verified.is_declarable is None:
+                return taric_error(t("flow.taric_verification_unavailable"))
+            if verified.is_declarable is not True:
+                return taric_error(t("flow.taric_not_declarable"))
             field_path = "taric_code"
             old_value = item.taric_code
             item.taric_code = digits
@@ -3013,7 +3218,8 @@ def register_batch_flow_routes(rt) -> None:
         form = await request.form()
         field_key = str(form.get("field_key") or "").strip()
         value = str(form.get("value") or "").strip()
-        if field_key == "invoice.total_amount" and job.items:
+        if field_key == "invoice.total_amount" and preview_view(job).items:
+            job = preview_view(job)
             original = job.model_copy(deep=True)
             edited = job.model_copy(deep=True)
             if str(form.get("valuation_basis") or "") != draft_invoice_basis(job.items, job.regulatory_context.effective_date):
@@ -3105,6 +3311,35 @@ def register_batch_flow_routes(rt) -> None:
         job = _flow_job(session, job_id)
         if job is None:
             return PlainTextResponse("Job not found", status_code=404)
+        form = await request.form()
+        source_row_id = str(form.get("source_row_id") or "")
+        if source_row_id:
+            job = job.model_copy(deep=True)
+            try:
+                revision = int(str(form.get("expected_revision", "-1")))
+                if revision != _log_revision(job):
+                    raise ValueError("revision_changed")
+                ledger = job.packet_snapshot_ledger
+                if ledger is None or sum(r.line_id == source_row_id for r in ledger.current_snapshot.reviewed_rows) != 1:
+                    raise ValueError("unknown_source_row")
+                field = str(form.get("field") or "")
+                from app.pages.batch_flow.packet_issues import normalize_repair_value
+                value = normalize_repair_value(field, str(form.get("value") or ""))
+                changed = apply_diff_value_pick(job, field_key=f"goods-line:{source_row_id}:{field}",
+                    value=value, actor_id=_session_id(session) or "reviewer",
+                    reason="flow_draft_goods_edit")
+                if changed:
+                    appmain.batch_processor.save_reviewed_job(job, expected_revision=revision)
+                body = _draft_body(session, job, auto_quote=False)
+            except (ValueError, RuntimeError) as exc:
+                latest = _flow_job(session, job_id) or job
+                body = _draft_body(session, latest, auto_quote=False)
+                key = "flow.review_revision_changed" if str(exc) in {"revision_changed", "unknown_source_row"} or type(exc).__name__ == "ReviewRevisionConflict" else "flow.error_invalid_value"
+                from app.review_issue_localization import review_issue_field_label
+                label = review_issue_field_label(f"goods.{str(form.get('field') or '')}")
+                body.children = (Div(f"{label}: {t(key)}", role="alert", cls="flow-banner flow-banner-warn"), *body.children)
+            return Response(to_xml(body), media_type="text/html",
+                headers={"HX-Retarget": "#flow-draft-body", "HX-Reswap": "outerHTML"})
         matching_items = _line_items(job, line_number)
         if not matching_items:
             return PlainTextResponse("Line not found", status_code=404)

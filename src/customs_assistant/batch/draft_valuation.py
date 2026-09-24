@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import date  # noqa: TC003 - Pydantic runtime schema
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -49,7 +50,11 @@ class DraftValuationState(BaseModel):
 
 
 class DraftValuationView(BaseModel):
-    """Deterministic breakdown; unavailable conversion never masquerades as zero."""
+    """Deterministic breakdown; unavailable conversion never masquerades as zero.
+
+    ``missing_inputs`` contains stable input keys needed to interpret or finish
+    the estimate, such as currency, customs date, quantity unit, or FX rate.
+    """
 
     invoice_amount: Decimal | None
     invoice_currency: str
@@ -71,6 +76,7 @@ class DraftValuationView(BaseModel):
     cost_review_required: tuple[str, ...] = ()
     adjustments: list[DraftValuationAdjustment] = Field(default_factory=list)
     rounding_eur: Decimal = Decimal("0")
+    missing_inputs: tuple[str, ...] = ()
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -196,6 +202,18 @@ def build_draft_valuation(
         view.rate = conversion.exchange_rate
         view.rate_source = conversion.source if view.rate is not None else ""
     view.needs_rate = view.rate is None
+    missing_inputs: list[str] = []
+    if amount is None:
+        missing_inputs.append("invoice_amount")
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        missing_inputs.append("currency")
+    if effective_date is None:
+        missing_inputs.append("customs_date")
+    if getattr(item, "quantity", None) is not None and not str(getattr(item, "unit", "") or "").strip():
+        missing_inputs.append("quantity_unit")
+    if view.needs_rate and currency and currency != "EUR":
+        missing_inputs.append("exchange_rate")
+    view.missing_inputs = tuple(missing_inputs)
     manual_eur = state.invoice_eur if manual_invoice else None
     if manual_eur is not None and view.rate is not None:
         amount = manual_eur / view.rate

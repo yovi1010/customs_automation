@@ -244,6 +244,7 @@ class OcrLayoutBlock(BaseModel):
         text: Block text.
         bbox: Block bounding box.
         confidence: Provider or calibrated confidence.
+        confidence_available: Whether the provider measured block confidence.
     """
 
     block_id: str = ""
@@ -251,6 +252,7 @@ class OcrLayoutBlock(BaseModel):
     text: str = ""
     bbox: OcrBoundingBox | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    confidence_available: bool = False
 
 
 class OcrTableCell(BaseModel):
@@ -263,6 +265,7 @@ class OcrTableCell(BaseModel):
         text: Cell text.
         bbox: Cell bounding box.
         confidence: Provider or calibrated confidence.
+        confidence_available: Whether the provider measured confidence for this cell.
         page_number: One-based source page number.
     """
 
@@ -272,6 +275,7 @@ class OcrTableCell(BaseModel):
     text: str = ""
     bbox: OcrBoundingBox | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    confidence_available: bool = False
     page_number: int | None = Field(default=None, ge=1)
     cell_id: str = ""
     row_span: int = Field(default=1, ge=1)
@@ -288,6 +292,8 @@ class OcrLayoutTable(BaseModel):
         columns: Canonical column names in source order.
         cells: Structured OCR table cells.
         raw_provider_id: Provider table identifier when available.
+        html_content: Original provider table HTML when available.
+        confidence_available: Whether the provider measured table confidence.
     """
 
     table_id: str = ""
@@ -296,6 +302,8 @@ class OcrLayoutTable(BaseModel):
     columns: list[str] = Field(default_factory=list)
     cells: list[OcrTableCell] = Field(default_factory=list)
     raw_provider_id: str = ""
+    html_content: str = ""
+    confidence_available: bool = False
 
 
 class OcrFormField(BaseModel):
@@ -421,11 +429,10 @@ class OcrLayoutArtifact(BaseModel):
         if len(page_numbers) != len(set(page_numbers)) or len(page_ids) != len(set(page_ids)):
             raise ValueError("duplicate page identity in OCR layout artifact")
         page_geometry = [
-            page.width > 0
-            or page.height > 0
-            or any(block.bbox is not None for block in page.blocks)
+            any(block.bbox is not None for block in page.blocks)
             or any(token.bbox is not None for token in page.tokens)
             or any(table.bbox is not None for table in page.tables)
+            or any(field.bbox is not None for field in page.form_fields)
             for page in self.pages
         ]
         if self.pages and not any(page_geometry):

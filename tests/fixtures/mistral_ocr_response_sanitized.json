@@ -1,0 +1,221 @@
+{
+  "model": "mistral-ocr-latest",
+  "pages": [
+    {
+      "index": 0,
+      "markdown": "# COMMERCIAL INVOICE\n\n[table-1](table-1)",
+      "dimensions": {
+        "dpi": 200,
+        "width": 1240,
+        "height": 1754
+      },
+      "header": "NORTHSTAR EXPORTS",
+      "footer": "Page 1 of 1",
+      "blocks": [
+        {
+          "type": "heading",
+          "content": "COMMERCIAL INVOICE",
+          "top_left_x": 80,
+          "top_left_y": 50,
+          "bottom_right_x": 640,
+          "bottom_right_y": 92,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.98
+          }
+        },
+        {
+          "type": "text",
+          "content": "Invoice No: INV-SYNTH-001",
+          "top_left_x": 80,
+          "top_left_y": 100,
+          "bottom_right_x": 410,
+          "bottom_right_y": 126,
+          "confidence_scores": {
+            "average_content_confidence_score": null
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 03",
+          "top_left_x": 82,
+          "top_left_y": 130,
+          "bottom_right_x": 480,
+          "bottom_right_y": 152,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.94
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": "Synthetic OCR source block 04",
+          "top_left_x": 90,
+          "top_left_y": 164,
+          "bottom_right_x": 420,
+          "bottom_right_y": 186,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.95
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 05",
+          "top_left_x": 98,
+          "top_left_y": 198,
+          "bottom_right_x": 440,
+          "bottom_right_y": 220,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.96
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 06",
+          "top_left_x": 82,
+          "top_left_y": 232,
+          "bottom_right_x": 460,
+          "bottom_right_y": 254,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.97
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 07",
+          "top_left_x": 90,
+          "top_left_y": 266,
+          "bottom_right_x": 480,
+          "bottom_right_y": 288,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.91
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": "Synthetic OCR source block 08",
+          "top_left_x": 98,
+          "top_left_y": 300,
+          "bottom_right_x": 420,
+          "bottom_right_y": 322,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.92
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 09",
+          "top_left_x": 82,
+          "top_left_y": 334,
+          "bottom_right_x": 440,
+          "bottom_right_y": 356,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.93
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 10",
+          "top_left_x": 90,
+          "top_left_y": 368,
+          "bottom_right_x": 460,
+          "bottom_right_y": 390,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.94
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 11",
+          "top_left_x": 98,
+          "top_left_y": 402,
+          "bottom_right_x": 480,
+          "bottom_right_y": 424,
+          "confidence_scores": {
+            "average_content_confidence_score": null
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": "Synthetic OCR source block 12",
+          "top_left_x": 82,
+          "top_left_y": 436,
+          "bottom_right_x": 420,
+          "bottom_right_y": 458,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.96
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 13",
+          "top_left_x": 90,
+          "top_left_y": 470,
+          "bottom_right_x": 440,
+          "bottom_right_y": 492,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.97
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 14",
+          "top_left_x": 98,
+          "top_left_y": 504,
+          "bottom_right_x": 460,
+          "bottom_right_y": 526,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.91
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 15",
+          "top_left_x": 82,
+          "top_left_y": 538,
+          "bottom_right_x": 480,
+          "bottom_right_y": 560,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.92
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": "Synthetic OCR source block 16",
+          "top_left_x": 90,
+          "top_left_y": 572,
+          "bottom_right_x": 420,
+          "bottom_right_y": 594,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.93
+          }
+        },
+        {
+          "type": "text",
+          "content": "Synthetic OCR source block 17",
+          "top_left_x": 98,
+          "top_left_y": 606,
+          "bottom_right_x": 440,
+          "bottom_right_y": 628,
+          "confidence_scores": {
+            "average_content_confidence_score": 0.94
+          }
+        }
+      ],
+      "tables": [
+        {
+          "id": "table-1",
+          "content": "<table><tr><th rowspan=\"2\">Description</th><th colspan=\"2\">Quantity</th><th>Amount</th></tr><tr><th>Net</th><th>Unit</th><th>Value</th></tr><tr><td>HDPE pipe</td><td>2</td><td>MT</td><td>EUR 100.00</td></tr></table>",
+          "bbox": {
+            "top_left_x": 70,
+            "top_left_y": 300,
+            "bottom_right_x": 1110,
+            "bottom_right_y": 700
+          }
+        }
+      ]
+    }
+  ],
+  "usage_info": {
+    "pages_processed": 1,
+    "doc_size_bytes": 12345
+  }
+}

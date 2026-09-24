@@ -39,4 +39,7 @@ def test_matching_producer_exporters_do_not_establish_contractual_seller():
     bundle = DocumentBundle(documents=[DocumentRecord(filename="packing.pdf", document_type=DocumentType.PACKING_LIST)])
     bundle.declaration_facts.parties.exporter = _fact("party.exporter", DeclarationFactCategory.PARTY, "Synthetic Producer Ltd", "packing.pdf")
     field = next(f for f in build_packet_comparison_matrix(bundle).fields if f.field_key == "party.seller")
-    assert field.review_reason == "party_role_confirmation"
+    assert field.comparison_basis == "missing"
+    assert field.action == "enter_value"
+    assert not field.requires_question
+    assert not field.agreed_value

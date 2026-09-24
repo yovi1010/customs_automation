@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from fasthtml.common import H1, H2, Button, Div, Form, Input, Label, P, Script, Span
 
 from app.i18n import t
@@ -219,6 +221,13 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
             H1(t("flow.upload_title")),
             P(t("flow.upload_lead"), cls="flow-lead"),
             Div(
+                Label(t("batch.regulatory_effective_date"), fr="flow-declaration-date"),
+                Input(type="date", name="regulatory_effective_date", id="flow-declaration-date",
+                      value=date.today().isoformat(), required=True, cls="form-control", style="max-width:220px"),
+                P(t("flow.declaration_date_help"), cls="flow-hint"),
+                cls="mb-3",
+            ),
+            Div(
                 Form(
                     Div(
                         *drop_body,
@@ -245,6 +254,7 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
                 cls="flow-btn flow-btn-primary",
                 disabled=not (files and has_primary),
                 hx_post="/batch/flow/analyze",
+                hx_include="#flow-declaration-date",
                 hx_target="#flow-analyze-error",
                 hx_swap="innerHTML",
                 **flow_step_request_attrs(),

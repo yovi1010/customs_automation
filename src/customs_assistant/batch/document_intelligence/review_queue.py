@@ -112,6 +112,8 @@ class ReviewQueueItem(BaseModel):
     status: ReviewQueueItemStatus = "open"
     blocks_stage: Literal["none", "evidence_approval", "decision", "filing_export"] | None = None
     related_issue_ids: tuple[str, ...] = ()
+    confirmation_id: str = ""
+    confirmation_reason: str = ""
 
     @field_validator("evidence_snippets", mode="before")
     @classmethod
@@ -433,6 +435,8 @@ def _item_from_validation_issue(issue: DocumentValidationIssue) -> ReviewQueueIt
         suggested_action=issue.suggested_action,
         blocks_stage=issue.blocks_stage,
         related_issue_ids=issue.related_issue_ids,
+        confirmation_id=issue.confirmation_id,
+        confirmation_reason=issue.confirmation_reason,
     )
 
 
@@ -607,6 +611,8 @@ def _items_from_packet_consistency_report(
     for raw_issue in raw_issues:
         issue = _mapping_value(raw_issue)
         if issue is None:
+            continue
+        if issue.get("materiality", "material") != "material":
             continue
         issue_id = _text(issue.get("issue_id"))
         field_keys = _string_list(issue.get("field_keys"))

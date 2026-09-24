@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 
@@ -474,3 +475,57 @@ async def test_provider_specific_fields_do_not_leak_to_downstream_extractors() -
     assert "HOSTALEN CRP100 BLACK" in extraction.line_items[0].description
     assert "azure_document_intelligence_result" not in str(extraction_dump)
     assert "provider_specific_span" not in str(extraction_dump)
+
+
+@pytest.mark.asyncio
+async def test_blank_mistral_page_remains_a_failed_page_with_usage_and_layout(monkeypatch) -> None:
+    """A blank provider page stays visible as failure instead of vanishing."""
+
+    import httpx
+
+    from customs_assistant.batch import mistral_ocr_client
+
+    payload = {
+        "model": "mistral-ocr-latest",
+        "pages": [
+            {
+                "index": 0,
+                "markdown": "",
+                "dimensions": {"width": 1000, "height": 1400},
+                "blocks": [],
+                "tables": [],
+            }
+        ],
+        "usage_info": {"pages_processed": 1, "doc_size_bytes": 900},
+    }
+    original_init = mistral_ocr_client.MistralOcrClient.__init__
+
+    def mocked_init(self, api_key, *, timeout_seconds=110.0, transport=None):
+        return original_init(
+            self,
+            api_key,
+            timeout_seconds=timeout_seconds,
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(200, json=payload)
+            ),
+        )
+
+    monkeypatch.setattr(mistral_ocr_client.MistralOcrClient, "__init__", mocked_init)
+    monkeypatch.setattr(ocr, "get_settings", lambda: SimpleNamespace(mistral_api_key="test-key"))
+
+    result = await ocr.DocumentExtractor()._extract_with_mistral_ocr_result(
+        b"synthetic-document", file_type="pdf"
+    )
+
+    assert result.success is False
+    assert result.pages == 1
+    assert result.page_texts == [""]
+    assert result.page_results[0].issues
+    assert result.layout_artifact is not None
+    assert result.layout_artifact.pages[0].page_number == 1
+    assert result.layout_artifact.layout_capability == "missing_geometry"
+    assert "provider_geometry_missing" in result.layout_artifact.pages[0].extraction_warnings
+    assert result.layout_artifact.provider_metadata["usage_info"] == {
+        "pages_processed": 1,
+        "doc_size_bytes": 900,
+    }

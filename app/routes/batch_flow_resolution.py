@@ -21,7 +21,7 @@ from customs_assistant.batch.document_intelligence.packet_comparison import (
     build_packet_comparison_matrix,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
-    PacketConsistencyReviewer,
+    review_current_packet,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
@@ -53,7 +53,7 @@ def changed_scan_type_overrides(
     *,
     retry_document_ids: tuple[str, ...] = (),
 ) -> dict[str, str]:
-    """Return document_id → type for overlays that differ from stored types.
+    """Return document ID to type mappings that differ from stored types.
 
     Explicit retries may include unchanged, recognized types; they never run
     implicitly during polling.
@@ -188,7 +188,9 @@ def ensure_job_packet_review_state(job: BatchJob) -> None:
 def flow_visible_diffs_resolved(job: BatchJob) -> bool:
     """Allow draft navigation when no meaningful comparison needs a decision."""
 
-    return not comparison_matrix_for_job(job).question_fields
+    from app.pages.batch_flow.packet_issues import dispute_issues
+
+    return not comparison_matrix_for_job(job).question_fields and not dispute_issues(job)
 
 
 def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
@@ -210,12 +212,17 @@ def comparison_matrix_for_job(job: BatchJob) -> PacketComparisonMatrix:
         evidence_bundle = bundle.model_copy(deep=True)
         bundle = project_reviewed_packet(bundle, ledger.current_snapshot)
         _apply_document_inclusion(evidence_bundle, excluded_document_ids_for_snapshot(ledger.current_snapshot))
-    consistency_report = PacketConsistencyReviewer().review(bundle)
+    consistency_report = review_current_packet(
+        bundle,
+        job.packet_consistency_report,
+        evidence_changed=bool(ledger and ledger.snapshots and ledger.current_snapshot.revision > 0),
+    )
     matrix = resolve_packet_facts(
         bundle,
         consistency_report=consistency_report,
         selected_values=matrix_selected_values(job),
     ).matrix
+    matrix.check_outcomes = consistency_report.check_outcomes
     if evidence_bundle is None:
         return matrix
     original_fields = {

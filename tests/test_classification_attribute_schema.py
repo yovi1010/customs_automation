@@ -90,12 +90,14 @@ def test_format_schema_context_deduplicates_chapters() -> None:
 
 
 @pytest.mark.asyncio
-async def test_llm_chapter_identification_filters_invalid_chapters(monkeypatch) -> None:
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_llm_chapter_identification_filters_invalid_chapters(monkeypatch, wrapped) -> None:
     """LLM chapter hints should not crash context assembly when noisy."""
 
     class DummyProvider:
-        async def generate_json(self, **kwargs) -> list[str]:
-            return ["99", "8471", "7", "not-a-code", "84"]
+        async def generate_json(self, **kwargs) -> list[str] | dict[str, list[str]]:
+            chapters = ["99", "8471", "7", "not-a-code", "84"]
+            return {"chapters": chapters} if wrapped else chapters
 
     monkeypatch.setattr(
         "customs_assistant.classification.context.get_llm_provider",

@@ -1398,6 +1398,19 @@ def _write_packet_review_sheets(
         _REVIEW_ISSUE_HEADERS,
         _review_issue_rows(packet_review_export),
     )
+    if packet_review_export.packet_consistency_report is not None:
+        ws_comparison = wb.create_sheet("Packet Comparison")
+        _write_sheet(
+            ws_comparison,
+            _PACKET_COMPARISON_HEADERS,
+            _packet_comparison_rows(packet_review_export),
+        )
+        ws_checks = wb.create_sheet("Packet Checks")
+        _write_sheet(
+            ws_checks,
+            _PACKET_CHECK_HEADERS,
+            _packet_check_rows(packet_review_export),
+        )
     ws_corrections = wb.create_sheet("Correction Events")
     _write_sheet(
         ws_corrections,
@@ -1488,6 +1501,54 @@ def _validation_issue_rows(
             "Suggested Action": issue.suggested_action,
         }
         for issue in packet_review_export.validation_issues
+    ]
+
+
+def _packet_comparison_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    """Return all canonical findings, including audit-only materiality."""
+
+    report = packet_review_export.packet_consistency_report
+    if report is None:
+        return []
+    return [
+        {
+            "Issue ID": issue.issue_id,
+            "Materiality": _export_text(issue.materiality),
+            "Severity": _export_text(issue.severity),
+            "Status": _export_text(issue.status),
+            "Question Key": issue.question_key,
+            "Field Keys": _join_values(issue.field_keys),
+            "Affected Documents": _join_values(issue.affected_documents),
+            "Affected Lines": _join_values(issue.affected_lines),
+            "Supporting Issue IDs": _join_values(issue.supporting_issue_ids),
+            "Explanation": issue.explanation,
+            "Audit Explanations": _join_values(issue.audit_explanations),
+            "Evidence Snippets": _join_values(issue.evidence_snippets),
+            "Suggested Action": issue.suggested_action,
+        }
+        for issue in sorted(report.issues, key=lambda item: item.issue_id)
+    ]
+
+
+def _packet_check_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    """Return durable status/reason for each canonical comparison component."""
+
+    report = packet_review_export.packet_consistency_report
+    if report is None:
+        return []
+    return [
+        {
+            "Component": component,
+            "Status": _export_text(outcome.status),
+            "Reason": _export_text(outcome.reason),
+            "Issue Count": outcome.issue_count,
+            "Explanation": outcome.explanation,
+        }
+        for component, outcome in sorted(report.check_outcomes.items())
     ]
 
 
@@ -2199,6 +2260,30 @@ _VALIDATION_ISSUE_HEADERS = [
     "Message",
     "Evidence Snippets",
     "Suggested Action",
+]
+
+_PACKET_COMPARISON_HEADERS = [
+    "Issue ID",
+    "Materiality",
+    "Severity",
+    "Status",
+    "Question Key",
+    "Field Keys",
+    "Affected Documents",
+    "Affected Lines",
+    "Supporting Issue IDs",
+    "Explanation",
+    "Audit Explanations",
+    "Evidence Snippets",
+    "Suggested Action",
+]
+
+_PACKET_CHECK_HEADERS = [
+    "Component",
+    "Status",
+    "Reason",
+    "Issue Count",
+    "Explanation",
 ]
 
 _CLASSIFICATION_REVIEW_HEADERS = [

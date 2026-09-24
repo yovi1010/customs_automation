@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -100,28 +101,22 @@ def _set8_mistral_response() -> SimpleNamespace:
         tokens=[],
     )
     return SimpleNamespace(
+        model="mistral-ocr-latest",
         pages=[page],
         usage_info=SimpleNamespace(pages_processed=1, doc_size_bytes=4096),
     )
 
 
-class _FakeOcrEndpoint:
-    """Provider endpoint returning one sanitized response."""
+def _jsonable_provider_payload(value: object) -> object:
+    """Convert the sanitized SDK-shaped fixture into its HTTP JSON shape."""
 
-    def __init__(self, response: SimpleNamespace) -> None:
-        self._response = response
-
-    async def process_async(self, **_kwargs: object) -> SimpleNamespace:
-        """Return the configured provider response without network access."""
-
-        return self._response
-
-
-class _FakeMistralClient:
-    """Minimal Mistral client surface used by ``DocumentExtractor``."""
-
-    def __init__(self, response: SimpleNamespace) -> None:
-        self.ocr = _FakeOcrEndpoint(response)
+    if isinstance(value, SimpleNamespace):
+        return {key: _jsonable_provider_payload(item) for key, item in vars(value).items()}
+    if isinstance(value, list):
+        return [_jsonable_provider_payload(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _jsonable_provider_payload(item) for key, item in value.items()}
+    return value
 
 
 def _synthetic_invoice_png() -> bytes:
@@ -139,15 +134,31 @@ def _synthetic_invoice_png() -> bytes:
 async def _provider_result(monkeypatch: pytest.MonkeyPatch) -> OcrResult:
     """Run the real Mistral response adapter against sanitized provider data."""
 
+    import httpx
+
+    from customs_assistant.batch import mistral_ocr_client
+
     response = _set8_mistral_response()
     monkeypatch.setattr(
         "customs_assistant.batch.ocr.get_settings",
         lambda: SimpleNamespace(mistral_api_key="synthetic-test-key"),
     )
-    monkeypatch.setattr(
-        "customs_assistant.batch.ocr._get_mistral_client_factory",
-        lambda: lambda **_kwargs: _FakeMistralClient(response),
-    )
+    original_init = mistral_ocr_client.MistralOcrClient.__init__
+
+    def mocked_init(self, api_key, *, timeout_seconds=110.0, transport=None):
+        return original_init(
+            self,
+            api_key,
+            timeout_seconds=timeout_seconds,
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(
+                    200,
+                    json=_jsonable_provider_payload(response),
+                )
+            ),
+        )
+
+    monkeypatch.setattr(mistral_ocr_client.MistralOcrClient, "__init__", mocked_init)
     return await DocumentExtractor()._extract_with_mistral_ocr_result(
         b"synthetic-image-bytes",
         file_type="png",
@@ -207,6 +218,14 @@ async def test_set8_mistral_rows_survive_provider_preview_and_reconciliation(
         (candidate.description, candidate.quantity, candidate.unit, candidate.value)
         for candidate in bundle.goods_candidates
     ]
+    actual_exact_values = [
+        (
+            candidate.exact_quantity.value if candidate.exact_quantity else None,
+            candidate.exact_unit_price.value if candidate.exact_unit_price else None,
+            candidate.exact_value.value if candidate.exact_value else None,
+        )
+        for candidate in bundle.goods_candidates
+    ]
     failures: list[str] = []
     if table.columns != ["description", "quantity", "unit_price", "amount"]:
         failures.append(f"provider columns were not canonicalized: {table.columns!r}")
@@ -221,5 +240,10 @@ async def test_set8_mistral_rows_survive_provider_preview_and_reconciliation(
         ("PHOSPHORIC ACID 85% FOOD GRADE", 39.6, "MT", 31086.0),
     ]:
         failures.append(f"reconciled goods rows differ: {actual_lines!r}")
+    if actual_exact_values != [
+        (Decimal("13.3"), Decimal("810"), Decimal("10773")),
+        (Decimal("39.6"), Decimal("785"), Decimal("31086")),
+    ]:
+        failures.append(f"exact candidate values differ: {actual_exact_values!r}")
 
     assert not failures, "; ".join(failures)

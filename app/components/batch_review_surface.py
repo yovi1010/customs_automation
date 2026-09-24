@@ -42,7 +42,7 @@ class ReviewFact(_SurfaceModel):
     confidence: float | None = Field(default=None, ge=0, le=1)
     sources: tuple[SourceLink, ...] = ()
     state: Literal["confirmed", "ambiguous", "missing"] = "confirmed"
-    value_origin: Literal["printed", "calculated", "reviewer"] = "printed"
+    value_origin: Literal["printed", "calculated", "inferred", "missing", "reviewer"] = "printed"
 
 
 class ReviewRow(_SurfaceModel):

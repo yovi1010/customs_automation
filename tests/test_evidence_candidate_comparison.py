@@ -200,7 +200,7 @@ async def test_technical_recovery_is_once_and_does_not_mutate_approved_input():
 
 @pytest.mark.parametrize("failure", ["provider", "malformed", "invented"])
 @pytest.mark.asyncio
-async def test_comparison_failures_preserve_provisional_code(failure):
+async def test_comparison_failures_do_not_publish_an_unassessed_code(failure):
     from unittest.mock import AsyncMock
     from customs_assistant.core.models import Item, ClassificationResult
     from customs_assistant.classification.evidence_comparison import compare_candidates
@@ -219,7 +219,7 @@ async def test_comparison_failures_preserve_provisional_code(failure):
     )
     retrieve = AsyncMock(return_value=[("3401201000", "Soap: Granules"), ("3401209000", "Soap: Other")])
     output = await compare_candidates(Item(description="soap"), result, retrieve=retrieve, generate=generate)
-    assert output.taric_code == "3401209000"
+    assert output.taric_code == ""
     assert output.reasoning == "provisional"
     assert output.requires_final_confirmation
     assert generate.await_count == 1

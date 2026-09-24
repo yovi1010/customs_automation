@@ -432,10 +432,7 @@ def _append_delivery_terms(parent: etree._Element, context: Bg415AMappingContext
 
 
 def _draft_line_sources(job: object) -> Sequence[object]:
-    items = [item for item in (getattr(job, "items", None) or []) if item is not None]
-    if items:
-        return items
-    return _normalized_lines(job)
+    return current_draft_xml_lines(job)
 
 
 def current_draft_xml_lines(job: object) -> tuple[NormalizedDeclarationLine, ...]:
@@ -452,6 +449,11 @@ def current_draft_xml_lines(job: object) -> tuple[NormalizedDeclarationLine, ...
             paired with a different stale normalized line.
     """
 
+    from customs_assistant.batch.models import BatchJob
+    from customs_assistant.batch.provisional_decision import preview_view
+
+    if isinstance(job, BatchJob):
+        job = preview_view(job)
     normalized = _normalized_lines(job)
     items = [item for item in (getattr(job, "items", None) or []) if item is not None]
     reviewed_rows = _reviewed_rows_by_source_id(job)
@@ -694,7 +696,23 @@ def _effective_packet_origin(job: object) -> str | None:
 
 def _normalized_lines(job: object) -> list[NormalizedDeclarationLine]:
     lines = getattr(job, "normalized_declaration_lines", None) or []
-    return [line for line in lines if isinstance(line, NormalizedDeclarationLine)]
+    if lines:
+        return [line for line in lines if isinstance(line, NormalizedDeclarationLine)]
+    # Review can finish before the approved decision stage ever populates the
+    # job's normalized rows. Reuse its reviewed packet, never start providers.
+    bundle = effective_document_bundle_for_job(job)
+    if bundle is None:
+        return []
+    from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+
+    return list(normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={d.filename: d.document_type for d in bundle.documents},
+        primary_goods_document=bundle.primary_goods_document,
+        primary_goods_document_id=bundle.primary_goods_document_id,
+        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(include_adjustments=False),
+        entity_graph=bundle.entity_graph, document_records=bundle.documents,
+    ).lines)
 
 
 def _commodity_parts(digits: str) -> tuple[str | None, str | None, str | None]:

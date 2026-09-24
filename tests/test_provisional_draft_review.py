@@ -5,10 +5,19 @@ from unittest.mock import Mock
 
 from fasthtml.common import to_xml
 
+from app.i18n import set_lang
 from app.pages.batch_flow import routes
 from app.routes.batch_flow_resolution import flow_visible_diffs_resolved
 from customs_assistant.batch.models import BatchJob
 from tests.test_meaningful_packet_review import _packet
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _offline_preview_worker(monkeypatch):
+    """Navigation tests inspect scheduling without running external domains."""
+    monkeypatch.setattr(routes, "start_provisional_decision", Mock())
 
 
 def test_prepare_draft_does_not_approve_or_start_providers() -> None:
@@ -155,6 +164,54 @@ def test_provisional_draft_projects_goods_without_mutating_job() -> None:
     assert fixture.document_bundle.declaration_facts.goods.lines[0].description.value in html
     assert not job.items and job.packet_snapshot_ledger is None
     assert "/draft/calculate" in html and "expected_revision" in html
+
+
+def test_scan_to_draft_keeps_packet_provisional_until_explicit_calculate(monkeypatch) -> None:
+    from starlette.testclient import TestClient
+
+    import app.main as app_main
+    from app.pages.batch_flow.scan import ScanView, render_scan_list_panel
+    from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+    from customs_assistant.batch.models import JobStatus
+    from customs_assistant.batch.processor import BatchProcessor
+    from tests.batch_session_scope import bind_job_to_client
+    from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
+
+    set_lang("en")
+    processor = BatchProcessor()
+    schedule = Mock()
+    monkeypatch.setattr(processor, "schedule_approved_job_resume", schedule)
+    monkeypatch.setattr(app_main, "batch_processor", processor)
+    fixture = build_happy_path_golden_packet()
+    job = BatchJob(
+        job_id="flow-provisional-scan-to-draft",
+        owner_id="owner-1",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=fixture.document_bundle,
+        document_validation_report=fixture.validation_report,
+    )
+    panel = to_xml(render_scan_list_panel(ScanView(
+        phase="ready_draft", job_id=job.job_id, review_revision=0,
+    )))
+    continue_button = panel.split("hx-post=\"/batch/flow/" + job.job_id + "/scan/continue\"", 1)[1]
+    assert "approve_calculation" not in continue_button
+
+    with TestClient(app_main.app) as client:
+        job = bind_job_to_client(client, job)
+        processor.jobs[job.job_id] = job
+        response = client.post(
+            f"/batch/flow/{job.job_id}/scan/continue",
+            data={"next": "draft", "expected_revision": "0"},
+        )
+
+    assert response.status_code == 200
+    assert 'id="flow-draft-body"' in response.text
+    assert job.packet_snapshot_ledger is None or job.packet_snapshot_ledger.active_approval is None
+    assert not any(
+        command.command_type is ReviewCommandType.APPROVE_DOMAIN
+        for command in (job.packet_review_command_log.commands if job.packet_review_command_log else ())
+    )
+    schedule.assert_not_called()
 
 
 def test_saved_source_correction_is_audited_without_approval(monkeypatch) -> None:

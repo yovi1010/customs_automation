@@ -262,13 +262,27 @@ def _format_provenance_anchor(provenance: object) -> str:
     location_parts = [source_document or source_type or "source"]
     page_number = getattr(provenance, "page_number", None)
     table_id = str(getattr(provenance, "table_id", "") or "")
+    source_region = str(getattr(provenance, "source_region", "") or "")
     line_number = getattr(provenance, "line_number", None)
+    row_number = getattr(provenance, "row_number", None)
+    field_path = str(getattr(provenance, "field_path", "") or "")
+    observation_ids = [str(value) for value in getattr(provenance, "observation_ids", ()) or () if value]
+    if not observation_ids:
+        observation_ids = [value for value in getattr(provenance, "cell_ids", ()) or () if value]
     if page_number is not None:
         location_parts.append(f"p.{page_number}")
     if table_id:
         location_parts.append(f"table {table_id}")
+    if row_number is not None:
+        location_parts.append(f"row {row_number}")
     if line_number is not None:
         location_parts.append(f"line {line_number}")
+    if source_region:
+        location_parts.append(f"region {source_region}")
+    if field_path:
+        location_parts.append(f"field {field_path}")
+    if observation_ids:
+        location_parts.append("source IDs " + ", ".join(observation_ids))
     location = " ".join(location_parts)
     confidence_value = getattr(provenance, "confidence", None)
     confidence = (

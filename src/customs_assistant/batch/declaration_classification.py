@@ -23,6 +23,8 @@ from customs_assistant.classification.attribute_schema import (
     AttributeSchemaRegistry,
 )
 from customs_assistant.classification.classifier import TARICClassifier
+from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.config import get_config
 from customs_assistant.classification.decision_models import CandidateValidationResult
 from customs_assistant.classification.evidence_comparison import identity
 from customs_assistant.core.classification_evidence import (
@@ -552,7 +554,7 @@ async def classify_declaration_line(
 
     if goods_identity_requires_review(line.description):
         return _identity_review_workbench(line)
-    provider = classifier or TARICClassifier()
+    provider = classifier or TARICClassifier(llm_provider=get_llm_provider(config=get_config().batch_classification))
     line_regulatory_context = _line_regulatory_context(line, regulatory_context)
     source_codes = _source_codes_for_line(line)
     logger.info(
@@ -570,7 +572,9 @@ async def classify_declaration_line(
         line,
         document_code_expansions=expansions,
     )
-    result = await provider.classify(_item_from_line(line, language=language, dossier=dossier))
+    item = _item_from_line(line, language=language, dossier=dossier)
+    item.regulatory_effective_date = line_regulatory_context.effective_date
+    result = await provider.classify(item)
     return build_declaration_classification_workbench(
         line,
         result,
@@ -601,7 +605,7 @@ async def classify_declaration_lines(
         Workbench states in the same order as the supplied lines.
     """
 
-    provider = classifier or TARICClassifier()
+    provider = classifier or TARICClassifier(llm_provider=get_llm_provider(config=get_config().batch_classification))
     return await asyncio.gather(
         *(
             classify_declaration_line(
@@ -625,6 +629,8 @@ async def classify_declaration_line_groups(
     language: str = "en",
     packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
     document_bundle: DocumentBundle | None = None,
+    snapshot_id: str | None = None,
+    snapshot_sha256: str | None = None,
 ) -> list[DeclarationClassificationWorkbench]:
     """Classify each product-candidate group once and distribute its result.
 
@@ -637,13 +643,17 @@ async def classify_declaration_line_groups(
         packet_lines: All normalized lines of the packet; when supplied, a
             capped "other goods lines" block is added to each group's dossier
             context so the classifier sees the consignment around the line.
+        snapshot_id: Current reviewed packet snapshot identifier included in
+            classifier context and cache identity when available.
+        snapshot_sha256: Current snapshot digest included in classifier context
+            and cache identity when available.
 
     Returns:
         Per-line workbenches in deterministic group/member order. Every member
         of a group receives the same candidates, rationale, and evidence dossier.
     """
 
-    provider = classifier or TARICClassifier()
+    provider = classifier or TARICClassifier(llm_provider=get_llm_provider(config=get_config().batch_classification))
     grouped_workbenches = await asyncio.gather(
         *(
             _classify_declaration_line_group(
@@ -654,6 +664,8 @@ async def classify_declaration_line_groups(
                 language=language,
                 packet_lines=packet_lines,
                 document_bundle=document_bundle,
+                snapshot_id=snapshot_id,
+                snapshot_sha256=snapshot_sha256,
             )
             for group in groups
         )
@@ -670,6 +682,8 @@ async def _classify_declaration_line_group(
     language: str,
     packet_lines: Sequence[NormalizedDeclarationLine] | None = None,
     document_bundle: DocumentBundle | None = None,
+    snapshot_id: str | None = None,
+    snapshot_sha256: str | None = None,
 ) -> list[DeclarationClassificationWorkbench]:
     representative = next(
         line for line in group.lines if line.line_id == group.representative_line_id
@@ -716,9 +730,15 @@ async def _classify_declaration_line_group(
             source_document_id=next((ref.source_document_id for ref in representative.document_references if ref.source_document == _first_reference_source(representative) and ref.source_document_id), None),
             single_product=len(packet_lines or group.lines) == 1)
         add_document_coverage(dossier.product_profile, document_bundle)
-    result = await classifier.classify(
-        _item_from_line(representative, language=language, dossier=dossier)
-    )
+    item = _item_from_line(representative, language=language, dossier=dossier)
+    item.regulatory_effective_date = group_regulatory_context.effective_date
+    identity_context = [f"Classification group ID: {group.group_id}"]
+    if snapshot_id and snapshot_sha256:
+        identity_context.extend(
+            [f"Reviewed packet snapshot ID: {snapshot_id}", f"Reviewed packet snapshot SHA-256: {snapshot_sha256}"]
+        )
+    item.additional_context = "\n".join(part for part in [item.additional_context, *identity_context] if part)
+    result = await classifier.classify(item)
     base_workbench = build_declaration_classification_workbench(
         representative,
         result,
@@ -773,8 +793,17 @@ def build_declaration_classification_workbench(
         result,
         document_code_expansions=document_code_expansions or [],
     )
+    if result.evidence_comparison is not None:
+        verified = {candidate.code for candidate in result.evidence_comparison.official_candidates
+                    if candidate.declarable is True}
+        for candidate in candidates:
+            candidate.status = (DeclarationClassificationCandidateStatus.DECLARABLE_TARIC
+                if candidate.taric_code in verified else
+                DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED)
+            candidate.selected = candidate.taric_code == result.taric_code and candidate.taric_code in verified
     decision_record = decision or DeclarationClassificationDecision()
-    selected_code = decision_record.selected_taric_code or _selected_candidate(candidates)
+    selected_code = decision_record.selected_taric_code or (
+        result.taric_code or None if result.evidence_comparison is not None else _selected_candidate(candidates))
     comparison = _candidate_comparison(
         result,
         candidates,
@@ -1391,7 +1420,9 @@ def _item_from_line(
         description=line.description,
         material=material,
         intended_use=intended_use,
-        country_of_origin=line.origin_country,
+        # Origin is evaluated per declaration line by the origin domain. A
+        # classification group may contain lines with different origins.
+        country_of_origin=None,
         taric_code=classification_eligible_line_hs_code(line),
         language=language,
         additional_context=rendered,

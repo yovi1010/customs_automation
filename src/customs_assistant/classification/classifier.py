@@ -11,7 +11,7 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal, cast
 
 from customs_assistant.classification.bti_search import (
@@ -650,7 +650,8 @@ class TARICClassifier:
             for part in (item.additional_context, fact_delta_context)
             if part
         ]
-        combined_additional_context = "\n".join([*additional_context_parts, item.product_profile.model_dump_json(), PIPELINE_VERSION])
+        combined_additional_context = "\n".join([*additional_context_parts, item.product_profile.model_dump_json(), PIPELINE_VERSION,
+                                                str(item.regulatory_effective_date or date.today())])
         cache_key = classification_cache_key(
             description=item.description,
             material=item.material,
@@ -791,7 +792,8 @@ class TARICClassifier:
         if result.taric_code:
             from customs_assistant.classification.evidence_comparison import compare_candidates
             result = await compare_candidates(
-                item, result, retrieve=self._get_cached_children,
+                item, result, retrieve=lambda prefix, language: self._get_verified_children(
+                    prefix, language, reference_date=item.regulatory_effective_date or date.today()),
                 generate=self.llm.generate, legal_notes=self._candidate_heading_cn_notes(
                     item.model_copy(update={"candidate_codes": list(dict.fromkeys([*item.candidate_codes, result.taric_code, *[a.code for a in result.alternatives]]))})
                 ),
@@ -800,7 +802,8 @@ class TARICClassifier:
             if result.evidence_comparison is not None and result.evidence_comparison.status == "ready":
                 try:
                     if self._uses_structured_declarability():
-                        status = await self.duty_service.check_declarable_status(result.taric_code)
+                        status = await self.duty_service.check_declarable_status(
+                            result.taric_code, reference_date=item.regulatory_effective_date or date.today())
                         exact_valid = status.is_declarable is True and not self._is_declarability_degraded(status)
                     else:
                         exact_valid = await self.duty_service.check_declarable(result.taric_code) is True
@@ -813,6 +816,11 @@ class TARICClassifier:
                     result.requires_final_confirmation = True
                     result.confidence = ConfidenceLevel.MEDIUM
                     result.final_confirmation_reason = "Exact TARIC declarability could not be confirmed."
+                    for candidate in result.evidence_comparison.official_candidates:
+                        if candidate.code == result.taric_code:
+                            candidate.declarable = False
+                    result.taric_code = ""
+                    result.taric_code_formatted = ""
             # Deterministic contradictions remain binding even on review-required output.
             result = await self._apply_deterministic_candidate_pipeline(item, result)
 
@@ -1379,6 +1387,19 @@ class TARICClassifier:
             )
         self._children_cache[cache_key] = children
         return children
+
+    async def _get_verified_children(
+        self, prefix: str, language: str | None, *, reference_date: date,
+    ) -> list[tuple[str, str]]:
+        """Enumerate only officially declarable leaves for the declaration date.
+
+        Do not cache empty/degraded responses as successful nomenclature.
+        """
+        return await self.duty_service.get_valid_children(
+            prefix, max_results=get_config().classification_max_candidate_children + 1,
+            language=language, include_ancestor_descriptions=True,
+            validate_declarability=True, reference_date=reference_date,
+        )
 
     @classmethod
     def _candidate_sibling_prefixes(cls, selected_code: str) -> list[str]:

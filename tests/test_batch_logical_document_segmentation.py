@@ -104,6 +104,26 @@ async def test_bill_of_lading_terms_pages_stay_grouped_and_not_freight_invoice()
 
 
 @pytest.mark.asyncio
+async def test_repeated_invoice_letterhead_does_not_create_an_extra_document() -> None:
+    """Repeated page headers and invoice references stay in one logical segment."""
+
+    pages = [
+        "COMMERCIAL INVOICE\nInvoice No: INV-SYN-7\nSeller: Synthetic Export Ltd\nDescription: Polymer resin",
+        "COMMERCIAL INVOICE\nInvoice No: INV-SYN-7\nContinuation\nQuantity 10 MT\nComposition: synthetic polymer",
+        "COMMERCIAL INVOICE\nInvoice No: INV-SYN-7\nContinuation\nGrade CA-7\nTotal EUR 1200",
+    ]
+
+    result = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages(
+        pages,
+        filename="combined-attachments.pdf",
+    )
+
+    assert len(result.groups) == 1
+    assert result.groups[0].page_range == [1, 2, 3]
+    assert result.groups[0].document_type == DocumentType.COMMERCIAL_INVOICE
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("fixture", "page_range", "expected_role"),
     _role_cases(),

@@ -46,6 +46,7 @@ _PROVEN_SOURCE_ROW_EXCLUSION_CODES = frozenset(
     {
         "blank_row",
         "column_header",
+        "credit_row",
         "duplicate_parser_representation",
         "non_goods_packaging_note",
         "repeated_table_header",
@@ -56,6 +57,45 @@ _PROVEN_SOURCE_ROW_EXCLUSION_CODES = frozenset(
         "total_row",
     }
 )
+
+
+def exclude_proven_non_goods_candidates(
+    strategy_batches: Sequence[InvoiceLineCandidateBatch],
+    source_row_inventory: Sequence[ExtractionRowInventoryItem],
+) -> list[InvoiceLineCandidateBatch]:
+    """Remove candidate proposals anchored to rows proven as non-goods.
+
+    The source inventory remains intact for audit and coverage. Only candidate
+    proposals that cite an observation owned by a proven excluded row are
+    filtered before fusion.
+    """
+
+    excluded_observations = {
+        observation_id
+        for row in source_row_inventory
+        if row.disposition == "excluded"
+        for observation_id in row.source_observation_ids
+    }
+    if not excluded_observations:
+        return [batch.model_copy(deep=True) for batch in strategy_batches]
+    filtered_batches: list[InvoiceLineCandidateBatch] = []
+    for batch in strategy_batches:
+        candidates = [
+            candidate.model_copy(deep=True)
+            for candidate in batch.candidates
+            if not excluded_observations.intersection(
+                [
+                    *candidate.observation_ids,
+                    *(
+                        observation_id
+                        for provenance in candidate.provenance
+                        for observation_id in provenance.observation_ids
+                    ),
+                ]
+            )
+        ]
+        filtered_batches.append(batch.model_copy(update={"candidates": candidates}))
+    return filtered_batches
 
 # These gaps describe the output of the deterministic coverage evaluator, not
 # independent source evidence.  A replay must derive them again from the
@@ -1688,7 +1728,7 @@ def duplicate_parser_view_groups(
 def _source_occurrence_key(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    folded = folded.replace("ı", "i").casefold()
+    folded = folded.replace("ı", "i").casefold()  # noqa: RUF001 - Turkish dotless i transliteration.
     return re.sub(r"[_\W]+", " ", folded, flags=re.UNICODE).strip()
 
 
@@ -1810,9 +1850,15 @@ def _merge_complementary_candidate(
             )
             if field == "unit_price":
                 target.unit_price_origin = source.unit_price_origin
+            elif field == "value":
+                target.line_value_origin = source.line_value_origin
             filled.append(field)
         elif target_exact is None and source_exact is not None:
             setattr(target, exact_field, source_exact.model_copy(deep=True))
+            if field == "unit_price":
+                target.unit_price_origin = source.unit_price_origin
+            elif field == "value":
+                target.line_value_origin = source.line_value_origin
     for field in ("unit", "unit_price_unit", "currency", "origin_country"):
         if not str(getattr(target, field) or "").strip() and str(
             getattr(source, field) or ""
@@ -2083,5 +2129,6 @@ __all__ = [
     "FUSION_POLICY_VERSION",
     "build_coverage_neutral_invoice_extraction",
     "effective_candidate_currency",
+    "exclude_proven_non_goods_candidates",
     "fuse_invoice_line_candidates",
 ]

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from app.routes.batch_flow_resolution import (
     changed_scan_type_overrides,
     replace_packet_review_snapshot_preserving_reclassify,
@@ -228,7 +230,8 @@ def test_apply_scan_overrides_requires_ocr_text(monkeypatch) -> None:
         raise AssertionError("expected ocr_missing")
 
 
-def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
+@pytest.mark.parametrize("segmented", [False, True])
+def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch, segmented) -> None:
     """Continue must force override extraction on the retyped file only."""
 
     from app import main as appmain
@@ -238,6 +241,16 @@ def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
         build_happy_path_golden_packet().document_bundle.model_copy(deep=True)
     )
     primary = bundle.documents[0]
+    upload_name = unknown.filename
+    if segmented:
+        bundle.documents[-1] = unknown.model_copy(update={
+            "filename": f"{upload_name}#pages=1", "parent_filename": upload_name, "page_range": [1],
+        })
+        bundle.documents.append(unknown.model_copy(update={
+            "document_id": "file-42-pages-2", "filename": f"{upload_name}#pages=2",
+            "parent_filename": upload_name, "page_range": [2],
+        }))
+        monkeypatch.setattr(appmain, "_ocr_page_text_cache", {42: ["page one", "page two"]})
     files = [
         {"id": 1, "filename": primary.filename, "is_primary": True},
         {"id": 42, "filename": unknown.filename, "is_primary": False},
@@ -248,8 +261,10 @@ def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
         document_bundle=bundle,
     )
     called: list[tuple[str, str, bool]] = []
+    page_texts: list[str] = []
 
     async def fake_enrich(**kwargs):
+        page_texts.append(kwargs["ocr_text"])
         override = kwargs.get("document_type_override")
         called.append(
             (
@@ -292,7 +307,10 @@ def test_apply_scan_overrides_reenriches_only_changed_file(monkeypatch) -> None:
             overlays={unknown.document_id: "certificate_of_origin"},
         )
     )
-    assert called == [(unknown.filename, DocumentType.CERTIFICATE_OF_ORIGIN.value, True)]
+    expected_names = [f"{upload_name}#pages=1", f"{upload_name}#pages=2"] if segmented else [upload_name]
+    assert called == [(name, DocumentType.CERTIFICATE_OF_ORIGIN.value, True) for name in expected_names]
+    if segmented:
+        assert page_texts == ["page one", "page two"]
 
 
 def test_scan_continue_without_changes_skips_resolved_diffs(monkeypatch) -> None:
@@ -424,10 +442,10 @@ def test_scan_continue_merges_posted_type_override_before_reextract(monkeypatch)
     )
 
 
-def test_scan_continue_demotes_posted_nonprimary_commercial_invoice(
+def test_scan_continue_preserves_posted_nonprimary_commercial_invoice(
     monkeypatch,
 ) -> None:
-    """A reviewer cannot create a second main commercial invoice from Scan."""
+    """A second commercial document keeps its type independently of primary role."""
 
     import app.main as app_main
     from app.pages.batch_flow import routes as flow_routes
@@ -472,7 +490,7 @@ def test_scan_continue_demotes_posted_nonprimary_commercial_invoice(
     assert any(
         command.command_type is ReviewCommandType.RECLASSIFY_DOCUMENT
         and command.target_id == unknown.document_id
-        and command.after_value == DocumentType.SERVICE_INVOICE.value
+        and command.after_value == DocumentType.COMMERCIAL_INVOICE.value
         for command in log.commands
     )
 

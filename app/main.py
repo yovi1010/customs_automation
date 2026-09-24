@@ -50,7 +50,7 @@ import json
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Literal, TypeVar
@@ -277,6 +277,7 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
+from customs_assistant.batch.mistral_ocr_client import MISTRAL_OCR_PROFILE_VERSION
 from customs_assistant.batch.ocr_artifacts import (
     OcrArtifactReference,
     OcrArtifactStore,
@@ -288,8 +289,16 @@ from customs_assistant.batch.ocr_artifacts import (
     canonicalize_layout_artifact,
     ocr_artifact_document_id,
 )
-from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
-from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
+from customs_assistant.batch.ocr_queue import (
+    BoundedOcrQueue,
+    OcrNonRetryableFailureError,
+    OcrQueueRequest,
+)
+from customs_assistant.batch.ocr_quality import (
+    OcrLayoutArtifact,
+    OcrPageResult,
+    render_pdf_page_to_png,
+)
 from customs_assistant.batch.retention import (
     RetentionArtifactPurgeRequest,
     RetentionWorkCancellationRequest,
@@ -320,6 +329,7 @@ from customs_assistant.core.declaration_intake import (
 )
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.config import get_config, get_settings
+from customs_assistant.core.extraction_profiles import resolve_extraction_profile
 from customs_assistant.core.logging_config import setup_logging
 from customs_assistant.core.log_safety import log_safe_event, safe_artifact_dir
 from customs_assistant.core.models import (
@@ -1910,6 +1920,9 @@ _BATCH_REGULATORY_FORM_FIELDS = (
     "preference_claim",
 )
 _BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS = 120.0
+_BATCH_ENRICHMENT_STAGE_MAX_TIMEOUT_SECONDS = 30 * 60
+_CANDIDATE_PROFILE_PROVIDER_CALLS_PER_DOCUMENT_BUDGET = 3
+_CANDIDATE_ENRICHMENT_STAGE_FIXED_OVERHEAD_SECONDS = 60
 _BATCH_FINALIZED_PACKET_CACHE_LIMIT = 32
 
 
@@ -1929,6 +1942,8 @@ class _ConfirmedBatchFinalizationRequest:
     retention_epoch: int = 0
     file_type_overrides: tuple[tuple[int, str], ...] = ()
     locked_file_type_ids: tuple[int, ...] = ()
+    extraction_profile_name: str | None = None
+    extraction_profile_version: str | None = None
 
 
 _confirmed_finalization_lock = threading.Lock()
@@ -2529,11 +2544,8 @@ def _prepare_bound_review_draft(
             "linked OCR review draft reference is invalid"
         )
     current: OcrReviewDraft | None = None
+    prior_draft_id: str | None = None
     if current_reference is not None:
-        if current_reference.base_artifact_id != artifact.artifact_id:
-            raise OcrReviewDraftBindingError(
-                "linked OCR review draft references another artifact"
-            )
         try:
             current = _ocr_review_draft_store.load(current_reference.draft_id)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -2544,6 +2556,17 @@ def _prepare_bound_review_draft(
             raise OcrReviewDraftBindingError(
                 "linked OCR review draft document identity is inconsistent"
             )
+        prior_draft_id = current.prior_draft_id
+        if current_reference.base_artifact_id != artifact.artifact_id:
+            source_hash = hashlib.sha256(_batch_file_content(row)).hexdigest()
+            if not current.source_sha256 or current.source_sha256 != artifact.source_sha256 or artifact.source_sha256 != source_hash:
+                raise OcrReviewDraftBindingError("linked OCR review draft references another source")
+            if expected_revision is not _USE_CURRENT_DRAFT_REVISION:
+                raise OcrReviewDraftRevisionConflict(expected_revision, None)
+            # Same uploaded bytes, newly produced OCR. Keep the prior draft
+            # immutable and link a new draft instead of mutating its base.
+            prior_draft_id = current.draft_id
+            current = None
     draft_id = (
         current.draft_id
         if current is not None
@@ -2569,6 +2592,7 @@ def _prepare_bound_review_draft(
         raise TypeError("expected OCR review draft revision must be an integer or None")
     draft = OcrReviewDraft(
         draft_id=draft_id,
+        prior_draft_id=prior_draft_id,
         document_id=document_id,
         base_artifact_id=artifact.artifact_id,
         base_artifact_sha256=artifact.artifact_id,
@@ -2780,17 +2804,7 @@ def _flow_effective_document_type_for_file(
     file_record: object | None,
     document_type: DocumentType,
 ) -> DocumentType:
-    """Return the effective Scan type that preserves one primary invoice."""
-
-    is_primary = bool(
-        _batch_row_value(file_record, "is_primary", False)
-        if file_record is not None
-        else False
-    )
-    if file_record is None:
-        return document_type
-    if document_type is DocumentType.COMMERCIAL_INVOICE and not is_primary:
-        return DocumentType.SERVICE_INVOICE
+    """Preserve document identity; primary selection changes its role only."""
     return document_type
 
 
@@ -6945,7 +6959,7 @@ def _confirmed_intake_idempotency_key(
     origin_config: Mapping[str, object],
     regulatory_context: TaricRegulatoryContext,
 ) -> str:
-    """Return a stable confirmation key including workflow/legal settings."""
+    """Bind a confirmation attempt to its workflow, legal and model settings."""
 
     digest = hashlib.sha256(packet_input_hash.encode("ascii"))
     digest.update(
@@ -6954,6 +6968,7 @@ def _confirmed_intake_idempotency_key(
         ).encode("utf-8")
     )
     digest.update(regulatory_context.model_dump_json().encode("utf-8"))
+    digest.update(get_config().active_extraction_profile.canonical_sha256().encode("ascii"))
     return digest.hexdigest()
 
 
@@ -6964,7 +6979,36 @@ def _confirmed_packet_cache_key(
 
     digest = hashlib.sha256(request.session_id.encode("utf-8"))
     digest.update(request.packet_input_hash.encode("ascii"))
+    digest.update((request.extraction_profile_name or "").encode("utf-8"))
+    digest.update((request.extraction_profile_version or "").encode("utf-8"))
     return digest.hexdigest()
+
+
+def _candidate_reconciliation_enrichment_timeout_seconds(
+    *,
+    extraction_profile_name: str | None,
+    file_count: int,
+    logical_document_count: int,
+    llm_timeout_seconds: int,
+) -> float:
+    """Budget bounded concurrent document waves plus local reconciliation."""
+
+    if extraction_profile_name != "mistral_luna_v1":
+        return _BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS
+    target_count = max(1, file_count, logical_document_count)
+    config = get_config()
+    concurrency = config.document_extraction_max_concurrency
+    waves = (target_count + concurrency - 1) // concurrency
+    budget = (
+        _CANDIDATE_ENRICHMENT_STAGE_FIXED_OVERHEAD_SECONDS
+        + waves * config.document_extraction_timeout_seconds
+    )
+    return float(
+        min(
+            _BATCH_ENRICHMENT_STAGE_MAX_TIMEOUT_SECONDS,
+            max(_BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS, budget),
+        )
+    )
 
 
 async def _run_packet_finalization_stage(
@@ -6976,6 +7020,7 @@ async def _run_packet_finalization_stage(
     operation: Callable[[], Awaitable[_FinalizationResult]],
     document_bundle: DocumentBundle | None = None,
     validation_report: DocumentValidationReport | None = None,
+    timeout_seconds: float | None = None,
 ) -> _FinalizationResult:
     """Run one timed finalization operation and persist reviewable failure state."""
 
@@ -6993,7 +7038,12 @@ async def _run_packet_finalization_stage(
     )
     try:
         result = await asyncio.wait_for(
-            operation(), timeout=_BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS
+            operation(),
+            timeout=(
+                timeout_seconds
+                if timeout_seconds is not None
+                else _BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS
+            ),
         )
         if (
             request.retention_epoch != _retention_epoch_by_job.get(request.job_id, 0)
@@ -7068,6 +7118,9 @@ async def _triage_confirmed_packet(
             ocr_cache=_ocr_cache,
         )
         if text_for_file:
+            if (file_id in _triage_cache and normalize_ocr_review_text(text_for_file)
+                    == normalize_ocr_review_text(_ocr_cache.get(file_id, ""))):
+                continue
             await _triage_ocr_text_for_file(
                 row,
                 text_for_file,
@@ -7152,6 +7205,106 @@ def _logical_extraction_targets(
     return targets
 
 
+def _first_visual_recovery_source(
+    files: list[object],
+) -> tuple[int | None, int, str] | None:
+    """Render the first photo-only or OCR-degraded PDF page for one reread."""
+
+    from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
+
+    for row in files:
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        pages = _ocr_page_text_cache.get(file_id, [])
+        page_results = {
+            result.page_number: result
+            for result in _ocr_page_result_cache.get(file_id, [])
+        }
+        page_numbers = sorted(set(range(1, max(len(pages), len(page_results)) + 1)))
+        for page_number in page_numbers:
+            page_text = pages[page_number - 1] if page_number <= len(pages) else ""
+            result = page_results.get(page_number)
+            # Photo-only and OCR-degraded pages are the deterministic recovery
+            # targets. File/page order breaks ties and bounds this to one read.
+            has_recovery_signal = DocumentTriageClassifier._is_low_content_ocr_artifact(
+                page_text
+            ) or bool(
+                result is not None
+                and (result.issues or result.quality_score < 0.72)
+            )
+            if not has_recovery_signal:
+                continue
+            content = _batch_file_content(row)
+            if not content.startswith(b"%PDF"):
+                continue
+            try:
+                png_bytes = render_pdf_page_to_png(content, page_number, dpi=180)
+                from PIL import Image
+
+                with Image.open(io.BytesIO(png_bytes)) as image:
+                    output = io.BytesIO()
+                    image.convert("RGB").save(output, format="JPEG", quality=88)
+                return file_id, page_number, base64.b64encode(output.getvalue()).decode("ascii")
+            except (OSError, RuntimeError, ValueError):
+                logger.warning(
+                    "batch.visual_page_recovery_image_unavailable",
+                    extra={"event": "batch.visual_page_recovery_image_unavailable", "file_id": file_id, "page_number": page_number},
+                )
+                return file_id, page_number, ""
+    return None
+
+
+def _visual_recovery_attempt_marker(
+    *,
+    file_id: int,
+    page_number: int,
+    file_record: object,
+    profile_fingerprint: str,
+) -> str:
+    """Build a stable idempotency marker for one source page/profile reread."""
+
+    source_hash = hashlib.sha256(_batch_file_content(file_record)).hexdigest()
+    return (
+        f"visual_page_recovery_attempted:file:{file_id}:page:{page_number}:"
+        f"source:{source_hash}:profile:{profile_fingerprint}"
+    )
+
+
+def _pinned_extraction_profile(profile_name: str, profile_version: str):
+    """Resolve one job's immutable extraction profile or fail closed."""
+
+    profile = resolve_extraction_profile(profile_name)
+    if profile.version != profile_version:
+        raise ValueError("batch job extraction profile version is unavailable")
+    return profile
+
+
+def _extraction_cache_for_profile(
+    bundle: DocumentBundle,
+    profile_version: str,
+) -> DocumentBundle:
+    """Return cached extraction audit artifacts for one exact profile version."""
+
+    traces = [
+        trace
+        for trace in bundle.extraction_run_traces
+        if trace.extraction_profile_version == profile_version
+    ]
+    run_ids = {trace.run_id for trace in traces}
+    results = [
+        result
+        for result in bundle.schema_extraction_results
+        if result.run_id is not None and result.run_id in run_ids
+    ]
+    return bundle.model_copy(
+        update={
+            "extraction_run_traces": traces,
+            "schema_extraction_results": results,
+        }
+    )
+
+
 async def _enrich_finalized_shipment_bundle(
     request: _ConfirmedBatchFinalizationRequest,
     *,
@@ -7160,8 +7313,53 @@ async def _enrich_finalized_shipment_bundle(
 ) -> DocumentBundle:
     """Run schema extraction against each logical document in the packet."""
 
+    if request.extraction_profile_name == "mistral_luna_v1":
+        from customs_assistant.batch.document_intelligence.packet_extraction import extract_packet_documents, VisualRecoveryInput
+
+        files = list(request.files)
+        review_state = _review_state_from_form(request.form, files)
+        inputs, _ = _segment_inputs_from_verified_context(
+            files, active_file_id, request.ocr_text, _ocr_cache,
+            _ocr_page_text_cache, _ocr_page_result_cache, _triage_cache,
+            review_state, request.form,
+        )
+        profile = _pinned_extraction_profile(request.extraction_profile_name, request.extraction_profile_version or "")
+        job = batch_processor.get_job(request.job_id, owner_id=request.session_id)
+
+        def progress(document: DocumentInput, bundle: DocumentBundle, done: int, total: int) -> None:
+            cancellation = _confirmed_finalization_cancellations.get(request.job_id)
+            if (request.retention_epoch != _retention_epoch_by_job.get(request.job_id, 0)
+                    or (cancellation is not None and cancellation.is_set())):
+                raise _PacketFinalizationStopped
+            if document.file_id is not None and not document.parent_filename:
+                _document_bundle_cache[document.file_id] = bundle.model_copy(deep=True)
+            batch_processor.update_packet_finalization(
+                request.job_id, stage=PacketFinalizationStage.RECONCILIATION,
+                percent=62 + int(11 * done / max(1, total)),
+                safe_message=t("batch.packet_stage_extraction_progress").format(done=done, total=total),
+            )
+
+        recovery = _first_visual_recovery_source(files)
+        result = await extract_packet_documents(
+            inputs, profile=profile, job_id=request.job_id,
+            owner_id=job.owner_id if job else request.session_id,
+            tenant_id=job.tenant_id if job else "default", language=request.language,
+            orchestrator=batch_processor.stage_orchestrator, on_document=progress,
+            visual_recovery=VisualRecoveryInput(file_id=recovery[0], page_number=recovery[1], image_base64=recovery[2]) if recovery else None,
+        )
+        _publish_scan_fact_preview(request.job_id, result)
+        return result
+
     files = list(request.files)
-    agent = DocumentObjectExtractionAgent()
+    if request.extraction_profile_name is None:
+        # Compatibility for direct/internal callers that predate job pinning.
+        agent = DocumentObjectExtractionAgent()
+    else:
+        deployment_profile = _pinned_extraction_profile(
+            request.extraction_profile_name,
+            request.extraction_profile_version or "",
+        )
+        agent = DocumentObjectExtractionAgent(deployment_profile=deployment_profile)
     resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
     primary_file_id = (
         _batch_row_id(resolved_primary_file) if resolved_primary_file is not None else None
@@ -7175,6 +7373,24 @@ async def _enrich_finalized_shipment_bundle(
         "",
     )
     enriched = shipment_bundle.model_copy(deep=True)
+    visual_recovery_target = _first_visual_recovery_source(files)
+    visual_recovery_used = False
+    visual_recovery_marker = ""
+    if visual_recovery_target is not None:
+        recovery_file_id, recovery_page, _recovery_image = visual_recovery_target
+        recovery_file = next(
+            (row for row in files if _batch_row_id(row) == recovery_file_id),
+            None,
+        )
+        if recovery_file is not None:
+            visual_recovery_marker = _visual_recovery_attempt_marker(
+                file_id=recovery_file_id,
+                page_number=recovery_page,
+                file_record=recovery_file,
+                profile_fingerprint=agent.deployment_profile.canonical_sha256(),
+            )
+            if visual_recovery_marker in enriched.missing_information:
+                visual_recovery_target = None
     _publish_scan_fact_preview(request.job_id, enriched)
     seen_run_ids = {trace.run_id for trace in enriched.extraction_run_traces}
     locked_file_type_ids = set(request.locked_file_type_ids)
@@ -7185,6 +7401,10 @@ async def _enrich_finalized_shipment_bundle(
             continue
         cached = _document_bundle_cache.get(file_id) if file_id is not None else None
         if cached is not None:
+            cached = _extraction_cache_for_profile(
+                cached,
+                agent.deployment_profile.version,
+            )
             for trace in cached.extraction_run_traces:
                 if trace.run_id in seen_run_ids:
                     continue
@@ -7207,7 +7427,10 @@ async def _enrich_finalized_shipment_bundle(
             active_ocr_text=request.ocr_text,
             ocr_cache=_ocr_cache,
         )
-        if not ocr_text.strip():
+        if not ocr_text.strip() and not (
+            visual_recovery_target is not None
+            and visual_recovery_target[0] == file_id
+        ):
             continue
         document_type_override = _flow_file_type_override(
             file_id,
@@ -7227,7 +7450,18 @@ async def _enrich_finalized_shipment_bundle(
             enriched, file_id=file_id, filename=filename, text=ocr_text,
         ):
             target_filename = record.filename if record else filename
-            if not scoped_text.strip() or agent.has_completed_extraction_run(enriched, filename=target_filename):
+            image_base64 = None
+            if (
+                not visual_recovery_used
+                and visual_recovery_target is not None
+                and visual_recovery_target[0] == file_id
+                and (record is None or not record.page_range or visual_recovery_target[1] in record.page_range)
+            ):
+                image_base64 = visual_recovery_target[2]
+            if (not scoped_text.strip() and not image_base64) or (
+                agent.has_completed_extraction_run(enriched, filename=target_filename)
+                and not image_base64
+            ):
                 continue
             scoped_layout = layout_artifact
             if record and record.page_range and layout_artifact is not None:
@@ -7235,6 +7469,8 @@ async def _enrich_finalized_shipment_bundle(
                 scoped_layout = layout_artifact.model_copy(deep=True, update={
                     "pages": scoped_pages, "normalized_text": scoped_text, "raw_provider_payload": {},
                 }) if scoped_pages else None
+            if image_base64 and visual_recovery_marker and visual_recovery_marker not in enriched.missing_information:
+                enriched.missing_information.append(visual_recovery_marker)
             enriched = await agent.enrich_bundle(
                 ocr_text=scoped_text,
                 base_bundle=enriched,
@@ -7244,9 +7480,27 @@ async def _enrich_finalized_shipment_bundle(
                 document_type_locked=(record.reviewer_confirmed if record else document_type_locked),
                 language=get_lang(),
                 layout_artifact=scoped_layout,
+                source_image_base64=image_base64,
+                source_image_page_number=(
+                    visual_recovery_target[1]
+                    if image_base64 and visual_recovery_target is not None
+                    else None
+                ),
                 user_primary_filename=user_primary_filename,
             )
+            visual_recovery_used = visual_recovery_used or image_base64 is not None
+            if image_base64 and visual_recovery_target is not None:
+                marker = (
+                    f"visual_page_recovery_requires_review:file:{visual_recovery_target[0]}:"
+                    f"page:{visual_recovery_target[1]}"
+                )
+                if marker not in enriched.missing_information:
+                    enriched.missing_information.append(marker)
             _publish_scan_fact_preview(request.job_id, enriched)
+    if visual_recovery_target is not None and not visual_recovery_used:
+        marker = f"visual_page_not_checked:file:{visual_recovery_target[0]}:page:{visual_recovery_target[1]}"
+        if marker not in enriched.missing_information:
+            enriched.missing_information.append(marker)
     # Repair only the extraction draft, before it is published for approval.
     for file_record in files:
         file_id = _batch_row_id(file_record)
@@ -7300,6 +7554,10 @@ async def apply_flow_scan_type_overrides(
         source_file_id_for_document,
     )
 
+    pinned_profile = _pinned_extraction_profile(
+        job.extraction_profile_name,
+        job.extraction_profile_version,
+    )
     bundle = job.document_bundle
     changed = changed_scan_type_overrides(bundle, overlays, retry_document_ids=retry_document_ids)
     if not changed or bundle is None:
@@ -7388,7 +7646,9 @@ async def apply_flow_scan_type_overrides(
         session_id,
     )
 
-    agent = DocumentObjectExtractionAgent()
+    agent = DocumentObjectExtractionAgent(
+        deployment_profile=pinned_profile
+    )
     user_primary_filename = next(
         (
             str(_batch_row_value(row, "filename", "") or "")
@@ -7417,17 +7677,25 @@ async def apply_flow_scan_type_overrides(
             document_type = DocumentType(next_type)
         except ValueError:
             continue
-        enriched = await agent.enrich_bundle(
-            ocr_text=file_ocr,
-            base_bundle=enriched,
-            filename=filename,
-            source_type="authoritative_llm_schema_extraction",
-            document_type_override=document_type,
-            document_type_locked=True,
-            language=get_lang(),
-            layout_artifact=layout_artifact,
-            user_primary_filename=user_primary_filename,
-        )
+        # A physical upload may contain multiple logical documents. A parent
+        # filename is ambiguous to the extractor and otherwise leaves the old
+        # types unchanged, causing Continue to repeat this work forever.
+        for record, scoped_text in _logical_extraction_targets(
+            enriched, file_id=file_id, filename=filename, text=file_ocr,
+        ):
+            if not scoped_text.strip():
+                raise ValueError("ocr_missing")
+            enriched = await agent.enrich_bundle(
+                ocr_text=scoped_text,
+                base_bundle=enriched,
+                filename=record.filename if record is not None else filename,
+                source_type="authoritative_llm_schema_extraction",
+                document_type_override=document_type,
+                document_type_locked=True,
+                language=get_lang(),
+                layout_artifact=layout_artifact,
+                user_primary_filename=user_primary_filename,
+            )
     enriched = agent.record_unchecked_documents(enriched)
     validation_report = DocumentValidationEngine().validate(enriched)
     batch_processor.attach_packet_artifacts(
@@ -7498,13 +7766,16 @@ def _build_finalized_uploaded_invoice(
         if draft_reference.base_artifact_id != artifact_reference.artifact_id:
             raise ValueError("Reviewed OCR draft and artifact bindings do not match.")
         draft = _ocr_review_draft_store.load(draft_reference.draft_id)
-        artifact = _ocr_layout_artifact_store.load(artifact_reference.artifact_id)
-        reviewed_ocr_draft, reviewed_ocr_rows = build_reviewed_ocr_draft_projection(
-            draft=draft,
-            artifact=artifact,
-            candidates=shipment_bundle.goods_candidates,
-            declaration_lines=shipment_bundle.declaration_facts.goods.lines,
-        )
+        # Scan confirmation and scalar/type corrections also create a draft.
+        # Only an explicit goods-row review may replace extracted source rows.
+        if "field_goods_candidates_reviewed" in draft.confirmed_field_keys:
+            artifact = _ocr_layout_artifact_store.load(artifact_reference.artifact_id)
+            reviewed_ocr_draft, reviewed_ocr_rows = build_reviewed_ocr_draft_projection(
+                draft=draft,
+                artifact=artifact,
+                candidates=shipment_bundle.goods_candidates,
+                declaration_lines=shipment_bundle.declaration_facts.goods.lines,
+            )
     elif draft_reference is not None or artifact_reference is not None:
         logger.warning(
             "Skipping reviewed OCR projection; draft/artifact pair is incomplete",
@@ -7534,6 +7805,23 @@ async def _finalize_confirmed_batch_job(
     """Finalize one confirmed packet behind its already durable job ID."""
 
     set_lang(request.language)
+    if request.extraction_profile_name is not None:
+        try:
+            _pinned_extraction_profile(
+                request.extraction_profile_name,
+                request.extraction_profile_version or "",
+            )
+        except ValueError:
+            batch_processor.mark_packet_finalization_blocked(
+                request.job_id,
+                stage=PacketFinalizationStage.TRIAGE,
+                status=PacketFinalizationStatus.FAILED,
+                safe_message=(
+                    "The job's pinned extraction profile is unavailable. "
+                    "Packet review is blocked."
+                ),
+            )
+            raise _PacketFinalizationStopped from None
     packet_cache_key = _confirmed_packet_cache_key(request)
     with _confirmed_finalization_lock:
         cached_invoice = _finalized_packet_invoice_cache.get(packet_cache_key)
@@ -7600,6 +7888,12 @@ async def _finalize_confirmed_batch_job(
             request,
             active_file_id=active_file_id,
             shipment_bundle=shipment_bundle,
+        ),
+        timeout_seconds=_candidate_reconciliation_enrichment_timeout_seconds(
+            extraction_profile_name=request.extraction_profile_name,
+            file_count=len(files),
+            logical_document_count=len(shipment_bundle.documents),
+            llm_timeout_seconds=get_config().llm_timeout_seconds,
         ),
     )
     validation_report = await _run_packet_finalization_stage(
@@ -7671,8 +7965,15 @@ def _run_confirmed_batch_finalization(
 ) -> None:
     """Run packet finalization in an isolated event loop."""
 
+    async def finalize_and_close() -> None:
+        from customs_assistant.core.llm_providers import close_current_loop_openai_clients
+        try:
+            await _finalize_confirmed_batch_job(request)
+        finally:
+            await close_current_loop_openai_clients()
+
     try:
-        asyncio.run(_finalize_confirmed_batch_job(request))
+        asyncio.run(finalize_and_close())
     except _PacketFinalizationStopped:
         pass
     finally:
@@ -7688,6 +7989,17 @@ def _launch_confirmed_batch_finalization(
     request: _ConfirmedBatchFinalizationRequest,
 ) -> None:
     """Launch one idempotent finalization worker for a reserved job."""
+
+    job = batch_processor.get_job(request.job_id, owner_id=request.session_id)
+    if job is None:
+        raise ValueError("reserved packet is unavailable")
+    if request.extraction_profile_name is not None and (
+        request.extraction_profile_name != job.extraction_profile_name
+        or request.extraction_profile_version != job.extraction_profile_version
+    ):
+        raise ValueError("packet extraction profile changed")
+    request = replace(request, extraction_profile_name=job.extraction_profile_name,
+                      extraction_profile_version=job.extraction_profile_version)
 
     with _confirmed_finalization_lock:
         existing = _confirmed_finalization_threads.get(request.job_id)
@@ -7730,6 +8042,7 @@ async def _build_review_document_bundle(
     source_type: str,
     document_type_override: DocumentType | None = None,
     cache: bool = True,
+    extract: bool = True,
 ) -> DocumentBundle:
     """Build and cache the structured verification bundle for OCR review."""
 
@@ -7764,6 +8077,10 @@ async def _build_review_document_bundle(
                 )
             ]
         )
+    if not extract:
+        if cache:
+            _document_bundle_cache[file_id] = base_bundle
+        return base_bundle
     try:
         bundle = await DocumentObjectExtractionAgent().enrich_bundle(
             ocr_text=text_data,
@@ -7806,7 +8123,7 @@ async def _build_review_document_bundle(
 def _ocr_provider_config_version() -> str:
     """Return the application-controlled OCR routing/provider cache version."""
 
-    return get_settings().ocr_provider_config_version
+    return f"{get_settings().ocr_provider_config_version}:{MISTRAL_OCR_PROFILE_VERSION}"
 
 
 def _ocr_artifact_reference_from_row(
@@ -8027,6 +8344,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
             _raise_if_ocr_file_cancelled(file_id)
         if file_id not in _document_bundle_cache:
             await _build_review_document_bundle(
+                extract=False,
                 file_id=file_id,
                 filename=filename,
                 text_data=text_data,
@@ -8057,6 +8375,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         )
         _raise_if_ocr_file_cancelled(file_id)
         await _build_review_document_bundle(
+                extract=False,
             file_id=file_id,
             filename=filename,
             text_data=cached_preview.text,
@@ -8068,6 +8387,14 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
 
     ocr_result = await _shared_ocr_preview_result(row, content_cache_key)
     _raise_if_ocr_file_cancelled(file_id)
+    # Failed previews can contain manual-review placeholders or only some pages.
+    # Neither is a successful read: let the queue expose failure and retry before
+    # caching, classifying, or persisting the document as verified.
+    if not ocr_result.success:
+        log_safe_event(logger, logging.WARNING, "app.ocr_preview_failed")
+        if not ocr_result.retryable:
+            raise OcrNonRetryableFailureError(ocr_result.error or "ocr_preview_failed")
+        raise RuntimeError("ocr_preview_failed")
     text_data = ocr_result.text
     if not text_data.strip():
         logger.warning(
@@ -8075,12 +8402,6 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
             file_id,
         )
         raise RuntimeError(ocr_result.error or "no_text_extracted")
-    if not ocr_result.success:
-        logger.warning(
-            "OCR verification preview requires review for file_id=%s",
-            file_id,
-        )
-
     _ocr_cache[file_id] = text_data
     page_results = list(ocr_result.page_results or [])
     page_texts = list(ocr_result.page_texts or [])
@@ -8126,6 +8447,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     )
     _raise_if_ocr_file_cancelled(file_id)
     await _build_review_document_bundle(
+                extract=False,
         file_id=file_id,
         filename=filename,
         text_data=text_data,
@@ -8907,6 +9229,7 @@ async def post(request, session):
             if (file_id := _batch_row_id(row)) is not None
         ),
     )
+    reserved_job = batch_processor.jobs.get(reservation.job_id)
     finalization_request = _ConfirmedBatchFinalizationRequest(
         job_id=reservation.job_id,
         session_id=session_id,
@@ -8918,6 +9241,12 @@ async def post(request, session):
         language=language,
         packet_input_hash=packet_input_hash,
         retention_epoch=_retention_epoch_by_job.get(reservation.job_id, 0),
+        extraction_profile_name=(
+            reserved_job.extraction_profile_name if reserved_job is not None else None
+        ),
+        extraction_profile_version=(
+            reserved_job.extraction_profile_version if reserved_job is not None else None
+        ),
     )
     if reservation.created:
         _launch_confirmed_batch_finalization(finalization_request)
@@ -13529,6 +13858,7 @@ def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
         taric_ntm_statuses=list(job.declaration_group_taric_statuses),
         review_queue=job.packet_review_queue,
         packet_readiness=job.packet_readiness,
+        packet_consistency_report=job.packet_consistency_report,
         human_correction_events=job.human_correction_events,
         domain_confirmations=job.domain_confirmations,
         export_warnings=_packet_review_export_warnings(job),

@@ -46,11 +46,11 @@ async def test_triage_llm_uses_triage_config_not_valuation() -> None:
             }
         )
     )
-    classifier = DocumentTriageClassifier(provider=provider)
     with patch(
         "customs_assistant.batch.document_intelligence.triage.get_triage_config",
         wraps=get_triage_config,
     ) as triage_config:
+        classifier = DocumentTriageClassifier(provider=provider)
         await classifier._classify_with_llm(
             "Commercial Invoice INV-1 seller buyer goods value EUR 10",
             filename="invoice.pdf",
