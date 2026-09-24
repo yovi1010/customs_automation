@@ -384,7 +384,7 @@ def test_scan_happy_path_skips_optional_missing_and_opens_draft() -> None:
     )
 
     assert view.phase == "ready_draft"
-    assert "Approve data and create draft" in to_xml(render_flow_scan_page(view))
+    assert "Open draft" in to_xml(render_flow_scan_page(view))
 
 
 def test_scan_logs_classification_restart_without_field_dumps() -> None:
@@ -786,7 +786,7 @@ def test_scan_validation_block_with_bundle_opens_repairable_draft() -> None:
 
     assert view.phase == "ready_draft"
     assert "To differences" not in html
-    assert "Approve data and create draft" in html
+    assert "Open draft" in html
     assert "needs a review before a draft" not in html.lower()
     assert "CMR.pdf#pages=1: 935" not in html
 
@@ -852,9 +852,9 @@ def test_diffs_screen_renders_only_meaningful_conflicts_and_correlated_sources()
     assert "Leave as undetermined" not in html
     assert "Balkan Polymers AD" in html
     assert "was not extracted" not in html
-    assert "0 missing" in html.lower()
+    assert "0 missing" not in html.lower()
     assert "Continue with flagged differences" not in html
-    assert "Approve data and create draft" in html
+    assert "Open draft" in html
     assert "<details" in html.lower()
     assert "Origin is saved for the draft." not in html
     assert 'hx-post="/batch/flow/job-9/diffs/pick"' in html
@@ -1014,7 +1014,7 @@ def test_draft_duty_cell_explains_missing_procedure_in_bulgarian() -> None:
     )
     job = SimpleNamespace(regulatory_context=TaricRegulatoryContext(), customs_procedure=None)
     html = to_xml(_duty_cell("synthetic-job", item, job=job))
-    assert "Потвърдете митническия режим" not in html
+    assert "Потвърдете митническия режим" in html
     assert "flow-duty-unavailable" in html
     assert "Historical TARIC" not in html
     assert 'value="0"' not in html
@@ -1829,8 +1829,9 @@ def test_scan_other_type_lets_uncertain_files_continue() -> None:
     set_lang("en")
 
 
+@pytest.mark.parametrize("created", [True, False])
 def test_auto_confirm_posts_primary_document_identity(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, created: bool,
 ) -> None:
     """Scan confirm must send the legacy identity fields reconciliation needs."""
 
@@ -1841,6 +1842,8 @@ def test_auto_confirm_posts_primary_document_identity(
         {"id": 11, "filename": "commercial_invoice.pdf", "is_primary": True},
     ]
     launched: list[object] = []
+    saved = []
+    monkeypatch.setattr(app_main.batch_processor, "save_authorized_job", lambda job: saved.append(job.model_copy(deep=True)))
     completed = app_main.OcrExecutionStatus.COMPLETED
     monkeypatch.setattr(
         app_main,
@@ -1851,16 +1854,23 @@ def test_auto_confirm_posts_primary_document_identity(
         },
     )
     monkeypatch.setattr(app_main, "_ocr_cache", {11: "INVOICE OCR", 12: "CMR OCR"})
-    monkeypatch.setattr(app_main, "_stored_review_state", lambda _files: {})
+    monkeypatch.setattr(app_main, "_stored_review_state", lambda _files: {
+        11: {"field_document_review_confirmation_at": "2026-09-23T10:00:00+00:00"}
+    })
     monkeypatch.setattr(app_main, "_persist_review_state", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
     monkeypatch.setattr(
         app_main.batch_processor,
         "reserve_job",
-        lambda **_kwargs: SimpleNamespace(job_id="job-agentic", created=True),
+        lambda **_kwargs: SimpleNamespace(job_id="job-agentic", created=created),
     )
     monkeypatch.setattr(app_main, "_launch_confirmed_batch_finalization", launched.append)
     monkeypatch.setattr(app_main, "_retention_epoch_by_job", {})
+
+    monkeypatch.setattr(app_main.batch_processor, "jobs", {
+        "job-agentic": BatchJob(job_id="job-agentic", status="blocked_before_decision", extraction_profile_name="mistral_luna_v1",
+                                extraction_profile_version="mistral_luna_v1.profile.v1")
+    })
 
     job_id = _auto_confirm_and_start(
         app_main,
@@ -1876,7 +1886,12 @@ def test_auto_confirm_posts_primary_document_identity(
 
     assert job_id == "job-agentic"
     assert len(launched) == 1
+    if not created:
+        assert saved[0].status.value == "processing"
+        assert saved[0].packet_finalization.status.value == "queued"
     request = launched[0]
+    assert request.extraction_profile_name == "mistral_luna_v1"
+    assert request.extraction_profile_version == "mistral_luna_v1.profile.v1"
     assert request.form["document_file_id"] == "11"
     assert request.form["document_filename"] == "commercial_invoice.pdf"
     assert request.ocr_text == "INVOICE OCR"
@@ -3278,6 +3293,7 @@ def test_seed_scan_file_types_prefers_triage_over_filename_hints() -> None:
         reviewer_session,
         ((1, "INSURANCE.pdf", "completed", False),),
         triage_types={1: "insurance_certificate"},
+        review_state_types={1: "other"},
     )
     assert seeded_overlay[1] == "other"
 
@@ -3647,7 +3663,7 @@ def test_diffs_missing_seller_buyer_do_not_block_draft() -> None:
 
     assert "Party Seller was not extracted" not in html
     assert "Party Buyer was not extracted" not in html
-    assert "Approve data and create draft" in html
+    assert "Open draft" in html
     to_draft = html.split("To the draft", 1)[0]
     to_draft = to_draft[to_draft.rfind("<button") :]
     assert " disabled" not in to_draft
@@ -3916,8 +3932,7 @@ def test_scan_continue_skips_diffs_when_no_meaningful_questions(monkeypatch) -> 
     assert 'id="flow-source-review"' in response.text
     assert "flow-btn-primary" in response.text
     assert full_page.status_code == 200
-    assert 'id="flow-draft-body"' in full_page.text
-    assert 'id="flow-source-review"' in full_page.text
+    assert 'id="flow-diffs-body"' in full_page.text
 
 
 def test_scan_continue_missing_job_does_not_swap_page(
@@ -5057,7 +5072,11 @@ def _post_flow_proceed(
         processor.jobs[job.job_id] = job
         response = client.post(
             f"/batch/flow/{job.job_id}/proceed",
-            data={"mode": "resolve", "origin_country": origin_country},
+            data={
+                "mode": "resolve",
+                "origin_country": origin_country,
+                "expected_revision": str(job.packet_review_command_log.revision),
+            },
             headers={"HX-Request": "true"},
         )
         stored = processor.get_job(
@@ -5163,7 +5182,7 @@ def test_proceed_skips_resume_when_complete_job_already_has_items(
     assert "is-wide flow-pending" not in response.text
     assert "packet needs review" not in response.text.casefold()
     assert "DE" in response.text
-    assert "/draft/calculate" in response.text
+    assert "/draft/calculate" not in response.text  # Existing approval is a status, not another action.
 
 
 def test_proceed_keeps_unbound_results_provisional_until_explicit_calculation(

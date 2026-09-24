@@ -20,12 +20,6 @@
       },
       {
         "document": "SET_6_synthetic_packet.pdf#pages=1",
-        "field_key": "package.net_weight",
-        "issue_id": "packet_consistency:single_source:package.net_weight",
-        "severity": "info"
-      },
-      {
-        "document": "SET_6_synthetic_packet.pdf#pages=1",
         "field_key": "origin.proof_type",
         "issue_id": "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
         "severity": "review_required"
@@ -60,10 +54,8 @@
       "filing.origin.decl-line-001.0",
       "ocr_routing_review:SET_6_synthetic_packet.pdf#pages=1",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
-      "packet_consistency:single_source:package.net_weight",
       "ocr_routing_review:SET_6_synthetic_packet.pdf#pages=1",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
-      "packet_consistency:single_source:package.net_weight",
       "filing.taric_ntm.decl-line-001.0",
       "taric_enrichment:missing:effective_date:decl-line-001",
       "filing.valuation.decl-line-001.0",

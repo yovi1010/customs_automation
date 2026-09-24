@@ -7,6 +7,7 @@ import pytest
 
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_quality import (
+    OcrIntakePlan,
     OcrPageQualityIssue,
     OcrPageResult,
     OcrRoutingSummary,
@@ -253,6 +254,44 @@ def test_mistral_table_placeholder_replacement_is_not_only_table_representation(
     assert "EUR 25,712.50" in cells_by_column["amount"]
 
 
+def test_sanitized_mistral_response_retains_physical_page_and_spanned_html_grid() -> None:
+    """Actual JSON response keys preserve page geometry and merged HTML cells."""
+
+    import json
+    from pathlib import Path
+
+    payload = json.loads(
+        (Path(__file__).parent / "fixtures" / "mistral_ocr_response_sanitized.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    extractor = DocumentExtractor()
+    source_page = payload["pages"][0]
+    page_number = extractor._mistral_physical_page_number(source_page, 1)
+    page = extractor._page_layout_from_mistral_page(
+        source_page, page_number=page_number, source_provider="mistral"
+    )
+    table = extractor._layout_table_from_mistral_table(
+        source_page["tables"][0], page_number=page_number
+    )
+
+    assert page.page_number == 1
+    assert page.provider_metadata["provider_page_index"] == 0
+    assert (page.width, page.height) == (1240, 1754)
+    assert len(page.blocks) == 17
+    assert all(block.bbox is not None for block in page.blocks)
+    assert page.blocks[0].bbox is not None and page.blocks[0].bbox.x1 == 640
+    assert "provider_confidence_missing" in page.extraction_warnings
+    assert page.provider_metadata["header"] == "NORTHSTAR EXPORTS"
+    assert page.provider_metadata["footer"] == "Page 1 of 1"
+    assert table.html_content.startswith("<table>")
+    assert any(cell.row_span == 2 for cell in table.cells)
+    assert any(cell.column_span == 2 for cell in table.cells)
+    assert all(cell.bbox is None for cell in table.cells)
+    assert table.confidence_available is False
+    assert all(cell.confidence_available is False for cell in table.cells)
+
+
 def test_multi_page_layout_combination_retains_page_and_table_ids() -> None:
     """Combining page artifacts must retain every source identity."""
 
@@ -345,3 +384,36 @@ def test_multi_page_combination_retains_failed_page_warning() -> None:
     assert combined.pages[1].extraction_warnings == ["provider_failure"]
     assert "page_2_provider_failure" in combined.extraction_warnings
     assert combined.layout_capability == "partial"
+
+
+@pytest.mark.parametrize("retryable", [False, True])
+def test_partial_preview_preserves_page_text_and_transient_retry_state(retryable: bool) -> None:
+    """Failed-page retry metadata must not erase successful neighboring pages."""
+
+    extractor = DocumentExtractor()
+    result = extractor._combine_preview_page_results(
+        [
+            OcrPageResult(
+                page_number=1,
+                source="embedded_text",
+                text="Readable neighboring page",
+            ),
+            OcrPageResult(
+                page_number=2,
+                source="mistral_ocr",
+                text="[Page 2 requires manual review.]",
+                issues=[OcrPageQualityIssue.PROVIDER_FAILURE],
+                debug_metadata={"retryable": retryable},
+            ),
+        ],
+        layout_artifacts=[],
+        source_content=b"partial-pdf",
+        plan=OcrIntakePlan(file_type="pdf"),
+        attempts=1,
+        provider_failures=1,
+    )
+
+    assert result.success is False
+    assert result.retryable is retryable
+    assert result.page_texts[0] == "Readable neighboring page"
+    assert result.page_results[1].page_number == 2

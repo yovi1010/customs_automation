@@ -516,6 +516,19 @@ def _global_model_config_from_env() -> ModelConfig:
     return ModelConfig(provider=provider, model=model)
 
 
+def _document_extraction_model_config_from_env() -> ModelConfig:
+    """Resolve the explicit BATCH document-extraction model configuration."""
+
+    provider = LLMProvider(os.getenv("CUSTOMS_DOCUMENT_EXTRACTION_PROVIDER", "openai"))
+    model = os.getenv("CUSTOMS_DOCUMENT_EXTRACTION_MODEL", "gpt-5-mini")
+    return ModelConfig(
+        provider=provider,
+        model=model,
+        temperature=_env_float("CUSTOMS_DOCUMENT_EXTRACTION_TEMPERATURE", 0.0),
+        max_tokens=_env_int("CUSTOMS_DOCUMENT_EXTRACTION_MAX_TOKENS", 4096),
+    )
+
+
 class ECBConfig(BaseModel):
     """Configuration for ECB exchange rates."""
     api_url: str = Field(
@@ -571,6 +584,18 @@ class CustomsConfig(BaseModel):
     global_llm: ModelConfig = Field(
         default_factory=_global_model_config_from_env,
         description="Model used by legacy/runtime LLM calls without a task-specific config.",
+    )
+    document_extraction: ModelConfig = Field(
+        default_factory=_document_extraction_model_config_from_env,
+        description="Model used by BATCH document extraction, editing, repair, and verification.",
+    )
+
+    batch_classification: ModelConfig = Field(
+        default_factory=lambda: _model_config_from_env(
+            prefix="BATCH_CLASSIFICATION", default_provider="openai",
+            default_model="gpt-6-luna", temperature=0.1, max_tokens=8192,
+        ),
+        description="Explicit BATCH reasoning model; does not override chat classification.",
     )
 
     # Classification task (TARIC code determination)
@@ -989,6 +1014,12 @@ class CustomsConfig(BaseModel):
     document_object_agent_max_chars: int = Field(
         default=int(os.getenv("CUSTOMS_DOCUMENT_OBJECT_AGENT_MAX_CHARS", "12000"))
     )
+    document_extraction_max_concurrency: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_DOCUMENT_EXTRACTION_MAX_CONCURRENCY", 3), ge=1, le=8,
+    )
+    document_extraction_timeout_seconds: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_DOCUMENT_EXTRACTION_TIMEOUT_SECONDS", 180), ge=15, le=600,
+    )
     schema_extraction_enabled: bool = Field(
         default=os.getenv("CUSTOMS_SCHEMA_EXTRACTION_ENABLED", "true").lower()
         == "true"
@@ -1140,7 +1171,7 @@ class CustomsConfig(BaseModel):
     ocr_provider_config_version: str = Field(
         default_factory=lambda: os.getenv(
             "CUSTOMS_OCR_PROVIDER_CONFIG_VERSION",
-            "batch-preview-v2:mistral-ocr-latest:html",
+            "batch-preview-v3:mistral-ocr-v1-block-html:parser-v2",
         ),
         min_length=1,
     )
@@ -1325,6 +1356,13 @@ def get_triage_config() -> ModelConfig:
     falls back to the general ``CUSTOMS_LLM_*`` model configuration.
     """
     return get_config().triage
+
+
+def extraction_stage_model_config(config: ModelConfig, profile: ExtractionDeploymentProfile) -> ModelConfig:
+    """Bind a document-stage model to its profile while retaining stage limits."""
+    if profile.llm_model is None:
+        return config.model_copy(deep=True)
+    return config.model_copy(update={"provider": LLMProvider(profile.llm_provider), "model": profile.llm_model})
 
 
 def get_ecb_config() -> ECBConfig:

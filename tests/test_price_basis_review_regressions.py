@@ -25,7 +25,14 @@ def test_active_candidate_adapter_preserves_source_price_basis(explicit, table, 
                                                  filename='synthetic.pdf', segment_id=None)
     assert item.unit_price_unit == expected
     if expected:
-        assert any('header-observation' in p.observation_ids for p in item.source_provenance)
+        basis_source = next(p for p in item.source_provenance
+                            if p.field_path == 'line_items.unit_price_unit')
+        assert basis_source.source_region == header.region_id
+        assert basis_source.page_number == header.page_number
+        assert basis_source.excerpt == header.text
+        # Header support is cited without widening the goods row's identity.
+        assert basis_source.observation_ids == []
+        assert item.observation_ids == ['row-observation']
 
 
 def test_equal_invoice_total_does_not_inherit_line_price_warning():

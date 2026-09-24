@@ -144,12 +144,16 @@ from customs_assistant.batch.document_intelligence.packet_comparison import (
     build_packet_comparison_matrix,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketCheckOutcome,
+    PacketCheckReason,
+    PacketCheckStatus,
     PacketConsistencyIssue,
     PacketConsistencyIssueType,
     PacketConsistencyReport,
     PacketConsistencySeverity,
     PacketConsistencySourceReference,
     PacketConsistencyStatus,
+    PacketIssueMateriality,
 )
 from customs_assistant.batch.document_intelligence.packet_readiness import (
     PacketReadinessState,
@@ -356,12 +360,16 @@ __all__ = [
     "PacketComparisonField",
     "PacketComparisonMatrix",
     "build_packet_comparison_matrix",
+    "PacketCheckOutcome",
+    "PacketCheckReason",
+    "PacketCheckStatus",
     "PacketConsistencyIssue",
     "PacketConsistencyIssueType",
     "PacketConsistencyReport",
     "PacketConsistencySeverity",
     "PacketConsistencySourceReference",
     "PacketConsistencyStatus",
+    "PacketIssueMateriality",
     "PacketDocumentChecklist",
     "PacketDocumentChecklistItem",
     "PacketDocumentChecklistStatus",

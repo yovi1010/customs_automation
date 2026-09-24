@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from enum import StrEnum
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
@@ -732,6 +733,44 @@ def party_identities_match(
         return False
     larger_name = left_name if larger is left_tokens else right_name
     return token == larger_name.split()[0]
+
+
+class PartyIdentityRelation(StrEnum):
+    """Evidence relationship between two same-role party observations."""
+
+    EQUIVALENT = "equivalent"
+    POSSIBLE_ALIAS = "possible_alias"
+    CONFLICT = "conflict"
+
+
+def party_identity_relation(
+    left: CustomsMetadataValue,
+    right: CustomsMetadataValue,
+) -> PartyIdentityRelation:
+    """Classify same-role party evidence using explicit identifiers first."""
+
+    left_country = _party_country(left)
+    right_country = _party_country(right)
+    if left_country and right_country and left_country != right_country:
+        return PartyIdentityRelation.CONFLICT
+
+    left_identifier = _party_identifier(left)
+    right_identifier = _party_identifier(right)
+    if left_identifier and right_identifier:
+        return (
+            PartyIdentityRelation.EQUIVALENT
+            if left_identifier == right_identifier
+            else PartyIdentityRelation.CONFLICT
+        )
+    left_name = normalize_party_identity(left)
+    right_name = normalize_party_identity(right)
+    if not left_name or not right_name:
+        return PartyIdentityRelation.CONFLICT
+    if left_name == right_name:
+        return PartyIdentityRelation.EQUIVALENT
+    if party_identities_match(left, right):
+        return PartyIdentityRelation.POSSIBLE_ALIAS
+    return PartyIdentityRelation.CONFLICT
 
 
 def _party_identifier(value: CustomsMetadataValue) -> str:

@@ -5,9 +5,12 @@ from __future__ import annotations
 from decimal import Decimal
 
 from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+    exclude_proven_non_goods_candidates,
     fuse_invoice_line_candidates,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION,
+    ExtractionRowInventoryItem,
     GoodsLineCandidate,
     InvoiceLineCandidateBatch,
     InvoiceLineCandidateFusionResult,
@@ -90,14 +93,58 @@ def test_partial_layout_and_two_agent_rows_fuse_to_two_source_rows() -> None:
     assert first.exact_quantity.value == Decimal("2")
     assert first.exact_unit_price is not None
     assert first.exact_unit_price.value == Decimal("5.00")
+    assert first.exact_unit_price.raw_token == "5.00"
     assert first.exact_value is not None
     assert first.exact_value.value == Decimal("10.00")
+    assert first.exact_value.raw_token == "10.00"
     assert any(
         diagnostic.action == "merged"
         and diagnostic.input_candidate_ids
         and diagnostic.output_candidate_ids
         for diagnostic in result.merge_diagnostics
     )
+
+
+def test_proven_credit_row_candidate_is_removed_before_fusion() -> None:
+    """An excluded credit row cannot re-enter the goods candidate set."""
+
+    adjustment_candidate = _candidate(
+        "Credit note",
+        row_number=3,
+        quantity=None,
+        unit_price=None,
+        value=Decimal("-118.80"),
+    )
+    adjustment_candidate.observation_ids = ["obs-credit-row"]
+    inventory = ExtractionRowInventoryItem(
+        source_row_id="source-row-credit",
+        source_sequence=3,
+        source_observation_ids=("obs-credit-row",),
+        disposition="excluded",
+        reason_codes=("credit_row",),
+        disposition_proof_origin="deterministic_source_semantics",
+        disposition_proof_version=DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION,
+    )
+    source_batch = _batch(
+        "layout",
+        "layout_schema_line_items",
+        [adjustment_candidate],
+    )
+    legacy_fusion = fuse_invoice_line_candidates(
+        [source_batch],
+        document_id=_DOCUMENT_ID,
+        segment_id=_SEGMENT_ID,
+    )
+    assert len(legacy_fusion.candidates) == 1
+
+    filtered = exclude_proven_non_goods_candidates(
+        [source_batch],
+        [inventory],
+    )
+
+    assert filtered[0].candidates == []
+    assert inventory.disposition == "excluded"
+    assert inventory.reason_codes == ("credit_row",)
 
 
 def test_identical_descriptions_on_different_source_rows_remain_distinct() -> None:

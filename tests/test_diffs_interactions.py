@@ -28,20 +28,23 @@ def arithmetic_job() -> BatchJob:
     return BatchJob(job_id="interactive-review", owner_id="reviewer", document_bundle=bundle)
 
 
-def test_row_save_surfaces_new_header_question_and_updates_displayed_value() -> None:
+def test_row_save_preserves_single_source_mismatch_without_blocking_draft() -> None:
     set_lang("en")
     job = arithmetic_job()
     key = f"goods-line:{job.document_bundle.declaration_facts.goods.lines[0].line_id}:line_value"
     apply_diff_value_pick(job, field_key=key, value="19800", actor_id="reviewer")
     matrix = comparison_matrix_for_job(job)
-    assert any(f.field_key == "invoice.total_amount" for f in matrix.question_fields)
+    assert not matrix.question_fields
+    header = next(f for f in matrix.fields if f.field_key == "invoice.total_amount")
+    assert header.status == "mismatch"
+    assert header.action == "confirm_source"
     doc = BeautifulSoup(render_flow_diffs_pick_html(job.job_id, matrix), "html.parser")
-    assert doc.select_one('#flow-diffs-questions [data-field-key="invoice.total_amount"]')
+    assert not doc.select_one('#flow-diffs-questions [data-field-key="invoice.total_amount"]')
     updated_row = doc.select_one(f'template tr[data-field-key="{key}"]')
     assert updated_row is not None
     assert "19800" in str(updated_row.select_one(".flow-review-value"))
-    assert doc.select_one('button[hx-post$="/proceed"]') is None or doc.select_one('button[disabled]')
-    assert "0 of 1 resolved" in doc.text
+    assert not doc.select_one('button[hx-post$="/proceed"]').has_attr("disabled")
+    assert job.packet_snapshot_ledger.active_approval is None
 
 
 def test_header_correction_finishes_review_and_enables_continue() -> None:
@@ -84,7 +87,10 @@ def test_printed_subtotal_is_not_silently_changed_by_row_edits() -> None:
     apply_diff_value_pick(job, field_key="invoice.total_amount", value="19800 USD", actor_id="reviewer")
     projected = project_reviewed_packet(job.document_bundle, job.packet_snapshot_ledger.current_snapshot)
     assert projected.declaration_facts.invoice.goods_value.value == invoice.goods_value.value
-    assert comparison_matrix_for_job(job).question_fields
+    matrix = comparison_matrix_for_job(job)
+    assert not matrix.question_fields
+    assert any(field.status == "mismatch" for field in matrix.fields)
+    assert job.packet_snapshot_ledger.active_approval is None
 
 
 def test_legacy_derived_subtotal_refreshes_without_rewriting_source() -> None:

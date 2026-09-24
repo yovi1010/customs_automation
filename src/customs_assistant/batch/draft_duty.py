@@ -542,6 +542,10 @@ async def refresh_line_duty_from_taric(
     if result.rate is None or float(result.rate) < 0:
         item.duty_breakdown = _LOOKUP_MISSING
         item.duty_measure_source = result.source or None
+        if _TARIC_DUTY_MISSING_KEY not in item.missing_information:
+            item.missing_information.append(_TARIC_DUTY_MISSING_KEY)
+        item.duty_review_reason = "No applicable ad valorem duty rate was returned; duty remains unresolved."
+        item.duty_treatment_review_required = True
         return result
     item.duty_measure_source = result.source or "taric"
     item.duty_breakdown = f"{_LOOKUP_APPLIED} Rate {result.rate:g}%."

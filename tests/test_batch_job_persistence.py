@@ -23,6 +23,11 @@ from customs_assistant.batch.ocr_artifacts import canonicalize_layout_artifact
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.batch.orchestration import BatchJobRepository
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.config import CustomsConfig, reset_config, set_config
+from customs_assistant.core.extraction_profiles import (
+    CANDIDATE_R3_EXTRACTION_PROFILE,
+    LEGACY_EXTRACTION_PROFILE,
+)
 from tests.fixtures.ocr_layout_customs_case import invoice_layout_payload
 
 
@@ -47,6 +52,27 @@ def test_empty_injected_repository_is_authoritative_on_first_submission(tmp_path
             UploadedInvoice(filename="x.pdf", file_type="pdf", raw_content=b"x")
         )
     assert repo[job_id].job_id == job_id
+
+
+def test_new_job_pins_profile_across_config_change_and_repository_restart(tmp_path):
+    repo = BatchJobRepository(tmp_path / "jobs.sqlite")
+    set_config(CustomsConfig(extraction_profile=CANDIDATE_R3_EXTRACTION_PROFILE.name))
+    try:
+        reservation = BatchProcessor(job_repository=repo).reserve_job(
+            owner_id="owner",
+            tenant_id="tenant",
+        )
+        created = repo[reservation.job_id]
+
+        set_config(CustomsConfig(extraction_profile=LEGACY_EXTRACTION_PROFILE.name))
+        restored = BatchJobRepository(tmp_path / "jobs.sqlite")[reservation.job_id]
+    finally:
+        reset_config()
+
+    assert created.extraction_profile_name == CANDIDATE_R3_EXTRACTION_PROFILE.name
+    assert created.extraction_profile_version == CANDIDATE_R3_EXTRACTION_PROFILE.version
+    assert restored.extraction_profile_name == created.extraction_profile_name
+    assert restored.extraction_profile_version == created.extraction_profile_version
 
 
 def test_extraction_run_trace_survives_job_repository_round_trip(tmp_path):

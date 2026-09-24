@@ -59,6 +59,7 @@ class OcrReviewDraft(BaseModel):
 
     schema_version: Literal["ocr_review_draft.v1"] = "ocr_review_draft.v1"
     draft_id: str = Field(min_length=1)
+    prior_draft_id: str | None = None
     document_id: str = Field(min_length=1)
     base_artifact_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -220,8 +221,17 @@ def combine_layout_artifacts(
         ),
         pages=pages,
         provider_metadata={
+            **artifacts[0].provider_metadata,
             "combined_page_artifacts": [artifact.artifact_id for artifact in artifacts],
             "page_count": len(pages),
+            "provider_page_metadata": [
+                artifact.provider_metadata for artifact in artifacts
+            ],
+        },
+        raw_provider_payload={
+            "provider_page_payloads": [
+                artifact.raw_provider_payload for artifact in artifacts
+            ]
         },
         confidence=min((artifact.confidence for artifact in artifacts), default=0.0),
         extraction_warnings=warnings,

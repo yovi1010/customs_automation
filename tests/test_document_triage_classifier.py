@@ -19,6 +19,7 @@ from customs_assistant.batch.document_intelligence import (
     TriageDecisionAudit,
     TriageSignalExplanation,
 )
+from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
@@ -859,8 +860,8 @@ async def test_bill_of_lading_context_group_keeps_page_ranges() -> None:
 
 
 @pytest.mark.asyncio
-async def test_triage_marks_truncated_llm_input() -> None:
-    """Long LLM-escalated documents should expose truncation metadata."""
+async def test_triage_covers_long_llm_input_in_chunks() -> None:
+    """Long LLM-escalated documents should be covered without silent truncation."""
 
     reset_config()
     set_config(CustomsConfig(triage_max_llm_chars=80))
@@ -889,10 +890,39 @@ async def test_triage_marks_truncated_llm_input() -> None:
     finally:
         reset_config()
 
-    assert decision.text_truncated is True
-    assert decision.input_chars_original > decision.input_chars_sent_to_llm
-    assert decision.input_chars_sent_to_llm == 80
-    assert "text_truncated_for_llm" in decision.missing_signals
+    assert decision.text_truncated is False
+    assert decision.input_chars_original == decision.input_chars_sent_to_llm
+    assert "text_truncated_for_llm" not in decision.missing_signals
+
+
+@pytest.mark.asyncio
+async def test_triage_chunks_long_text_and_merges_in_source_order() -> None:
+    """Triage sends decisive beginning, middle, and ending evidence."""
+
+    reset_config()
+    set_config(CustomsConfig(triage_max_llm_chars=80))
+    provider = AsyncMock()
+    provider.generate = AsyncMock(return_value=json.dumps({
+        "document_type": "unknown", "role": "unknown", "confidence": 0.2,
+        "evidence_snippets": ["composition"], "missing_signals": [],
+        "recommended_extraction_profile": "generic", "needs_human_review": True,
+        "rationale": "Uncertain document type.",
+    }))
+    classifier = DocumentTriageClassifier(provider=provider)
+    text = "BEGIN FACT\n" + ("middle filler " * 18) + "MIDDLE COMPOSITION\n" + ("tail filler " * 15) + "END FACT"
+
+    try:
+        decision = await classifier._classify_with_llm(text, filename="combined.pdf", page_number=1)
+    finally:
+        reset_config()
+
+    prompts = [call.kwargs.get("prompt", call.args[0]) for call in provider.generate.call_args_list]
+    assert len(prompts) > 2
+    assert "BEGIN FACT" in prompts[0]
+    assert any("MIDDLE COMPOSITION" in prompt for prompt in prompts)
+    assert "END FACT" in prompts[-1]
+    assert decision.text_truncated is False
+    assert decision.input_chars_sent_to_llm == len(text)
 
 
 def test_triage_calibrates_llm_confidence_from_config() -> None:
@@ -1060,8 +1090,8 @@ def test_triage_config_threshold_overrides_apply() -> None:
 
 
 @pytest.mark.asyncio
-async def test_triage_emits_escalation_and_truncation_telemetry(caplog) -> None:
-    """LLM escalation and truncation should be visible as structured logs."""
+async def test_triage_emits_escalation_and_coverage_telemetry(caplog) -> None:
+    """LLM escalation and lossless chunk coverage should be visible in logs."""
 
     reset_config()
     set_config(CustomsConfig(triage_max_llm_chars=64))
@@ -1094,7 +1124,7 @@ async def test_triage_emits_escalation_and_truncation_telemetry(caplog) -> None:
 
     events = {getattr(record, "event", "") for record in caplog.records}
     assert "document_triage_llm_escalation" in events
-    assert "document_triage_truncation" in events
+    assert "document_triage_coverage_chunking" in events
 
 
 @pytest.mark.asyncio
@@ -1368,6 +1398,9 @@ async def test_triage_marks_unknown_low_confidence_for_review() -> None:
 
     assert decision.document_type == DocumentType.UNKNOWN
     assert decision.needs_human_review is True
+    schema_keys = {field.key for field in get_review_schema(DocumentType.UNKNOWN).fields}
+    assert "goods.material_family" in schema_keys
+    assert "goods.grade_or_application" in schema_keys
     assert "document_family_signals" in decision.missing_signals
 
 

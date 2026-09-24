@@ -31,6 +31,16 @@ class ExtractionDeploymentProfile(_FrozenModel):
     fusion_version: str = Field(min_length=1, max_length=128)
     coverage_version: str = Field(min_length=1, max_length=128)
     repair_policy_version: str = Field(min_length=1, max_length=128)
+    llm_provider: str | None = None
+    llm_model: str | None = None
+
+    @model_validator(mode="after")
+    def validate_llm_selection(self) -> Self:
+        """Require profile model identity to be complete when it overrides config."""
+
+        if (self.llm_provider is None) != (self.llm_model is None):
+            raise ValueError("llm_provider and llm_model must be configured together")
+        return self
 
     def canonical_sha256(self) -> str:
         """Return a stable digest binding the profile name to all components."""
@@ -59,8 +69,27 @@ CANDIDATE_R3_EXTRACTION_PROFILE = ExtractionDeploymentProfile(
     coverage_version="invoice-coverage.v2",
     repair_policy_version="targeted-repair.v1",
 )
+MISTRAL_LUNA_V1_EXTRACTION_PROFILE = ExtractionDeploymentProfile(
+    name="mistral_luna_v1",
+    version="mistral_luna_v1.profile.v1",
+    evidence_pack_version="layout-evidence-pack.v1",
+    prompt_version="document-object-extraction.v4",
+    parser_version="candidate-response.v1",
+    fusion_version="candidate-fusion.v1",
+    coverage_version="invoice-coverage.v2",
+    repair_policy_version="targeted-repair.v1",
+    llm_provider="openai",
+    llm_model="gpt-6-luna",
+)
 EXTRACTION_PROFILE_REGISTRY: Mapping[str, ExtractionDeploymentProfile] = MappingProxyType(
-    {profile.name: profile for profile in (LEGACY_EXTRACTION_PROFILE, CANDIDATE_R3_EXTRACTION_PROFILE)}
+    {
+        profile.name: profile
+        for profile in (
+            LEGACY_EXTRACTION_PROFILE,
+            CANDIDATE_R3_EXTRACTION_PROFILE,
+            MISTRAL_LUNA_V1_EXTRACTION_PROFILE,
+        )
+    }
 )
 
 
@@ -309,6 +338,7 @@ __all__ = [
     "CANDIDATE_R3_EXTRACTION_PROFILE",
     "EXTRACTION_PROFILE_REGISTRY",
     "LEGACY_EXTRACTION_PROFILE",
+    "MISTRAL_LUNA_V1_EXTRACTION_PROFILE",
     "ExtractionDeploymentProfile",
     "ExtractionProfileActivationEvent",
     "ExtractionProfileActivationStore",

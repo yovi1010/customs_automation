@@ -235,7 +235,8 @@ def test_duty_cell_surfaces_known_standard_rate_with_missing_procedure() -> None
         )
     )
     assert "6.5%" not in stale
-    assert "Inputs changed" not in stale
+    assert "Inputs changed" in stale
+    assert "flow-duty-retry" in stale
     assert "flow-duty-unavailable" in stale
     assert "Enter duty rate manually" in stale
 

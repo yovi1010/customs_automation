@@ -195,12 +195,22 @@ async def compare_candidates(
                 json_mode=True,
             )
             decision = parse_comparison_response(response)
+            # An abstention about product fit must not erase an independently
+            # verified model proposal. Retain it only when EVERY assessment is
+            # valid and the proposed leaf is explicitly non-contradicted.
+            if not decision.selected_code and proposed in official:
+                proposed_row = next((row for row in decision.candidates if row.code == proposed), None)
+                checked = decision.model_copy(update={"selected_code": proposed}, deep=True)
+                if (proposed_row is not None and proposed_row.status != "contradicted"
+                        and not validate_comparison(checked, candidates, profile)):
+                    decision = checked
             failures.extend(validate_comparison(decision, candidates, profile))
         except Exception:
             failures.append("comparison_response_failed")
     elif candidates:
         # No model call for a single candidate; absence of comparison is not proof.
         candidate = candidates[0]
+        decision.selected_code = candidate.code
         decision.candidates = [
             CandidateAssessment(
                 code=candidate.code,
@@ -235,6 +245,17 @@ async def compare_candidates(
         decision.questions = list(
             dict.fromkeys([*decision.questions, *[q for row in decision.candidates for q in row.missing_information]])
         )
+    # A review requirement must not revive the invalid parent proposed earlier.
+    # Keep a verified leaf as a provisional suggestion even while evidence needs
+    # review; with no verified selection, expose no declaration code at all.
+    if selected and selected.status != "contradicted" and selected.code in official:
+        result.taric_code = selected.code
+        result.taric_code_formatted = f"{selected.code[:4]} {selected.code[4:6]} {selected.code[6:8]} {selected.code[8:]}"
+        result.description = official[selected.code].description
+        result.reasoning = selected.explanation
+    else:
+        result.taric_code = ""
+        result.taric_code_formatted = ""
     if (
         not failures
         and selected

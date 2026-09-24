@@ -56,6 +56,8 @@ def localize_review_issue(issue_id: str) -> LocalizedReviewIssue:
 
     issue_code = stable_packet_review_issue_code(issue_id)
     category = _ISSUE_CATEGORY_BY_CODE.get(issue_code)
+    if "package_row_incomplete" in issue_id or "package_total_scope_gap" in issue_id:
+        category = "missing_information"
     if category is None and issue_code.startswith("line_set_"):
         category = "line_extraction"
     category = category or "generic"
@@ -76,6 +78,11 @@ def review_issue_field_label(field_key: str) -> str:
     """Return a localized field/row label without exposing internal paths."""
 
     normalized = field_key.strip().casefold()
+    package_labels = {"package_count": "count", "package_type": "type", "net_weight": "net", "gross_weight": "gross", "container_number": "container", "complete": "scope"}
+    if normalized.startswith("package.") and normalized.rsplit(".", 1)[-1] in package_labels:
+        return t_strict(f"flow.packet_{package_labels[normalized.rsplit('.', 1)[-1]]}_label")
+    if normalized == "invoice.tax_amount":
+        return t_strict("flow.packet_tax_label")
     keys = {
         "document.primary_goods_document": "batch.review_issue_primary_invoice_field",
         "document.checklist": "batch.review_issue_packet_document_field",

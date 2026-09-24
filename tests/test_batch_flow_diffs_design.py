@@ -161,4 +161,4 @@ def test_continue_buttons_and_partial_updates_bind_the_displayed_revision() -> N
         button = doc.select_one('button[hx-post$="/proceed"], button[hx-post$="/scan/continue"]')
         values = json.loads(button["hx-vals"])
         assert values["expected_revision"] == 7
-        assert values["approve_calculation"] == "yes"
+        assert "approve_calculation" not in values

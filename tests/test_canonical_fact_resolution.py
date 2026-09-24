@@ -56,7 +56,7 @@ def test_resolution_is_deterministic_and_does_not_mutate_evidence() -> None:
     assert bundle.model_dump_json() == before
 
 
-def test_arithmetic_dispute_is_a_shared_row_question_not_a_silent_correction() -> None:
+def test_single_source_arithmetic_requires_correction_without_a_diffs_choice() -> None:
     from customs_assistant.batch.document_intelligence import DocumentReconciler, DocumentType
 
     bundle = DocumentReconciler().reconcile_text(
@@ -69,16 +69,19 @@ def test_arithmetic_dispute_is_a_shared_row_question_not_a_silent_correction() -
     resolution = resolve_packet_facts(bundle)
     row = bundle.declaration_facts.goods.lines[0]
     key = f"goods-line:{row.line_id}:line_value"
-    assert resolution.fact(key).state == "needs_review"
+    assert resolution.fact(key).state == "missing_uncertain"
     assert resolution.arithmetic_checks[0].status == "failed"
     assert str(resolution.arithmetic_checks[0].expected).startswith("19800")
-    assert (
-        next(f for f in resolution.matrix.question_fields if f.field_key == key).review_reason == "invoice_arithmetic"
-    )
+    field = next(f for f in resolution.matrix.fields if f.field_key == key)
+    assert field.review_reason == "invoice_arithmetic"
+    assert field.action == "confirm_source"
+    assert field not in resolution.matrix.question_fields
     report = DocumentValidationEngine().validate(bundle)
-    assert any(i.issue_id == f"fact_resolution:{key}" for i in report.issues)
+    issue = next(i for i in report.issues if i.issue_id == f"fact_resolution:{key}")
+    assert issue.blocks_stage == "filing_export"
+    assert issue.severity == "review_required"
     assert "19600" in str(row.value.value)
-    assert resolve_packet_facts(bundle, selected_values={key: "19600 USD"}).fact(key).state == "needs_review"
+    assert resolve_packet_facts(bundle, selected_values={key: "19600 USD"}).fact(key).state == "missing_uncertain"
     bundle.declaration_facts.goods.lines[0].value.value = "19800 USD"
     assert resolve_packet_facts(bundle, selected_values={key: "19800 USD"}).fact(key).state == "resolved"
 

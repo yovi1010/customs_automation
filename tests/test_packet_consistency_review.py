@@ -18,6 +18,9 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketCheckStatus,
+    PacketCheckReason,
+    PacketCheckOutcome,
     PacketConsistencyIssue,
     PacketConsistencyIssueStatus,
     PacketConsistencyIssueType,
@@ -367,12 +370,33 @@ async def test_semantic_packet_reviewer_maps_mock_goods_conflict_issue() -> None
     assert issue.issue_type == PacketConsistencyIssueType.SEMANTIC_GOODS_CONFLICT
     assert issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
     assert issue.affected_documents == [
-        "synthetic_invoice.pdf",
         "synthetic_bill_of_materials.pdf",
+        "synthetic_invoice.pdf",
     ]
     assert issue.affected_lines == ["goods-001"]
     assert "finished good" in issue.explanation
     _assert_reviewable_issue(issue)
+
+
+@pytest.mark.asyncio
+async def test_semantic_timeout_survives_merge_when_deterministic_review_has_no_fields() -> None:
+    """A failed semantic check remains visible when the packet has no facts."""
+
+    class _TimeoutReviewer:
+        async def review(self, **kwargs: object) -> PacketConsistencyReport:
+            raise TimeoutError("synthetic timeout")
+
+    set_config(CustomsConfig(semantic_packet_reviewer_enabled=True))
+    try:
+        report = await review_packet_consistency(
+            DocumentBundle(), semantic_reviewer=_TimeoutReviewer()
+        )
+    finally:
+        reset_config()
+
+    assert report.status is PacketConsistencyStatus.NOT_CHECKED
+    assert report.check_outcomes["semantic"].status is PacketCheckStatus.NOT_CHECKED
+    assert report.check_outcomes["semantic"].reason is PacketCheckReason.FAILED
 
 
 @pytest.mark.asyncio
@@ -437,6 +461,30 @@ async def test_semantic_packet_reviewer_config_disable_skips_llm_call() -> None:
     assert report.status == PacketConsistencyStatus.NOT_CHECKED
     assert report.issues == []
     assert provider.calls == []
+    assert report.check_outcomes["semantic"].status == PacketCheckStatus.NOT_CHECKED
+    assert report.check_outcomes["semantic"].reason == PacketCheckReason.DISABLED
+
+
+@pytest.mark.asyncio
+async def test_semantic_empty_success_and_timeout_have_distinct_outcomes() -> None:
+    """Successful no-issue review differs from a semantic request failure."""
+
+    class _FailingProvider:
+        async def generate(self, **kwargs: object) -> str:
+            raise TimeoutError("synthetic timeout")
+
+    successful = await SemanticPacketReviewer(
+        llm_provider=_RecordingProvider('{"issues": []}'), enabled=True
+    ).review(bundle=_semantic_conflict_bundle())
+    failed = await SemanticPacketReviewer(
+        llm_provider=_FailingProvider(), enabled=True
+    ).review(bundle=_semantic_conflict_bundle())
+
+    assert successful.issues == []
+    assert successful.check_outcomes["semantic"].status == PacketCheckStatus.COMPLETED
+    assert failed.issues == []
+    assert failed.check_outcomes["semantic"].status == PacketCheckStatus.NOT_CHECKED
+    assert failed.check_outcomes["semantic"].reason == PacketCheckReason.FAILED
 
 
 @pytest.mark.asyncio
@@ -519,6 +567,96 @@ def test_packet_consistency_reviewer_flags_invoice_total_mismatch() -> None:
     assert issue.issue_type == PacketConsistencyIssueType.VALUE_MISMATCH
     assert issue.field_keys == ["invoice.total_amount", "goods.line.value"]
     _assert_reviewable_issue(issue)
+
+
+def test_source_linked_credit_reconciles_invoice_total_and_is_retained_for_audit() -> None:
+    """A supported credit explains the exact subtotal-to-total difference."""
+
+    from customs_assistant.batch.document_intelligence import (
+        DeclarationAmountRecord,
+        DeclarationAmountSemanticLevel,
+    )
+
+    bundle = _happy_bundle_copy()
+    first, second = bundle.declaration_facts.goods.lines
+    first.value.value = "100.00 EUR"
+    second.value.value = "200.00 EUR"
+    bundle.declaration_facts.invoice.goods_value.value = "300.00 EUR"
+    bundle.declaration_facts.invoice.total_amount.value = "281.20 EUR"
+    credit = _fact(
+        "invoice.credit_amount",
+        DeclarationFactCategory.INVOICE,
+        "18.80 EUR",
+        "synthetic_credit_note.pdf",
+    )
+    bundle.declaration_facts.invoice.amount_records.append(
+        DeclarationAmountRecord(
+            record_id="credit-note-adjustment-18-80",
+            semantic_level=DeclarationAmountSemanticLevel.ADJUSTMENT,
+            amount=credit,
+        )
+    )
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_credit_note.pdf",
+            document_type=DocumentType.CREDIT_NOTE,
+            role=DocumentRole.SUPPORTING_VALUATION,
+            confidence=0.99,
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "value_mismatch:invoice_total_vs_line_sum" not in {
+        issue.issue_id for issue in report.issues
+    }
+    reconciliation = _issue_by_id(report, "value_reconciled:invoice_total_after_credit")
+    assert reconciliation.materiality.value == "informational"
+    assert reconciliation.supporting_issue_ids == ["credit-note-adjustment-18-80"]
+    assert any(
+        source.source_document == "synthetic_credit_note.pdf"
+        for source in reconciliation.source_references
+    )
+    assert "18.80 EUR" in reconciliation.explanation
+
+
+def test_credit_without_source_evidence_does_not_waive_invoice_total_conflict() -> None:
+    """An unsupported credit amount cannot explain a goods-total difference."""
+
+    from customs_assistant.batch.document_intelligence import (
+        DeclarationAmountRecord,
+        DeclarationAmountSemanticLevel,
+    )
+
+    bundle = _happy_bundle_copy()
+    first, second = bundle.declaration_facts.goods.lines
+    first.value.value = "100.00 EUR"
+    second.value.value = "200.00 EUR"
+    bundle.declaration_facts.invoice.goods_value.value = "300.00 EUR"
+    bundle.declaration_facts.invoice.total_amount.value = "281.20 EUR"
+    unsupported_credit = _fact(
+        "invoice.credit_amount",
+        DeclarationFactCategory.INVOICE,
+        "18.80 EUR",
+        "",
+    )
+    unsupported_credit.anchors = []
+    bundle.declaration_facts.invoice.amount_records.append(
+        DeclarationAmountRecord(
+            record_id="unsupported-credit-18-80",
+            semantic_level=DeclarationAmountSemanticLevel.ADJUSTMENT,
+            amount=unsupported_credit,
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "value_mismatch:invoice_total_vs_line_sum" in {
+        issue.issue_id for issue in report.issues
+    }
+    assert "value_reconciled:invoice_total_after_credit" not in {
+        issue.issue_id for issue in report.issues
+    }
 
 
 def test_packet_consistency_reviewer_flags_invoice_vs_packing_weight_mismatch() -> None:
@@ -639,8 +777,8 @@ def test_packet_consistency_reviewer_does_not_treat_atr_context_as_product_origi
     _assert_reviewable_issue(issue)
 
 
-def test_packet_consistency_reviewer_flags_party_mismatch() -> None:
-    """Seller versus shipper disagreement creates a party review issue."""
+def test_packet_consistency_reviewer_does_not_compare_seller_with_shipper() -> None:
+    """A different transport party is not a seller conflict."""
 
     bundle = _happy_bundle_copy()
     bundle.declaration_facts.parties.shipper = _fact(
@@ -652,33 +790,45 @@ def test_packet_consistency_reviewer_flags_party_mismatch() -> None:
 
     report = PacketConsistencyReviewer().review(bundle)
 
-    assert [issue.issue_id for issue in report.issues] == ["party_mismatch:seller_vs_shipper"]
-    issue = report.issues[0]
-    assert issue.issue_type == PacketConsistencyIssueType.PARTY_MISMATCH
-    assert issue.field_keys == ["party.seller", "party.shipper"]
-    _assert_reviewable_issue(issue)
+    assert not any(issue.issue_type == PacketConsistencyIssueType.PARTY_MISMATCH for issue in report.issues)
 
 
-def test_party_legal_name_variants_do_not_create_false_mismatch() -> None:
-    """Suffixes and fuller legal names for the same party should reconcile."""
+def test_same_role_party_name_variants_do_not_create_false_mismatch() -> None:
+    """Suffixes and fuller legal names for the same role should reconcile."""
 
     bundle = _happy_bundle_copy()
     bundle.declaration_facts.parties.seller.value = "HUZUR PLASTIK SANAYI VE TICARET LIMITED SIRKETI"
-    bundle.declaration_facts.parties.shipper = _fact(
-        "party.shipper",
+    bundle.declaration_facts.alternatives.append(_fact(
+        "party.seller",
         DeclarationFactCategory.PARTY,
         "HUZUR PLASTIK LTD.",
-        "synthetic_bill_of_lading.pdf",
-    )
+        "synthetic_packing_list.pdf",
+    ))
 
     report = PacketConsistencyReviewer().review(bundle)
 
-    assert "party_mismatch:seller_vs_shipper" not in {
+    assert "party_mismatch:seller" not in {
         issue.issue_id for issue in report.issues
     }
 
 
-def test_contradictory_party_identifiers_remain_reviewable() -> None:
+def test_possible_party_alias_is_audit_only() -> None:
+    """A plausible same-role alias is retained without becoming a question."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.parties.seller.value = "ACME INTERNATIONAL LOGISTICS LTD"
+    bundle.declaration_facts.alternatives.append(_fact(
+        "party.seller", DeclarationFactCategory.PARTY, "ACME INTERNATIONAL", "synthetic_packing_list.pdf"
+    ))
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    alias = _issue_by_id(report, "party_alias:seller")
+    assert alias.severity is PacketConsistencySeverity.INFO
+    assert alias.materiality.value == "informational"
+
+
+def test_contradictory_same_role_party_identifiers_remain_reviewable() -> None:
     """Similar names must not hide contradictory explicit tax identifiers."""
 
     bundle = _happy_bundle_copy()
@@ -686,18 +836,40 @@ def test_contradictory_party_identifiers_remain_reviewable() -> None:
         "name": "HUZUR PLASTIK LTD",
         "vkn": "1234567890",
     }
-    bundle.declaration_facts.parties.shipper = _fact(
-        "party.shipper",
+    bundle.declaration_facts.alternatives.append(_fact(
+        "party.seller",
         DeclarationFactCategory.PARTY,
         {"name": "HUZUR PLASTIK", "vkn": "9999999999"},
-        "synthetic_bill_of_lading.pdf",
-    )
+        "synthetic_packing_list.pdf",
+    ))
 
     report = PacketConsistencyReviewer().review(bundle)
 
-    assert "party_mismatch:seller_vs_shipper" in {
+    assert "party_mismatch:seller" in {
         issue.issue_id for issue in report.issues
     }
+
+
+def test_same_document_same_role_party_alternative_conflict_is_reviewable() -> None:
+    """Conflicting selected/alternative identifiers in one PDF are retained."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.parties.seller.value = {
+        "name": "HUZUR PLASTIK LTD",
+        "vkn": "1234567890",
+    }
+    bundle.declaration_facts.alternatives.append(_fact(
+        "party.seller",
+        DeclarationFactCategory.PARTY,
+        {"name": "HUZUR PLASTIK LTD", "vkn": "9999999999"},
+        "synthetic_invoice.pdf",
+    ))
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    issue = _issue_by_id(report, "party_mismatch:seller")
+    evidence = " ".join(issue.evidence_snippets)
+    assert all(identifier in evidence for identifier in ("1234567890", "9999999999"))
 
 
 def test_packet_consistency_reviewer_flags_incoterm_mismatch() -> None:
@@ -724,22 +896,28 @@ def test_packet_consistency_reviewer_flags_incoterm_mismatch() -> None:
     _assert_reviewable_issue(issue)
 
 
-def test_incoterm_same_code_with_named_place_does_not_mismatch() -> None:
-    """The same Incoterm code with and without a named place reconciles."""
+def test_incoterm_same_code_with_different_contractual_places_requires_review() -> None:
+    """Equal codes do not hide a different named contractual place."""
 
     bundle = _happy_bundle_copy()
+    bundle.declaration_facts.incoterms.named_place = _fact(
+        "incoterm.named_place",
+        DeclarationFactCategory.INCOTERM,
+        "Burgas",
+        "synthetic_invoice.pdf",
+    )
     bundle.declaration_facts.alternatives.append(
         _fact(
-            "incoterm.code",
+            "incoterm.named_place",
             DeclarationFactCategory.INCOTERM,
-            "DAP Sofia",
+            "Sofia",
             "synthetic_transport_document.pdf",
         )
     )
 
     report = PacketConsistencyReviewer().review(bundle)
 
-    assert "incoterm_mismatch:delivery_terms" not in {
+    assert "incoterm_mismatch:contractual_place" in {
         issue.issue_id for issue in report.issues
     }
 
@@ -942,7 +1120,6 @@ def test_packet_consistency_reviewer_issue_ids_remain_stable() -> None:
         "value_mismatch:invoice_total_vs_line_sum",
         "weight_mismatch:gross_weight",
         "origin_mismatch:country_origin",
-        "party_mismatch:seller_vs_shipper",
     ]
     assert [
         issue.issue_id
@@ -952,6 +1129,24 @@ def test_packet_consistency_reviewer_issue_ids_remain_stable() -> None:
     for issue in first.issues:
         if issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED:
             _assert_reviewable_issue(issue)
+
+
+def test_packet_consistency_result_is_stable_when_observations_are_reordered() -> None:
+    """Reordering documents and fact observations leaves the canonical result stable."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.extend([
+        _fact("incoterm.code", DeclarationFactCategory.INCOTERM, "CIF", "synthetic_packing_list.pdf"),
+        _fact("incoterm.code", DeclarationFactCategory.INCOTERM, "DAP", "synthetic_freight_invoice.pdf"),
+        _fact("party.seller", DeclarationFactCategory.PARTY, "Different Trading Ltd", "synthetic_packing_list.pdf"),
+    ])
+    reordered = bundle.model_copy(deep=True)
+    reordered.documents.reverse()
+    reordered.declaration_facts.alternatives.reverse()
+
+    assert PacketConsistencyReviewer().review(bundle).model_dump(mode="json") == (
+        PacketConsistencyReviewer().review(reordered).model_dump(mode="json")
+    )
 
 
 class _RecordingProvider:

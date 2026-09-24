@@ -484,6 +484,20 @@ _SUPPORTED_TARGETS: dict[str, _CorrectionTarget] = {
         label="Voyage",
         missing_aliases=("transport.voyage", "voyage", "voyage number"),
     ),
+    "transport.route_from": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="route_from",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Route origin",
+        missing_aliases=("transport.route_from", "route_from"),
+    ),
+    "transport.route_to": _CorrectionTarget(
+        group_name="transport",
+        attribute_name="route_to",
+        category=DeclarationFactCategory.TRANSPORT,
+        label="Route destination",
+        missing_aliases=("transport.route_to", "route_to"),
+    ),
     "transport.port_of_loading": _CorrectionTarget(
         group_name="transport",
         attribute_name="port_of_loading",
@@ -933,6 +947,11 @@ def _apply_package_row_correction(
             correction=correction,
             source_document=source_document,
         ).model_dump(mode="python")
+        # Keep this row attached to its own evidence after a reviewer edit.
+        # The correction audit records the actor separately from document provenance.
+        anchor_fact = previous_raw if isinstance(previous_raw, DeclarationFact) else source_fact
+        if anchor_fact is not None and anchor_fact.anchors:
+            payload[attribute_name]["anchors"] = [anchor.model_dump(mode="python") for anchor in anchor_fact.anchors]
         payload["complete"] = all(
             payload.get(required) is not None
             for required in (

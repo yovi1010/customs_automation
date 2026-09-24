@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-PIPELINE_VERSION = "evidence-comparison-v2"
+PIPELINE_VERSION = "evidence-comparison-v4-reviewable-leaves"
 
 
 class ProductFact(BaseModel):

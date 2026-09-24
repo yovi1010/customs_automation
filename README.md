@@ -14,6 +14,7 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 - **Audit Trail Export**: Generate exhaustive JSON/Markdown reports of classification decisions including legal context.
 - **Origin Determination**: Preferential origin assessment with separate Chat advisory and Batch filing-readiness semantics.
 - **Customs Valuation**: Automated customs value calculation based on Incoterms (CIF, FOB, EXW, etc.) and invoice extractions.
+- **Packet Review and Editable Drafts**: Show meaningful cross-document disputes, retain field citations, and calculate provisional suggestions without requiring every declaration field first.
 - **BG415A Draft XML Export**: Generate guarded, unsigned MISV 5.07 BG415A XML drafts from reviewed batch declarations with readiness JSON and local XSD validation.
 
 ## Architecture
@@ -74,6 +75,14 @@ see [Packet Acceptance Test Matrix](docs/packet_acceptance_matrix.md) and
 [Codex Tasking Guardrails](docs/codex_tasking.md).
 
 ## Usage
+
+### Document packets
+
+Upload the packet, select its main invoice, and review document classification. The next screen presents meaningful cross-document disputes; when none remain, the flow opens Draft and starts provisional suggestions automatically. Missing fields stay editable in Draft, including after a calculation failure. Source actions open the cited document/page when provenance is available.
+
+Confirming review is a separate audited action; opening Draft or calculating suggestions does not approve the evidence. The full declaration form and unsigned work-in-progress XML use the same current reviewed/preview data. Missing or unavailable TARIC, origin, and duty results remain explicitly unresolved. After a source or declaration-date change, recalculate affected results before reviewing them again.
+
+See the [September 2026 packet workflow release summary](docs/plans/packet_workflow_release_2026-09-24.md) for configuration boundaries, implementation references, and verification limits.
 
 ### Classification & Origin
 
@@ -167,6 +176,8 @@ CUSTOMS_ECJ_MODE=local
 CUSTOMS_ECJ_PROVIDER=google
 CUSTOMS_ECJ_MODEL=gemini-2.0-flash
 ```
+
+Batch extraction also has a separate versioned profile. `CUSTOMS_EXTRACTION_PROFILE=mistral_luna_v1` pins its interpretation calls to OpenAI `gpt-6-luna`; the other registered profiles are `legacy` and `candidate_r3`. A profile without a model override uses `CUSTOMS_DOCUMENT_EXTRACTION_PROVIDER` and `CUSTOMS_DOCUMENT_EXTRACTION_MODEL`. Batch classification uses `CUSTOMS_BATCH_CLASSIFICATION_PROVIDER` and `CUSTOMS_BATCH_CLASSIFICATION_MODEL`, with global settings as fallbacks; set these explicitly if batch classification must stay on Luna independently of the global model. A global model change alone does not select the extraction profile or OCR provider. Restart workers after changing configuration. Production profile promotion remains subject to the [activation and rollback gates](docs/quality/extraction_profile_operations.md).
 
 ### DeepSeek (Low-Cost Text Models)
 

@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _offline_declarability(monkeypatch):
+    from customs_assistant.core.duty_service import TaricDutyService, DeclarabilityCheckResult, DeclarabilityStatus
+
+    async def verify(self, code, **kwargs):
+        return DeclarabilityCheckResult(code, True, DeclarabilityStatus.AVAILABLE)
+
+    monkeypatch.setattr(TaricDutyService, "check_declarable_status", verify)
+
 from customs_assistant.batch.models import (
     BatchJob,
     BatchReviewerOverrideRecord,

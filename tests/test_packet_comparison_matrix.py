@@ -86,17 +86,15 @@ def test_calculated_weight_is_not_presented_as_a_printed_row_quote() -> None:
     assert not legacy_source.excerpt
 
 
-def test_certificate_exporter_is_a_role_review_candidate_not_missing_seller() -> None:
+def test_certificate_exporter_does_not_fill_the_seller_role() -> None:
     bundle = DocumentBundle(documents=[DocumentRecord(
         filename="origin.pdf", document_type=DocumentType.CERTIFICATE_OF_ORIGIN)])
     bundle.declaration_facts.parties.exporter = _fact(
         "party.exporter", DeclarationFactCategory.PARTY, "Synthetic Export Ltd", "origin.pdf")
     field = _field(build_packet_comparison_matrix(bundle), "party.seller")
-    assert field.status is ComparisonFieldStatus.MISMATCH
-    assert field.review_reason == "party_role_confirmation"
-    assert field.sources[0].evidence_role == "party.exporter"
-    assert field.options and not field.suggested_option_id
-    assert not field.agreed_value
+    assert field.status is ComparisonFieldStatus.MISSING
+    assert not field.sources
+    assert not field.options
 
 
 def _evidence(key: str, value: str, source_document: str) -> EvidenceFact:
@@ -282,6 +280,28 @@ def test_matrix_party_name_variants_do_not_mismatch() -> None:
 
     field = _field(matrix, "party.seller")
     assert field.status == ComparisonFieldStatus.MATCH
+
+
+def test_incoterm_named_place_is_compared_separately_from_code() -> None:
+    """A contractual named place gets its own sourced comparison field."""
+
+    bundle = _happy_bundle()
+    bundle.declaration_facts.incoterms.named_place = _fact(
+        "incoterm.named_place", DeclarationFactCategory.INCOTERM, "Burgas", "synthetic_invoice.pdf"
+    )
+    bundle.declaration_facts.alternatives.append(_fact(
+        "incoterm.named_place", DeclarationFactCategory.INCOTERM, "Sofia", "synthetic_packing_list.pdf"
+    ))
+
+    consistency = PacketConsistencyReviewer().review(bundle)
+    matrix = build_packet_comparison_matrix(bundle, consistency_report=consistency)
+    code = _field(matrix, "incoterm.code")
+    place = _field(matrix, "incoterm.named_place")
+
+    assert code.status is ComparisonFieldStatus.MATCH
+    assert place.status is ComparisonFieldStatus.MISMATCH
+    assert place.issue_ids == ["incoterm_mismatch:contractual_place"]
+    assert {source.value_text for source in place.sources} == {"Burgas", "Sofia"}
 
 
 def test_matrix_missing_insurance_is_reported_not_blocking() -> None:

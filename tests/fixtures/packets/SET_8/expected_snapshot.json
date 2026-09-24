@@ -20,14 +20,7 @@
         "status": "requires_input"
       }
     ],
-    "validation": [
-      {
-        "document": "SET_8_synthetic_packet.pdf#pages=1",
-        "field_key": "package.net_weight",
-        "issue_id": "packet_consistency:single_source:package.net_weight",
-        "severity": "info"
-      }
-    ]
+    "validation": []
   },
   "canonical_readiness": {
     "dimensions": {
@@ -61,8 +54,6 @@
       "duty.decl-line-002.manual_required",
       "filing.origin.decl-line-001.0",
       "filing.origin.decl-line-002.0",
-      "packet_consistency:single_source:package.net_weight",
-      "packet_consistency:single_source:package.net_weight",
       "filing.taric_ntm.decl-line-001.0",
       "filing.taric_ntm.decl-line-002.0",
       "taric_enrichment:provisional_not_approved:decl-line-001",

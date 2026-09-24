@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +20,218 @@ from customs_assistant.batch.ocr_artifacts import (
 )
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from tests.fixtures.ocr_layout_customs_case import invoice_layout_payload
+
+
+def test_public_preview_upload_path_uses_typed_mistral_http_adapter(monkeypatch) -> None:
+    import httpx
+    from PIL import Image
+    from io import BytesIO
+
+    from customs_assistant.batch import mistral_ocr_client
+    from customs_assistant.batch import ocr as batch_ocr
+
+    payload = json.loads(
+        (Path(__file__).parent / "fixtures" / "mistral_ocr_response_sanitized.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    seen_requests: list[dict[str, object]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(json.loads(request.content))
+        return httpx.Response(200, json=payload)
+
+    original_init = mistral_ocr_client.MistralOcrClient.__init__
+
+    def init_with_mock_transport(self, api_key: str, *, timeout_seconds: float = 110.0, transport=None):
+        return original_init(
+            self,
+            api_key,
+            timeout_seconds=timeout_seconds,
+            transport=httpx.MockTransport(respond),
+        )
+
+    monkeypatch.setattr(mistral_ocr_client.MistralOcrClient, "__init__", init_with_mock_transport)
+    monkeypatch.setattr(batch_ocr, "get_settings", lambda: SimpleNamespace(mistral_api_key="test-key"))
+    image_buffer = BytesIO()
+    Image.new("RGB", (40, 30), "white").save(image_buffer, format="PNG")
+    row = {
+        "id": 99001,
+        "filename": "synthetic.png",
+        "content": image_buffer.getvalue(),
+        "mime_type": "image/png",
+    }
+    result = asyncio.run(
+        batch_app._shared_ocr_preview_result(
+            row,
+            ("test-owner", "synthetic-content-hash", batch_app._ocr_provider_config_version()),
+        )
+    )
+
+    assert result.success is True
+    assert seen_requests[0]["model"] == "mistral-ocr-latest"
+    assert seen_requests[0]["include_blocks"] is True
+    assert result.layout_artifact is not None
+    assert result.layout_artifact.pages[0].width == 1240
+    assert result.layout_artifact.provider_metadata["returned_model"] == "mistral-ocr-latest"
+
+
+def test_ocr_provider_cache_profile_includes_layout_parser_version(monkeypatch, tmp_path) -> None:
+    from customs_assistant.batch.mistral_ocr_client import MISTRAL_OCR_PROFILE_VERSION
+
+    monkeypatch.setattr(
+        batch_app,
+        "get_settings",
+        lambda: SimpleNamespace(ocr_provider_config_version="batch-preview-v3"),
+    )
+
+    assert batch_app._ocr_provider_config_version() == (
+        f"batch-preview-v3:{MISTRAL_OCR_PROFILE_VERSION}"
+    )
+    store = OcrArtifactStore(tmp_path / "ocr-layout")
+    old_artifact = canonicalize_layout_artifact(
+        OcrLayoutArtifact.model_validate(invoice_layout_payload()),
+        source_content=b"profile-changed-upload",
+        run_id="run-old-profile",
+        provider_config_version="batch-preview-v2:mistral-ocr-latest:html",
+    )
+    store.save(old_artifact)
+
+    assert (
+        store.find_by_source_sha256(
+            old_artifact.source_sha256,
+            provider_config_version=batch_app._ocr_provider_config_version(),
+        )
+        is None
+    )
+
+
+def test_upload_queue_retries_transient_mistral_http_failure_once(
+    monkeypatch, tmp_path
+) -> None:
+    """A 429 in the page adapter reaches the configured upload retry policy."""
+
+    import httpx
+    from io import BytesIO
+    from PIL import Image
+
+    from customs_assistant.batch import mistral_ocr_client
+    from customs_assistant.batch import ocr as batch_ocr
+    from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
+
+    payload = json.loads(
+        (Path(__file__).parent / "fixtures" / "mistral_ocr_response_sanitized.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    api_calls = 0
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        nonlocal api_calls
+        api_calls += 1
+        if api_calls == 1:
+            return httpx.Response(429, json={"message": "busy"})
+        return httpx.Response(200, json=payload)
+
+    original_init = mistral_ocr_client.MistralOcrClient.__init__
+
+    def init_with_retry_transport(self, api_key: str, *, timeout_seconds: float = 110.0, transport=None):
+        return original_init(
+            self,
+            api_key,
+            timeout_seconds=timeout_seconds,
+            transport=httpx.MockTransport(respond),
+        )
+
+    monkeypatch.setattr(mistral_ocr_client.MistralOcrClient, "__init__", init_with_retry_transport)
+    monkeypatch.setattr(batch_ocr, "get_settings", lambda: SimpleNamespace(mistral_api_key="test-key"))
+    monkeypatch.setattr(
+        batch_app,
+        "get_settings",
+        lambda: SimpleNamespace(ocr_provider_config_version="test-profile"),
+    )
+    artifact_store = OcrArtifactStore(tmp_path / "artifacts")
+    monkeypatch.setattr(batch_app, "_ocr_layout_artifact_store", artifact_store)
+    monkeypatch.setattr(batch_app, "_persist_ocr_artifact_reference", lambda **_kwargs: None)
+
+    async def no_triage(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(batch_app, "_triage_ocr_text_for_file", no_triage)
+    monkeypatch.setattr(batch_app, "_build_review_document_bundle", no_triage)
+    image_buffer = BytesIO()
+    Image.new("RGB", (40, 30), "white").save(image_buffer, format="PNG")
+    row = {
+        "id": 99002,
+        "filename": "retry.png",
+        "content": image_buffer.getvalue(),
+        "mime_type": "image/png",
+    }
+    content_cache_key = batch_app._ocr_content_cache_key(row, "retry-owner")
+    previous_inflight = batch_app._ocr_content_inflight.pop(content_cache_key, None)
+    previous_session = batch_app._session_file_map.get(99002)
+    was_verified = 99002 in batch_app._ocr_verified_file_ids
+
+    async def scenario() -> str:
+        queue = BoundedOcrQueue(
+            max_concurrency=1,
+            max_queue_depth=1,
+            timeout_seconds=5.0,
+            max_attempts=2,
+            retry_backoff_seconds=0.0,
+            state_callback=lambda _state: None,
+        )
+        try:
+            future = queue.submit_many(
+                [
+                    OcrQueueRequest(
+                        file_id=99002,
+                        operation=lambda: batch_app._ocr_and_triage_batch_file(
+                            row, "retry-owner"
+                        ),
+                    )
+                ]
+            )[99002]
+            return await future
+        finally:
+            await queue.shutdown()
+
+    previous_caches = {
+        cache_name: getattr(batch_app, cache_name).pop(99002, None)
+        for cache_name in (
+            "_ocr_cache",
+            "_ocr_page_text_cache",
+            "_ocr_page_result_cache",
+            "_ocr_layout_artifact_cache",
+            "_triage_cache",
+            "_document_bundle_cache",
+            "_ocr_execution_state",
+        )
+    }
+    try:
+        result = asyncio.run(scenario())
+        assert result.strip()
+        assert api_calls == 2
+        assert batch_app._ocr_cache[99002] == result
+        assert 99002 in batch_app._ocr_verified_file_ids
+        saved_artifact = batch_app._ocr_layout_artifact_cache[99002]
+        assert artifact_store.load(saved_artifact.artifact_id) == saved_artifact
+    finally:
+        for cache_name in previous_caches:
+            getattr(batch_app, cache_name).pop(99002, None)
+        batch_app._ocr_content_cache.pop(content_cache_key, None)
+        batch_app._ocr_content_inflight.pop(content_cache_key, None)
+        batch_app._ocr_cancelled_file_ids.discard(99002)
+        if not was_verified:
+            batch_app._ocr_verified_file_ids.discard(99002)
+        if previous_session is None:
+            batch_app._session_file_map.pop(99002, None)
+        else:
+            batch_app._session_file_map[99002] = previous_session
+        if previous_inflight is not None:
+            batch_app._ocr_content_inflight[content_cache_key] = previous_inflight
+        if previous_caches["_ocr_execution_state"] is not None:
+            batch_app._ocr_execution_state[99002] = previous_caches["_ocr_execution_state"]
 
 
 def _artifact() -> OcrLayoutArtifact:

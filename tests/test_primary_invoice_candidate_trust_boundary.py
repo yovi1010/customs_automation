@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -184,6 +185,13 @@ def _row_response(
 
 class _PromptProvider(BaseLLMProvider):
     """Return a complete response for each bounded prompt chunk."""
+
+    model = "gpt-6-luna"
+
+    async def generate_structured(self, prompt: str, *, response_model, system=None, **kwargs):
+        """Exercise the strict candidate wire contract with a synthetic response."""
+        raw = await self.generate(prompt, system=system, json_mode=True)
+        return SimpleNamespace(parsed=response_model.model_validate_json(raw))
 
     def __init__(self, *, uncited_field: bool = False, duplicate_second: bool = False) -> None:
         self.uncited_field = uncited_field

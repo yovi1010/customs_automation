@@ -2114,16 +2114,22 @@ class TaricDutyService:
             ]  # Check more to account for invalid ones
 
             # Parallelize validation using gather
+            semaphore = asyncio.Semaphore(4)
+
             async def validate(item):
                 code = item[0]
-                if len(code) == 10 and (
-                    await self.check_declarable_status(code, reference_date=lookup_date)
-                ).is_declarable:
+                async with semaphore:
+                    result = await self.check_declarable_status(code, reference_date=lookup_date)
+                if result.status is not DeclarabilityStatus.AVAILABLE or result.is_declarable is None:
+                    raise RuntimeError("Candidate declarability is unavailable")
+                if len(code) == 10 and result.status is DeclarabilityStatus.AVAILABLE and result.is_declarable is True:
                     return item
                 return None
 
             tasks = [validate(item) for item in candidates]
-            results = await asyncio.gather(*tasks)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            if any(isinstance(result, BaseException) for result in results):
+                raise RuntimeError("Candidate declarability is unavailable")
 
             validated = [res for res in results if res is not None]
 
@@ -2160,7 +2166,7 @@ class TaricDutyService:
 
             if len(name) == 10 and name.isdigit() and is_leaf:
                 # Check if code matches prefix (allow for different prefix lengths)
-                prefix_clean = prefix.rstrip("0")  # "3302100000" -> "330210"
+                prefix_clean = prefix if len(prefix) <= 8 else prefix.rstrip("0")
                 existing_codes = [r[0] for r in results] if results else []
                 if name.startswith(prefix_clean) and name not in existing_codes:
                     desc = description.strip().rstrip(":").strip()

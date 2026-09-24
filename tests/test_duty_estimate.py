@@ -278,6 +278,10 @@ def test_footnotes_and_customs_union_proof_cannot_be_silently_satisfied():
 
 
 def test_draft_refresh_route_saves_and_renders_the_new_snapshot(monkeypatch):
+    from unittest.mock import AsyncMock
+    from customs_assistant.core.duty_service import TaricDutyService, DeclarabilityCheckResult, DeclarabilityStatus
+    monkeypatch.setattr(TaricDutyService, "check_declarable_status", AsyncMock(
+        return_value=DeclarabilityCheckResult("3901209000", True, DeclarabilityStatus.AVAILABLE)))
     from starlette.testclient import TestClient
 
     import app.main as app_main

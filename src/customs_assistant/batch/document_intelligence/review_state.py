@@ -7,7 +7,7 @@ from decimal import Decimal
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
 from customs_assistant.batch.document_intelligence.models import (
@@ -267,6 +267,13 @@ def project_reviewed_packet_with_outcomes(
         if fact.value is not None
     }
     effective = bundle.model_copy(deep=True)
+    from customs_assistant.batch.document_intelligence.review_commands import ConfirmationReviewDecision
+    for request in effective.confirmation_requests:
+        decision = snapshot.reviewed_values.get(f"flow.confirmation.{request.confirmation_id}")
+        if decision is not None:
+            reviewed = ConfirmationReviewDecision.model_validate_json(str(decision))
+            request.status = reviewed.status
+            request.proposed_value = reviewed.value
     excluded_document_ids = excluded_document_ids_for_snapshot(snapshot)
     inclusion_gaps = _apply_document_inclusion(effective, excluded_document_ids)
     raw_values = {
@@ -920,6 +927,10 @@ def _reviewed_row(
     *,
     observation_ids: tuple[str, ...] = (),
 ) -> ReviewedGoodsRow:
+    unit_price_fact = next(
+        (fact for fact in line.supporting_facts if fact.key == "goods.unit_price"),
+        None,
+    )
     return ReviewedGoodsRow(
         line_id=line.line_id,
         description=_fact_value(line.description),
@@ -927,13 +938,12 @@ def _reviewed_row(
         unit=_fact_value(line.unit) or None,
         unit_price_unit=_line_supporting_fact_value(line, "goods.unit_price_unit"),
         unit_price=_exact_number(
-            next(
-                (fact for fact in line.supporting_facts if fact.key == "goods.unit_price"),
-                None,
-            ),
+            unit_price_fact,
             currency=_fact_value(line.currency) or None,
         ),
+        unit_price_origin=(unit_price_fact.value_origin if unit_price_fact is not None else FieldValueOrigin.MISSING),
         line_value=_exact_number(line.value, currency=_fact_value(line.currency) or None),
+        line_value_origin=(line.value.value_origin if line.value is not None else FieldValueOrigin.MISSING),
         currency=(_fact_value(line.currency) or None),
         origin_country=_fact_value(line.origin_country) or None,
         package_count=_fact_value(line.package_count) or None,

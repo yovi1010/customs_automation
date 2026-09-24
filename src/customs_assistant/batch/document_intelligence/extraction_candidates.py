@@ -7,7 +7,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Literal, TypeAlias
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator, create_model
 
 from customs_assistant.batch.document_intelligence.extraction_evidence import (
     EvidenceRegionKind,
@@ -61,16 +61,28 @@ class CandidateInvoiceRow(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     description: str = ""
-    quantity: CandidateScalar = None
+    quantity: CandidateScalar = Field(
+        default=None,
+        description="Prefer a string containing the exact printed quantity token; keep its unit separate.",
+    )
     unit: str | None = None
-    package_count: CandidateScalar = None
+    package_count: CandidateScalar = Field(
+        default=None,
+        description="Prefer a string containing the exact printed package-count token.",
+    )
     package_form: str | None = None
-    unit_price: CandidateScalar = None
+    unit_price: CandidateScalar = Field(
+        default=None,
+        description="Prefer a string containing the exact printed numeric token; keep currency and price basis separate.",
+    )
     unit_price_unit: str | None = Field(
         default=None,
         description="Explicit printed price denominator, e.g. ton in Unit Price (Ton). Never infer from arithmetic.",
     )
-    line_value: CandidateScalar = None
+    line_value: CandidateScalar = Field(
+        default=None,
+        description="Prefer a string containing the exact printed line-value token.",
+    )
     currency: str | None = None
     origin_country: str | None = None
     document_hs_code: str | None = None
@@ -125,8 +137,9 @@ class CandidateRowDisposition(BaseModel):
         if self.disposition not in {
             CandidateRowDispositionKind.CANDIDATE,
             CandidateRowDispositionKind.DUPLICATE,
+            CandidateRowDispositionKind.NON_GOODS,
         } and has_candidate:
-            raise ValueError("non-candidate dispositions cannot carry a row candidate")
+            raise ValueError("unresolved and not-found dispositions cannot carry a row candidate")
         if self.disposition == CandidateRowDispositionKind.DUPLICATE:
             if not self.duplicate_of_source_region_id:
                 raise ValueError("duplicate disposition requires its source-row reference")
@@ -181,6 +194,45 @@ class CandidateChunkResponse(BaseModel):
         if self.output_complete and self.omitted_source_region_ids:
             raise ValueError("complete output cannot declare omitted source rows")
         return self
+
+
+def candidate_response_model(
+    pack: ExtractionEvidencePack, chunk: ExtractionEvidenceChunk,
+    allowed_field_keys: set[str],
+) -> type[CandidateChunkResponse]:
+    """Constrain wire IDs and keys to this chunk before provider generation.
+
+    The ordinary response contract still validates persisted/legacy responses.
+    Numeric wire fields require printed strings so JSON floats cannot erase scale.
+    """
+    regions = [pack.region_by_id(key) for key in (*chunk.overlap_region_ids, *chunk.region_ids)]
+    observations = tuple(sorted({key for region in regions for key in region.observation_ids}))
+    row_ids = tuple(sorted(region.region_id for region in regions
+        if region.kind in {EvidenceRegionKind.TABLE_HEADER, EvidenceRegionKind.TABLE_ROW}))
+    key_type = Literal[tuple(sorted(allowed_field_keys))] if allowed_field_keys else str
+    observation_type = Literal[observations] if observations else str
+    row_type = Literal[row_ids] if row_ids else str
+    field_model = create_model("ChunkCandidateField", __base__=CandidateFieldValue,
+        key=(key_type, ...), observation_ids=(tuple[observation_type, ...], ()))
+    excerpts = tuple(dict.fromkeys(region.text[:500] for region in regions if region.region_id in row_ids))
+    excerpt_type = Literal[excerpts] if excerpts else str
+    row_values = create_model("ChunkInvoiceRow", __base__=CandidateInvoiceRow,
+        source_excerpt=(excerpt_type, ...),
+        **{name: (str | None, Field(default=None, description="Exact printed numeric token as a string; null if absent."))
+           for name in ("quantity", "unit_price", "line_value", "package_count")})
+    row_model = create_model("ChunkRowDisposition", __base__=CandidateRowDisposition,
+        source_region_id=(row_type, ...),
+        observation_ids=(tuple[observation_type, ...], Field(min_length=1,
+            validation_alias=AliasChoices("source_observation_ids", "observation_ids"))),
+        candidate=(row_values | None, None),
+        duplicate_of_source_region_id=(row_type | None, None))
+    return create_model("InventoryBoundCandidateResponse", __base__=CandidateChunkResponse,
+        chunk_id=(Literal[chunk.chunk_id], chunk.chunk_id),
+        fields=(tuple[field_model, ...], ()), totals=(tuple[field_model, ...], ()),
+        alternatives=(tuple[field_model, ...], ()), not_found_keys=(tuple[key_type, ...], ()),
+        row_dispositions=(tuple[row_model, ...], Field(default=(),
+            validation_alias=AliasChoices("row_responses", "row_dispositions"))),
+        omitted_source_region_ids=(tuple[row_type, ...], ()))
 
 
 class CandidateChunkValidation(BaseModel):

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from customs_assistant.core.quantity_basis import priced_quantity, printed_price_unit
+from customs_assistant.core.measurement_units import canonical_unit
 
 import hashlib
 import json
@@ -23,6 +24,7 @@ from uuid import uuid4
 from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
     build_coverage_neutral_invoice_extraction,
     canonicalize_invoice_coverage_replay_candidates,
+    exclude_proven_non_goods_candidates,
     filter_recomputable_invoice_coverage_gaps,
     fuse_invoice_line_candidates,
     invoice_line_candidate_replay_key,
@@ -33,6 +35,7 @@ from customs_assistant.batch.document_intelligence.extraction_candidates import 
     CANDIDATE_RESPONSE_VERSION,
     CandidateChunkResponse,
     CandidateFieldValue,
+    candidate_response_model,
     CandidateInvoiceRow,
     CandidateRowDisposition,
     CandidateRowDispositionKind,
@@ -136,7 +139,7 @@ from customs_assistant.core.extraction_profiles import (
     ExtractionDeploymentProfile,
 )
 from customs_assistant.core.lineage import compute_decision_id
-from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_document_extraction_provider
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.log_safety import (
     log_trusted_safe_payload,
@@ -601,6 +604,8 @@ class _ExtractionTraceBuilder:
         self.model_id: str | None = None
         self.events: list[ExtractionStageEvent] = []
         self.issue_codes: list[str] = []
+        self.unchecked_evidence_chunk_indexes: list[int] = []
+        self.unresolved_evidence_field_conflicts: dict[str, list[int]] = {}
         self.first_failing_stage: ExtractionStage | None = None
         self.failure_error_class: str | None = None
         self.repair_attempt_count = 0
@@ -698,6 +703,8 @@ class _ExtractionTraceBuilder:
             first_failing_stage=self.first_failing_stage,
             events=self.events,
             issue_codes=self.issue_codes,
+            unchecked_evidence_chunk_indexes=self.unchecked_evidence_chunk_indexes,
+            unresolved_evidence_field_conflicts=self.unresolved_evidence_field_conflicts,
             total_latency_ms=max(0, int((perf_counter() - self._started_clock) * 1000)),
             repair_attempt_count=self.repair_attempt_count,
             failure_error_class=self.failure_error_class,
@@ -1092,11 +1099,56 @@ class SourceAnchorMatcher:
         match = _AMOUNT_TOKEN_RE.search(value or "")
         if not match:
             return None
-        normalized = _normalize_amount_token(match.group(0))
+        token = match.group(0).strip()
+        # Whitespace is a thousands separator only when every grouped block
+        # has exactly three digits. Otherwise a broad OCR amount regex can
+        # silently join adjacent quantity/package values (for example 12 34).
+        if re.search(r"\d\s+\d", token):
+            groups = re.split(r"\s+", token)
+            if len(groups) > 1:
+                integer_groups = [group.split(",", 1)[0].split(".", 1)[0] for group in groups]
+                if not (1 <= len(integer_groups[0].lstrip("+-")) <= 3) or any(
+                    len(group) != 3 for group in integer_groups[1:]
+                ):
+                    return None
+        normalized = _normalize_amount_token(token)
         try:
             return Decimal(normalized)
         except InvalidOperation:
             return None
+
+
+def _merge_chunk_extraction_responses(responses: list[str]) -> str:
+    """Merge chunk responses in source order, preserving distinct evidence items."""
+
+    if len(responses) == 1:
+        return responses[0]
+    merged = json.loads(responses[0])
+    if not isinstance(merged, dict):
+        raise ValueError("chunk extraction response must be a JSON object")
+    for raw in responses[1:]:
+        current = json.loads(raw)
+        if not isinstance(current, dict):
+            raise ValueError("chunk extraction response must be a JSON object")
+        for key in ("fields", "line_items", "totals", "alternatives", "not_found_keys", "source_notes"):
+            values = current.get(key)
+            if not isinstance(values, list):
+                continue
+            destination = merged.setdefault(key, [])
+            if not isinstance(destination, list):
+                raise ValueError("chunk extraction response list field has invalid shape")
+            seen = {json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")) for item in destination}
+            for item in values:
+                identity = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if identity not in seen:
+                    destination.append(item)
+                    seen.add(identity)
+        if current.get("confidence") is not None:
+            try:
+                merged["confidence"] = min(float(merged.get("confidence", 1.0)), float(current["confidence"]))
+            except (TypeError, ValueError):
+                pass
+    return json.dumps(merged, ensure_ascii=False, sort_keys=True)
 
 
 class DocumentObjectExtractionAgent:
@@ -2183,6 +2235,8 @@ class DocumentObjectExtractionAgent:
         document_type_locked: bool = False,
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
+        source_image_base64: str | None = None,
+        source_image_page_number: int | None = None,
         user_primary_filename: str = "",
     ) -> DocumentBundle:
         """Run the authoritative profile and an optional isolated shadow."""
@@ -2198,6 +2252,8 @@ class DocumentObjectExtractionAgent:
             document_type_locked=document_type_locked,
             language=language,
             layout_artifact=layout_artifact,
+            source_image_base64=source_image_base64,
+            source_image_page_number=source_image_page_number,
             user_primary_filename=primary_name,
         )
         self._pin_user_primary_bundle(active_bundle, user_primary_filename=primary_name)
@@ -2230,6 +2286,7 @@ class DocumentObjectExtractionAgent:
                 document_type_locked=document_type_locked,
                 language=language,
                 layout_artifact=layout_artifact,
+                source_image_base64=source_image_base64,
                 user_primary_filename=primary_name,
             )
 
@@ -2276,6 +2333,8 @@ class DocumentObjectExtractionAgent:
         document_type_locked: bool = False,
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
+        source_image_base64: str | None = None,
+        source_image_page_number: int | None = None,
         user_primary_filename: str = "",
     ) -> DocumentBundle:
         """Return a bundle enriched with validated schema-normalized fields.
@@ -2362,7 +2421,7 @@ class DocumentObjectExtractionAgent:
                 trace_builder,
                 ExtractionRunStatus.NOT_CHECKED,
             )
-        if not ocr_text.strip():
+        if not ocr_text.strip() and not source_image_base64:
             trace_builder.add_event(
                 stage=ExtractionStage.ELIGIBILITY,
                 status=ExtractionRunStatus.BLOCKED,
@@ -2391,6 +2450,8 @@ class DocumentObjectExtractionAgent:
                 schema=schema,
                 language=language,
                 layout_artifact=layout_artifact,
+                source_image_base64=source_image_base64,
+                source_image_page_number=source_image_page_number,
                 trace_builder=trace_builder,
                 eligibility_started=eligibility_started,
                 document_type_locked=document_type_locked,
@@ -2613,6 +2674,8 @@ class DocumentObjectExtractionAgent:
         schema: DocumentReviewSchema,
         language: str | None,
         layout_artifact: OcrLayoutArtifact | None,
+        source_image_base64: str | None,
+        source_image_page_number: int | None,
         trace_builder: _ExtractionTraceBuilder,
         eligibility_started: tuple[datetime, float],
         document_type_locked: bool = False,
@@ -2646,7 +2709,12 @@ class DocumentObjectExtractionAgent:
                 "deterministic_fields": len(draft_fields_from_bundle(schema_base, schema)),
             },
         )
-        prompt_input = ocr_text[: self.max_chars]
+        prompt_input = ocr_text or (
+            "[photo-only page; original source image attached]"
+            if source_image_base64
+            else ""
+        )
+        editor_evidence_chunks: list[str] | None = None
         evidence_started = trace_builder.start_event()
         try:
             if layout_artifact is not None:
@@ -2662,23 +2730,35 @@ class DocumentObjectExtractionAgent:
                     max_chars_per_chunk=self.max_chars,
                     segment_id=trace_builder.segment_id,
                 )
+                editor_evidence_chunks = [
+                    render_evidence_chunk_prompt(evidence_pack, chunk)
+                    for chunk in evidence_pack.chunks
+                ]
                 prompt_input, join_truncated = join_evidence_chunk_prompts(
                     evidence_pack,
                     max_chars=self.max_chars,
                 )
-                trace_builder.truncated = evidence_pack.truncated or join_truncated
+                trace_builder.truncated = evidence_pack.truncated
                 if join_truncated and len(ocr_text) <= self.max_chars:
                     # Layout metadata can exceed the budget even for a short
                     # certificate. Keep every printed field available to the
                     # editor; span validation still uses the original text.
                     prompt_input = ocr_text
                 evidence_issues = list(evidence_pack.issue_codes)
-                if join_truncated and "input_truncated" not in evidence_issues:
-                    evidence_issues.append("input_truncated")
+                if source_image_base64 and "source_image_recovery_attempted" not in evidence_issues:
+                    evidence_issues.append("source_image_recovery_attempted")
+                # The editor receives every ordered chunk below; joined text is
+                # used only as a bounded legacy preview, not as the extraction input.
                 if trace_builder.truncated and "input_truncated" not in evidence_issues:
                     evidence_issues.append("input_truncated")
             else:
-                evidence_issues = ["input_truncated"] if trace_builder.truncated else []
+                # The editor splits raw OCR text losslessly. Oversize input is
+                # covered below and is not itself truncation; any invalid later
+                # chunk response is reported as evidence_chunk_unchecked.
+                trace_builder.truncated = False
+                evidence_issues = []
+                if source_image_base64:
+                    evidence_issues.append("source_image_recovery_attempted")
             evidence_status = (
                 ExtractionRunStatus.NEEDS_REVIEW
                 if evidence_issues
@@ -2713,13 +2793,14 @@ class DocumentObjectExtractionAgent:
                 ExtractionRunStatus.FAILED,
             )
 
-        provider = self._llm_provider or get_llm_provider()
+        provider = self._llm_provider or get_document_extraction_provider(self.deployment_profile)
         trace_builder.set_provider(provider)
         editor = DocumentExtractionEditor(
             provider,
             max_chars=self.max_chars,
         )
         t0 = schema.document_type
+        editor_type_locked = document_type_locked or t0 is DocumentType.UNKNOWN
         draft0 = draft_fields_from_bundle(schema_base, schema)
         classification_started = trace_builder.start_event()
         try:
@@ -2730,8 +2811,10 @@ class DocumentObjectExtractionAgent:
                 draft=draft0,
                 deterministic_type=t0,
                 language=language,
-                type_locked=document_type_locked,
+                type_locked=editor_type_locked,
                 provider=provider,
+                evidence_chunks=editor_evidence_chunks,
+                source_image_base64=source_image_base64,
             )
         except Exception as exc:
             trace_builder.add_event(
@@ -2763,7 +2846,7 @@ class DocumentObjectExtractionAgent:
                 ExtractionRunStatus.FAILED,
             )
 
-        if document_type_locked:
+        if editor_type_locked:
             response.classification = response.classification.model_copy(
                 update={
                     "document_type": t0,
@@ -2842,6 +2925,8 @@ class DocumentObjectExtractionAgent:
                     language=language,
                     type_locked=True,
                     provider=provider,
+                    evidence_chunks=editor_evidence_chunks,
+                    source_image_base64=source_image_base64,
                 )
             except Exception as exc:
                 trace_builder.add_event(
@@ -2891,13 +2976,40 @@ class DocumentObjectExtractionAgent:
             source_type=source_type,
             markdown=ocr_text,
         )
+        trace_builder.unchecked_evidence_chunk_indexes = list(
+            response.unprocessed_chunk_indexes
+        )
+        known_field_keys = {field.key for field in active_schema.fields}
+        trace_builder.unresolved_evidence_field_conflicts = {
+            key: list(indexes)
+            for key, indexes in response.unresolved_field_conflicts.items()
+            if key in known_field_keys
+        }
+        if source_image_base64:
+            self._preserve_unverified_visual_candidates(
+                enriched_bundle,
+                response.visual_candidate_fields,
+                schema=active_schema,
+                filename=filename,
+                source_type=source_type,
+                source_page_number=source_image_page_number,
+                ocr_text=ocr_text,
+            )
         field_status = ExtractionRunStatus.COMPLETE
         field_codes = ["field_edit_completed"]
         if any(item.action == "rejected" for item in applied):
             field_codes.append("field_edit_rejected")
+        if response.unprocessed_chunk_indexes:
+            field_codes.append("evidence_chunk_unchecked")
+        if trace_builder.unresolved_evidence_field_conflicts:
+            field_codes.append("evidence_chunk_conflict")
         trace_builder.add_event(
             stage=ExtractionStage.FIELD_EDIT,
-            status=field_status,
+            status=(
+                ExtractionRunStatus.NEEDS_REVIEW
+                if response.unprocessed_chunk_indexes or trace_builder.unresolved_evidence_field_conflicts
+                else field_status
+            ),
             reason_codes=field_codes,
             started=edit_started,
             candidate_counts={
@@ -2905,6 +3017,12 @@ class DocumentObjectExtractionAgent:
                 "rejected_fields": rejected,
                 "deterministic_fields": len(active_draft),
             },
+            issue_codes=(
+                [
+                    *(["evidence_chunk_unchecked"] if response.unprocessed_chunk_indexes else []),
+                    *(["evidence_chunk_conflict"] if trace_builder.unresolved_evidence_field_conflicts else []),
+                ]
+            ),
         )
         promotion_started = trace_builder.start_event()
         trace_builder.add_event(
@@ -2918,6 +3036,8 @@ class DocumentObjectExtractionAgent:
             },
         )
         terminal = ExtractionRunStatus.COMPLETE
+        if response.unprocessed_chunk_indexes or trace_builder.unresolved_evidence_field_conflicts:
+            terminal = ExtractionRunStatus.NEEDS_REVIEW
         if trace_builder.truncated:
             terminal = ExtractionRunStatus.NEEDS_REVIEW
             self._append_truncated_extraction_signal(enriched_bundle)
@@ -2934,6 +3054,83 @@ class DocumentObjectExtractionAgent:
             schema=active_schema,
             language=language,
         )
+
+    def _preserve_unverified_visual_candidates(
+        self,
+        bundle: DocumentBundle,
+        candidates: list[object],
+        *,
+        schema: DocumentReviewSchema,
+        filename: str,
+        source_type: str,
+        source_page_number: int | None,
+        ocr_text: str,
+    ) -> None:
+        """Keep image-only editor proposals as unchecked, page-anchored candidates."""
+
+        field_specs = {field.key: field for field in schema.fields}
+        for candidate in candidates:
+            key = str(getattr(candidate, "key", ""))
+            value = str(getattr(candidate, "value", "") or "").strip()
+            excerpt = str(getattr(candidate, "source_excerpt", "") or "").strip()
+            verdict = str(getattr(getattr(candidate, "verdict", None), "value", ""))
+            spec = field_specs.get(key)
+            if (
+                verdict != "replace"
+                or not value
+                or spec is None
+                or self._excerpt_matches(ocr_text, value)
+            ):
+                continue
+            provenance = EvidenceProvenance(
+                source_document=filename,
+                source_type="original_source_image_candidate",
+                field_path=key,
+                excerpt=excerpt[:240],
+                page_number=source_page_number,
+                source_region="full_page_visual_review",
+                confidence=min(float(getattr(candidate, "confidence", 0.0) or 0.0), 0.5),
+            )
+            value_record = SchemaFieldValue(
+                key=key,
+                value=value,
+                source_excerpt=excerpt[:500],
+                confidence=provenance.confidence,
+                source_provenance=[provenance],
+                verification_status=FieldVerificationVerdict.NOT_CHECKED,
+            )
+            fact = self._fact_from_schema_value(
+                value_record,
+                spec=spec,
+                filename=filename,
+                source_type=source_type,
+                confidence=provenance.confidence,
+                selected=False,
+            )
+            fact = fact.model_copy(update={
+                "anchors": [
+                    anchor.model_copy(update={
+                        "source_type": "original_source_image_candidate",
+                        "page_number": source_page_number,
+                        "source_region": "full_page_visual_review",
+                    })
+                    for anchor in fact.anchors
+                ],
+                "requires_confirmation": True,
+                "verification_status": FieldVerificationVerdict.NOT_CHECKED,
+                "notes": "Unverified source-image candidate; requires explicit visual reviewer confirmation.",
+            })
+            if not any(
+                existing.key == fact.key
+                and existing.value == fact.value
+                and any(
+                    anchor.source_type == "original_source_image_candidate"
+                    and anchor.page_number == source_page_number
+                    for anchor in existing.anchors
+                )
+                for existing in bundle.declaration_facts.alternatives
+            ):
+                bundle.declaration_facts.alternatives.append(fact)
 
     @staticmethod
     def _classification_reason_codes(
@@ -3060,6 +3257,7 @@ class DocumentObjectExtractionAgent:
             self._clear_selected_fact(output, item.key, filename=filename)
             if self._has_selected_fact(output, item.key):
                 continue
+            self._strip_matching_alternatives(output, item.key, filename=filename)
             value = SchemaFieldValue(
                 key=item.key,
                 value=item.value,
@@ -3074,7 +3272,6 @@ class DocumentObjectExtractionAgent:
                 source_type=source_type,
                 confidence=0.72,
             )
-            self._strip_matching_alternatives(output, item.key, filename=filename)
         return output
 
     def _strip_matching_alternatives(
@@ -3302,7 +3499,7 @@ class DocumentObjectExtractionAgent:
                 issue_codes=["repair_scope_too_large"],
             )
             return bundle
-        provider = self._llm_provider or get_llm_provider()
+        provider = self._llm_provider or get_document_extraction_provider(self.deployment_profile)
         trace_builder.repair_attempt_count = 1
         repair_started = trace_builder.start_event()
         input_tokens = self._estimated_token_count(prompt)
@@ -3663,6 +3860,8 @@ class DocumentObjectExtractionAgent:
                 and trace.segment_id == segment_id
                 and trace.schema_document_type == schema.document_type
                 and trace.extractor_version == DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION
+                and trace.extraction_profile_version
+                == self.deployment_profile.version
             ),
             None,
         )
@@ -3711,7 +3910,11 @@ class DocumentObjectExtractionAgent:
         """
 
         output = bundle.model_copy(deep=True)
-        covered = {(trace.document_id, trace.segment_id) for trace in output.extraction_run_traces}
+        covered = {
+            (trace.document_id, trace.segment_id)
+            for trace in output.extraction_run_traces
+            if trace.extraction_profile_version == self.deployment_profile.version
+        }
         for document in output.documents:
             schema = get_review_schema(document.document_type)
             builder = self._new_trace_builder(
@@ -3763,6 +3966,8 @@ class DocumentObjectExtractionAgent:
         )
         for trace in bundle.extraction_run_traces:
             if (trace.document_id, trace.segment_id) != (builder.document_id, builder.segment_id):
+                continue
+            if trace.extraction_profile_version != self.deployment_profile.version:
                 continue
             if trace.terminal_status != ExtractionRunStatus.NOT_CHECKED:
                 return True
@@ -4385,7 +4590,7 @@ class DocumentObjectExtractionAgent:
         if not self.verify_material_fields:
             return output_bundle
         candidates = self._material_verification_candidates(
-            candidate_bundle,
+            output_bundle,
             schema=schema,
             ocr_text=ocr_text,
             filename=filename,
@@ -4393,11 +4598,12 @@ class DocumentObjectExtractionAgent:
         if not candidates:
             return output_bundle
 
+        verifier_provider = self._llm_provider or get_document_extraction_provider(self.deployment_profile)
         verifier = self._material_field_verifier or MaterialFieldVerifier(
-            llm_provider=self._llm_provider,
+            llm_provider=verifier_provider,
         )
         document_id = next(
-            (document.document_id for document in candidate_bundle.documents if document.document_id),
+            (document.document_id for document in output_bundle.documents if document.document_id),
             "",
         )
         try:
@@ -4617,6 +4823,7 @@ class DocumentObjectExtractionAgent:
             confidence=candidate.confidence,
             source_provenance=provenance,
             unit_price_origin=candidate.unit_price_origin,
+            line_value_origin=candidate.line_value_origin,
             verification_status=candidate.verification_status,
             requires_confirmation=candidate.requires_confirmation,
             source_line_index=line_index,
@@ -5104,7 +5311,7 @@ class DocumentObjectExtractionAgent:
         """
 
         review_schema = schema or get_review_schema(None)
-        provider = self._llm_provider or get_llm_provider()
+        provider = self._llm_provider or get_document_extraction_provider(self.deployment_profile)
         if _trace_builder is not None:
             _trace_builder.set_provider(provider)
         evidence_started = _trace_builder.start_event() if _trace_builder is not None else None
@@ -5113,6 +5320,7 @@ class DocumentObjectExtractionAgent:
             layout_artifact is not None
             and review_schema.document_type == DocumentType.COMMERCIAL_INVOICE
             and review_schema.line_item_columns
+            and self._provider_supports_strict_candidate_layout(provider)
         )
         try:
             prompt_input = ocr_text[: self.max_chars]
@@ -5143,22 +5351,27 @@ class DocumentObjectExtractionAgent:
                         max_chars=self.max_chars,
                     )
                     if _trace_builder is not None:
-                        _trace_builder.truncated = (
-                            evidence_pack.truncated or join_truncated
-                        )
+                        _trace_builder.truncated = evidence_pack.truncated
                 elif _trace_builder is not None:
                     _trace_builder.truncated = evidence_pack.truncated
-            prompt = (
-                ""
-                if use_candidate_layout
-                else self._prompt(
+            evidence_prompts = (
+                [
+                    render_evidence_chunk_prompt(evidence_pack, chunk)
+                    for chunk in evidence_pack.chunks
+                ]
+                if evidence_pack is not None and not use_candidate_layout
+                else []
+            )
+            prompts = [
+                self._prompt(
                     filename=filename,
-                    ocr_text=prompt_input,
+                    ocr_text=evidence_text,
                     schema=review_schema,
                     base_bundle=base_bundle,
                     language=language,
                 )
-            )
+                for evidence_text in (evidence_prompts or [prompt_input])
+            ]
         except Exception as exc:
             if _trace_builder is not None and evidence_started is not None:
                 _trace_builder.add_event(
@@ -5208,13 +5421,17 @@ class DocumentObjectExtractionAgent:
         language_instruction = prompt_response_instruction(language)
         generation_started = _trace_builder.start_event() if _trace_builder is not None else None
         try:
-            raw = await provider.generate(
-                prompt=prompt,
-                system=f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n{language_instruction}",
-                temperature=0.0,
-                max_tokens=3000,
-                json_mode=True,
-            )
+            chunk_responses = [
+                await provider.generate(
+                    prompt=chunk_prompt,
+                    system=f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n{language_instruction}",
+                    temperature=0.0,
+                    max_tokens=3000,
+                    json_mode=True,
+                )
+                for chunk_prompt in prompts
+            ]
+            raw = _merge_chunk_extraction_responses(chunk_responses)
         except Exception as exc:
             if _trace_builder is not None and generation_started is not None:
                 _trace_builder.add_event(
@@ -5475,6 +5692,10 @@ class DocumentObjectExtractionAgent:
                             ),
                         )
                     )
+                strategy_batches = exclude_proven_non_goods_candidates(
+                    strategy_batches,
+                    schema_extraction.row_inventory,
+                )
                 fusion = fuse_invoice_line_candidates(
                     strategy_batches,
                     document_id=(
@@ -6134,8 +6355,9 @@ class DocumentObjectExtractionAgent:
                 language=language,
             )
             try:
-                raw = await provider.generate(
+                structured_response = await provider.generate_structured(
                     prompt=prompt,
+                    response_model=candidate_response_model(evidence_pack, chunk, allowed_field_keys),
                     system=(
                         f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n"
                         "This is a non-authoritative exhaustive candidate pass. "
@@ -6143,14 +6365,14 @@ class DocumentObjectExtractionAgent:
                         "the supplied source observation IDs.\n\n"
                         f"{language_instruction}"
                     ),
-                    temperature=0.0,
-                    max_tokens=4000,
-                    json_mode=True,
+                    max_tokens=8000,
+                    reasoning_effort="low",
                 )
             except Exception:
                 provider_failures += 1
                 issue_codes.append("candidate_provider_failed")
                 continue
+            raw = structured_response.parsed.model_dump_json()
             raw_bytes = raw.encode("utf-8")
             response_hasher.update(len(raw_bytes).to_bytes(8, "big"))
             response_hasher.update(raw_bytes)
@@ -6341,7 +6563,10 @@ disposition (candidate, non_goods, duplicate, unresolved, or not_found), and a
 stable reason_code. Candidate rows may contain only the allowed candidate keys
 plus not_found_keys, source_excerpt, and confidence. Numeric tokens must be
 returned as strings. Similar descriptions remain separate when their source
-region IDs differ. Never infer a tariff code that is not printed.
+region IDs differ. Copy the entire source row text verbatim into source_excerpt.
+Never translate field values, descriptions, labels, units, or excerpts; preserve
+the source language regardless of the UI language. Only explanatory notes may
+use the requested UI language. Never infer a tariff code that is not printed.
 Language instruction: {prompt_response_instruction(language)}
 File label: {filename}
 
@@ -6601,6 +6826,16 @@ Language instruction: {language_instruction}
             for note in field_notes
             if note.startswith("candidate_field_source_unmatched:")
         )
+        issues.extend(
+            "candidate_field_role_unsupported"
+            for note in field_notes
+            if note.startswith("candidate_field_role_unsupported:")
+        )
+        issues.extend(
+            "candidate_field_value_unsupported"
+            for note in field_notes
+            if note.startswith("candidate_field_value_unsupported:")
+        )
         line_items: list[SchemaLineItem] = []
         row_inventory: list[ExtractionRowInventoryItem] = []
         for sequence, region in enumerate(candidate_row_regions(evidence_pack), 1):
@@ -6619,37 +6854,89 @@ Language instruction: {language_instruction}
                 )
                 continue
             reason_code = disposition.reason_code or "source_row_candidate"
+            model_disposition_code = (
+                f"candidate_disposition_{disposition.disposition.value}"
+            )
             if disposition.disposition in {
                 CandidateRowDispositionKind.CANDIDATE,
                 CandidateRowDispositionKind.DUPLICATE,
             }:
                 assert disposition.candidate is not None
+                if not self._candidate_excerpt_supported(
+                    disposition.candidate.source_excerpt,
+                    region.text,
+                ):
+                    issues.append("candidate_row_source_unmatched")
+                    row_inventory.append(
+                        ExtractionRowInventoryItem(
+                            source_row_id=region.source_row_id or region.region_id,
+                            source_sequence=sequence,
+                            source_observation_ids=source_observation_ids,
+                            disposition="unresolved",
+                            reason_codes=[reason_code, model_disposition_code, "candidate_row_source_unmatched"],
+                        )
+                    )
+                    continue
+                unsupported_values = self._unsupported_candidate_row_values(
+                    disposition.candidate,
+                    region=region,
+                    evidence_pack=evidence_pack,
+                )
+                if unsupported_values:
+                    issues.append("candidate_row_value_unsupported")
+                candidate = self._candidate_row_without_unsupported_values(
+                    disposition.candidate,
+                    unsupported_values,
+                )
                 duplicate_unproven = (
                     disposition.disposition
                     == CandidateRowDispositionKind.DUPLICATE
                 )
-                if duplicate_unproven:
-                    issues.append("duplicate_identity_unproven")
-                line_item = self._schema_line_from_candidate_row(
-                    disposition.candidate,
+                basis_conflict = self._candidate_row_basis_conflicts(
+                    candidate=disposition.candidate,
                     region=region,
                     evidence_pack=evidence_pack,
-                    filename=filename,
-                    segment_id=segment_id,
                 )
-                line_items.append(line_item)
+                if duplicate_unproven:
+                    issues.append("duplicate_identity_unproven")
+                if basis_conflict:
+                    issues.append("candidate_price_basis_conflict")
+                line_item = None
+                if candidate.description:
+                    line_item = self._schema_line_from_candidate_row(
+                        candidate,
+                        region=region,
+                        evidence_pack=evidence_pack,
+                        filename=filename,
+                        segment_id=segment_id,
+                    )
+                    line_items.append(line_item)
+                critical_unsupported = bool(
+                    set(unsupported_values)
+                    & {"description", "quantity", "unit_price", "line_value", "unit_price_unit"}
+                )
+                row_reason_codes = [reason_code, model_disposition_code]
+                if duplicate_unproven:
+                    row_reason_codes.append("duplicate_identity_unproven")
+                if basis_conflict:
+                    row_reason_codes.append("candidate_price_basis_conflict")
+                if unsupported_values:
+                    row_reason_codes.append("candidate_row_value_unsupported")
+                    row_reason_codes.extend(f"unsupported_{key}" for key in unsupported_values)
                 row_inventory.append(
                     ExtractionRowInventoryItem(
                         source_row_id=region.source_row_id or region.region_id,
                         source_sequence=sequence,
-                        candidate_ids=[line_item.candidate_id],
-                        source_observation_ids=line_item.observation_ids,
-                        disposition="accepted",
-                        reason_codes=(
-                            [reason_code, "duplicate_identity_unproven"]
-                            if duplicate_unproven
-                            else [reason_code]
+                        candidate_ids=[line_item.candidate_id] if line_item is not None else [],
+                        source_observation_ids=(
+                            line_item.observation_ids if line_item is not None else source_observation_ids
                         ),
+                        disposition=(
+                            "unresolved"
+                            if duplicate_unproven or basis_conflict or critical_unsupported or line_item is None
+                            else "accepted"
+                        ),
+                        reason_codes=row_reason_codes,
                     )
                 )
                 continue
@@ -6659,22 +6946,75 @@ Language instruction: {language_instruction}
                 )
                 if proven_reason is not None:
                     persisted_disposition = "excluded"
-                    reason_codes = [proven_reason]
+                    reason_codes = [proven_reason, model_disposition_code]
+                    row_candidate_ids = []
                 else:
                     persisted_disposition = "unresolved"
                     reason_codes = [
                         reason_code,
+                        model_disposition_code,
                         "source_row_exclusion_unproven",
                     ]
                     issues.append("source_row_exclusion_unproven")
+                    if disposition.candidate is not None:
+                        # Keep a model-supported row available for review when
+                        # its role cannot be proven from the source text.
+                        if not self._candidate_excerpt_supported(
+                            disposition.candidate.source_excerpt,
+                            region.text,
+                        ):
+                            issues.append("candidate_row_source_unmatched")
+                            reason_codes.append("candidate_row_source_unmatched")
+                            row_candidate_ids = []
+                        else:
+                            unsupported_values = self._unsupported_candidate_row_values(
+                                disposition.candidate,
+                                region=region,
+                                evidence_pack=evidence_pack,
+                            )
+                            if unsupported_values:
+                                issues.append("candidate_row_value_unsupported")
+                                reason_codes.append("candidate_row_value_unsupported")
+                                reason_codes.extend(
+                                    f"unsupported_{key}" for key in unsupported_values
+                                )
+                            candidate = self._candidate_row_without_unsupported_values(
+                                disposition.candidate,
+                                unsupported_values,
+                            )
+                            if candidate.description:
+                                basis_conflict = self._candidate_row_basis_conflicts(
+                                    candidate=disposition.candidate,
+                                    region=region,
+                                    evidence_pack=evidence_pack,
+                                )
+                                if basis_conflict:
+                                    issues.append("candidate_price_basis_conflict")
+                                    reason_codes.append("candidate_price_basis_conflict")
+                                line_item = self._schema_line_from_candidate_row(
+                                    candidate,
+                                    region=region,
+                                    evidence_pack=evidence_pack,
+                                    filename=filename,
+                                    segment_id=segment_id,
+                                )
+                                line_items.append(line_item)
+                                row_candidate_ids = [line_item.candidate_id]
+                                source_observation_ids = line_item.observation_ids
+                            else:
+                                row_candidate_ids = []
+                    else:
+                        row_candidate_ids = []
             else:
                 persisted_disposition = "unresolved"
-                reason_codes = [reason_code]
+                reason_codes = [reason_code, model_disposition_code]
                 issues.append(reason_code)
+                row_candidate_ids = []
             row_inventory.append(
                 ExtractionRowInventoryItem(
                     source_row_id=region.source_row_id or region.region_id,
                     source_sequence=sequence,
+                    candidate_ids=row_candidate_ids,
                     source_observation_ids=source_observation_ids,
                     disposition=persisted_disposition,
                     reason_codes=reason_codes,
@@ -6747,6 +7087,13 @@ Language instruction: {language_instruction}
             "tax",
             "tax amount",
         }
+        credit_labels = {
+            "credit",
+            "credit note",
+            "credit adjustment",
+            "credit amount",
+            "discount",
+        }
         normalized_label = description.strip(" :-=")
         if normalized_label in subtotal_labels | total_labels:
             return (
@@ -6754,6 +7101,8 @@ Language instruction: {language_instruction}
                 if normalized_label in subtotal_labels
                 else "total_row"
             )
+        if normalized_label in credit_labels:
+            return "credit_row"
         if re.match(
             r"^(?:packaging|packing|package)\s+"
             r"(?:note|notes|remark|remarks|information)\s*:",
@@ -6808,6 +7157,15 @@ Language instruction: {language_instruction}
                 distinct.append((candidate, kind))
             converted: list[tuple[SchemaFieldValue, str, CandidateFieldValue]] = []
             for candidate, kind in distinct:
+                if not self._candidate_field_role_supported(
+                    candidate.key,
+                    candidate.source_excerpt,
+                ):
+                    notes.append(f"candidate_field_role_unsupported:{key}")
+                    continue
+                if not self._candidate_field_value_supported(candidate):
+                    notes.append(f"candidate_field_value_unsupported:{key}")
+                    continue
                 value = self._schema_field_from_candidate(
                     candidate,
                     evidence_pack=evidence_pack,
@@ -6846,6 +7204,384 @@ Language instruction: {language_instruction}
         return fields, totals, alternatives, notes
 
     @staticmethod
+    def _provider_supports_strict_candidate_layout(provider: BaseLLMProvider) -> bool:
+        """Use the strict candidate contract only with a Luna-capable provider."""
+
+        model = str(getattr(provider, "model", "") or "").casefold()
+        return "gpt-6-luna" in model
+
+    @staticmethod
+    def _candidate_field_role_supported(key: str, source_excerpt: str) -> bool:
+        """Check field meaning independently from source-ID membership."""
+
+        text = re.sub(
+            r"[ \t]+",
+            " ",
+            (source_excerpt or "").replace("\r\n", "\n").replace("\r", "\n"),
+        ).casefold()
+        role_patterns = {
+            "invoice.invoice_number": r"\binvoice\s*(?:number|no\.?|#|ref(?:erence)?)\b",
+            "invoice.invoice_date": r"\b(?:invoice\s+date|date\s+of\s+invoice)\b|(?:^|\n)[ \t]*Date[ \t]*:",
+            "party.seller": r"\b(?:seller|supplier|vendor)(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)",
+            "party.buyer": r"\bbuyer(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)",
+            "party.shipper": r"\b(?:shipper|consignor)(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)",
+            "party.consignee": r"\bconsignee(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)",
+            "party.exporter": r"\bexporter(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)",
+            "party.importer": r"\bimporter(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)",
+            "party.manufacturer": r"\b(?:manufacturer(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)|made\s+by)\b",
+            "country.origin_country": r"\b(?:country\s+of\s+origin|origin\s+country|made\s+in|country\s+origin)\b",
+            "country.manufacturer_country": r"\b(?:manufacturer\s+country|country\s+of\s+manufacturer)\b",
+            "currency.transaction_currency": r"\bcurrency\b|\b(?:EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|CNY|JPY)\b",
+            "incoterm.code": r"\b(?:incoterms?|delivery\s+terms?|terms\s+of\s+delivery)\b(?=[^\n]{0,40}\b(?:EXW|FCA|CPT|CIP|DAP|DPU|DDP|FAS|FOB|CFR|CIF)\b)",
+            "incoterm.named_place": r"\b(?:incoterms?|delivery[ \t]+terms?|terms[ \t]+of[ \t]+delivery)\b[^\n]{0,40}\b(?:EXW|FCA|CPT|CIP|DAP|DPU|DDP|FAS|FOB|CFR|CIF)\b[ \t]+(?:at[ \t]+)?[a-z][a-z .'-]{1,30}\b",
+            "invoice.goods_value": r"\b(?:goods?\s+value|merchandise\s+value|subtotal)\b",
+            "invoice.tax_amount": r"\b(?:tax(?:es)?|vat|iva|tva|kdv)(?:\s+(?:amount|total))?\b",
+            "invoice.discount_amount": r"\b(?:discount|rebate|credit\s+(?:note|amount|adjustment))\b",
+            "invoice.total_amount": r"\b(?:grand\s+total|invoice\s+total|total\s+amount|amount\s+due|balance\s+due|payable)\b|(?:^|\n)[ \t]*total[ \t]*(?=[:|\d]|(?:USD|EUR|GBP|BGN|CNY)\b)",
+            "valuation.freight_amount": r"\b(?:freight|shipping|transport\s+(?:cost|charge)|carriage)\b",
+            "valuation.insurance_amount": r"\b(?:insurance|insured\s+value)\b",
+            "reference.transport_reference": r"\b(?:transport|shipment|cmr|bill\s+of\s+lading|air\s+waybill)\s*(?:reference|number|no\.?|#)\b",
+            "transport.carrier": r"\b(?:carrier|transport\s+company|transported\s+by)\b",
+            "transport.vessel_or_vehicle": r"\b(?:vessel|vehicle|truck|flight|voyage)\b",
+            "transport.route_from": r"\b(?:route\s+from|place\s+of\s+receipt|port\s+of\s+loading|departure)\b",
+            "transport.route_to": r"\b(?:route\s+to|place\s+of\s+delivery|port\s+of\s+discharge|destination)\b",
+            "transport.container_number": r"\bcontainer\s*(?:number|no\.?|#)\b",
+        }
+        if key in {"incoterm.code", "incoterm.named_place"} and re.search(
+            r"(?:^|\n)[ \t]*(?:EXW|FCA|CPT|CIP|DAP|DPU|DDP|FAS|FOB|CFR|CIF)\b[ \t]+[a-z]", text, re.IGNORECASE
+        ):
+            return True
+        pattern = role_patterns.get(key)
+        return bool(pattern and re.search(pattern, text, re.IGNORECASE))
+
+    @staticmethod
+    def _candidate_excerpt_supported(source_excerpt: str, source_text: str) -> bool:
+        """Require candidate evidence to be a whitespace-normalized source span."""
+
+        normalized_excerpt = " ".join((source_excerpt or "").split()).casefold()
+        normalized_source = " ".join((source_text or "").split()).casefold()
+        return bool(normalized_excerpt and normalized_excerpt in normalized_source)
+
+    @classmethod
+    def _candidate_field_value_supported(cls, candidate: CandidateFieldValue) -> bool:
+        """Require a proposed scalar to occur in its cited field evidence."""
+
+        value = candidate.value
+        excerpt = candidate.source_excerpt
+        if value is None or isinstance(value, bool) or not str(value).strip():
+            return False
+        if candidate.key in {
+            "invoice.goods_value",
+            "invoice.total_amount",
+            "invoice.tax_amount",
+            "invoice.discount_amount",
+            "valuation.freight_amount",
+            "valuation.insurance_amount",
+        }:
+            expected = cls._parse_decimal(str(value))
+            if expected is None:
+                return False
+            label_patterns = {
+                "invoice.goods_value": r"\b(?:goods?\s+value|merchandise\s+value|subtotal)\b",
+                "invoice.total_amount": r"\b(?:grand\s+total|invoice\s+total|total\s+amount|amount\s+due|balance\s+due|payable)\b|(?:^|\n)[ \t]*total[ \t]*(?=[:|\d]|(?:USD|EUR|GBP|BGN|CNY)\b)",
+                "invoice.tax_amount": r"\b(?:tax(?:es)?|vat|iva|tva|kdv)(?:\s+(?:amount|total))?\b",
+                "invoice.discount_amount": r"\b(?:discount|rebate|credit\s+(?:note|amount|adjustment))\b",
+                "valuation.freight_amount": r"\b(?:freight|shipping|transport\s+(?:cost|charge)|carriage)\b",
+                "valuation.insurance_amount": r"\b(?:insurance|insured\s+value)\b",
+            }
+            pattern = label_patterns[candidate.key]
+            for match in re.finditer(pattern, excerpt, re.IGNORECASE):
+                tail = excerpt[match.end() :]
+                tail = re.split(r"[|\n]", tail, maxsplit=1)[0]
+                if cls._parse_decimal(tail) == expected:
+                    return True
+            return False
+        if candidate.key == "invoice.invoice_date":
+            parsed_value = cls._parse_source_date(str(value))
+            if parsed_value is None:
+                return False
+            source_dates = cls._source_dates(excerpt)
+            return len(source_dates) == 1 and parsed_value in source_dates
+        value_source = cls._candidate_field_value_source(candidate.key, excerpt)
+        return bool(value_source and cls._value_phrase_in_source(value, value_source))
+
+    @staticmethod
+    def _candidate_field_value_source(key: str, source_excerpt: str) -> str:
+        """Return the value side of a source label, excluding its field name."""
+
+        incoterm_codes = r"(?:EXW|FCA|CPT|CIP|DAP|DPU|DDP|FAS|FOB|CFR|CIF)"
+        prefix_patterns = {
+            "invoice.invoice_number": r"\binvoice\s*(?:number|no\.?|#|ref(?:erence)?)\b\s*(?:[:=#-]\s*)?",
+            "party.seller": r"\b(?:seller|supplier|vendor)(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)\s*",
+            "party.buyer": r"\bbuyer(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)\s*",
+            "party.shipper": r"\b(?:shipper|consignor)(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)\s*",
+            "party.consignee": r"\bconsignee(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)\s*",
+            "party.exporter": r"\bexporter(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)\s*",
+            "party.importer": r"\bimporter(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)\s*",
+            "party.manufacturer": r"\bmanufacturer(?:\s+(?:name|details))?\s*(?::|=|\bis\b|\n|\|)\s*|\bmade\s+by\s+",
+            "country.origin_country": r"\b(?:country\s+of\s+origin|origin\s+country|country\s+origin)\b\s*(?::|=)?\s*|\bmade\s+in\s+",
+            "country.manufacturer_country": r"\b(?:manufacturer\s+country|country\s+of\s+manufacturer)\b\s*(?::|=)?\s*",
+            "currency.transaction_currency": r"\bcurrency\b\s*(?::|=)?\s*",
+            "incoterm.code": r"\b(?:incoterms?|delivery\s+terms?|terms\s+of\s+delivery)\b\s*(?::|=)?\s*",
+            "incoterm.named_place": rf"\b(?:incoterms?|delivery[ \t]+terms?|terms[ \t]+of[ \t]+delivery)\b[^\n]{{0,40}}?\b{incoterm_codes}\b[ \t]+(?:at[ \t]+)?",
+            "transport.carrier": r"\b(?:carrier|transport\s+company|transported\s+by)\b\s*(?::|=)?\s*",
+            "transport.vessel_or_vehicle": r"\b(?:vessel|vehicle|truck|flight|voyage)\b\s*(?::|=)?\s*",
+            "transport.route_from": r"\b(?:route\s+from|place\s+of\s+receipt|port\s+of\s+loading|departure)\b\s*(?::|=)?\s*",
+            "transport.route_to": r"\b(?:route\s+to|place\s+of\s+delivery|port\s+of\s+discharge|destination)\b\s*(?::|=)?\s*",
+            "transport.container_number": r"\bcontainer\s*(?:number|no\.?|#)\b\s*(?::|=)?\s*",
+            "reference.transport_reference": r"\b(?:transport|shipment|cmr|bill\s+of\s+lading|air\s+waybill)\s*(?:reference|number|no\.?|#)\b\s*(?::|=)?\s*",
+        }
+        pattern = prefix_patterns.get(key)
+        if pattern is None:
+            return ""
+        match = re.search(pattern, source_excerpt, re.IGNORECASE)
+        if match is None:
+            # Currency codes can be printed without an explicit label.
+            if key == "currency.transaction_currency":
+                return source_excerpt
+            standalone_term = re.match(r"\s*(?:EXW|FCA|CPT|CIP|DAP|DPU|DDP|FAS|FOB|CFR|CIF)\b[ \t]+", source_excerpt, re.IGNORECASE)
+            if standalone_term and key == "incoterm.code":
+                return source_excerpt
+            if standalone_term and key == "incoterm.named_place":
+                return source_excerpt[standalone_term.end():]
+            return ""
+        return source_excerpt[match.end() :]
+
+    @staticmethod
+    def _normalized_value_tokens(value: object) -> tuple[str, ...]:
+        """Normalize a source value to punctuation-insensitive token words."""
+
+        decomposed = unicodedata.normalize("NFKD", str(value))
+        folded = "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
+        return tuple(re.findall(r"[^\W_]+", folded, flags=re.UNICODE))
+
+    @classmethod
+    def _value_phrase_in_source(cls, value: object, source: str) -> bool:
+        """Match a value only as a complete token sequence in source text."""
+
+        expected = cls._normalized_value_tokens(value)
+        source_tokens = cls._normalized_value_tokens(source)
+        if not expected or len(expected) > len(source_tokens):
+            return False
+        return any(
+            source_tokens[index : index + len(expected)] == expected
+            for index in range(len(source_tokens) - len(expected) + 1)
+        )
+
+    @staticmethod
+    def _parse_source_date(value: str) -> datetime.date | None:
+        """Parse a normalized date when its source representation is unambiguous."""
+
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y"):
+            try:
+                return datetime.strptime(value.strip(), fmt).date()
+            except ValueError:
+                continue
+        return None
+
+    @classmethod
+    def _source_dates(cls, source: str) -> set[datetime.date]:
+        """Return unambiguous dates explicitly printed in an evidence excerpt."""
+
+        dates: set[datetime.date] = set()
+        patterns = (
+            r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b",
+            r"\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b",
+        )
+        for pattern in patterns:
+            for match in re.finditer(pattern, source):
+                token = match.group(0)
+                possible = {
+                    parsed
+                    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y")
+                    if (parsed := cls._parse_source_date_with_format(token, fmt)) is not None
+                }
+                # Numeric day/month tokens are ambiguous when both orders are valid.
+                if len(possible) == 1:
+                    dates.update(possible)
+        return dates
+
+    @staticmethod
+    def _parse_source_date_with_format(value: str, fmt: str) -> datetime.date | None:
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            return None
+
+    @classmethod
+    def _unsupported_candidate_row_values(
+        cls,
+        candidate: CandidateInvoiceRow,
+        *,
+        region: ExtractionEvidenceRegion,
+        evidence_pack: ExtractionEvidencePack,
+    ) -> tuple[str, ...]:
+        """Find row values with no matching printed token in their source column."""
+
+        excerpt = candidate.source_excerpt
+        numeric_aliases = {
+            "quantity": ("quantity", "qty", "net quantity", "net weight", "weight"),
+            "package_count": ("package count", "number of packages", "no of packages", "packages", "package", "pkgs"),
+            "unit_price": ("unit price", "price per unit", "unit cost", "price", "rate"),
+            "line_value": ("line value", "line amount", "line total", "amount", "total value", "value", "total"),
+        }
+        unsupported: list[str] = []
+        for key, aliases in numeric_aliases.items():
+            raw_value = getattr(candidate, key)
+            if raw_value is None or not str(raw_value).strip():
+                continue
+            expected = cls._parse_decimal(str(raw_value))
+            if expected is None:
+                unsupported.append(key)
+                continue
+            supported = any(
+                label_matches and cls._parse_decimal(cell_value) == expected
+                for label_matches, cell_value in cls._row_cells_for_aliases(excerpt, aliases)
+            )
+            if not supported:
+                unsupported.append(key)
+
+        text_fields = (
+            "description",
+            "unit",
+            "package_form",
+            "currency",
+            "origin_country",
+            "document_hs_code",
+            "trade_name",
+            "material_family",
+            "polymer_type",
+            "product_form",
+            "grade_or_application",
+        )
+        for key in text_fields:
+            value = getattr(candidate, key)
+            supported = not value or cls._value_phrase_in_source(value, excerpt)
+            if key == "unit" and value and not supported:
+                expected_unit = canonical_unit(value)
+                quantity_values = [
+                    cell_value
+                    for label_matches, cell_value in cls._row_cells_for_aliases(
+                        excerpt,
+                        numeric_aliases["quantity"],
+                    )
+                    if label_matches
+                ]
+                supported = bool(expected_unit) and any(
+                    canonical_unit(quantity_value) == expected_unit
+                    for quantity_value in quantity_values
+                )
+            if value and not supported:
+                unsupported.append(key)
+
+        if candidate.unit_price_unit:
+            header_text = "\n".join(
+                header.text
+                for header in evidence_pack.regions
+                if region.table_id
+                and header.table_id == region.table_id
+                and header.page_number == region.page_number
+                and header.kind == EvidenceRegionKind.TABLE_HEADER
+            )
+            if not (
+                cls._value_phrase_in_source(candidate.unit_price_unit, excerpt)
+                or (
+                    header_text
+                    and printed_price_unit(header_text)
+                    and printed_price_unit(header_text).casefold()
+                    == candidate.unit_price_unit.casefold()
+                )
+            ):
+                unsupported.append("unit_price_unit")
+
+        for key in ("finished_article_indicators", "primary_form_indicators"):
+            values = getattr(candidate, key)
+            if any(not cls._value_phrase_in_source(value, excerpt) for value in values):
+                unsupported.append(key)
+        dimensions_supported = bool(
+            re.search(
+                r"\b\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?\b",
+                excerpt,
+                re.IGNORECASE,
+            )
+        )
+        dimensions_absent_supported = bool(
+            re.search(
+                r"\b(?:no|without|not specified)\s+dimensions\b",
+                excerpt,
+                re.IGNORECASE,
+            )
+        )
+        if (
+            candidate.article_dimensions_present is True and not dimensions_supported
+        ) or (
+            candidate.article_dimensions_present is False and not dimensions_absent_supported
+        ):
+            unsupported.append("article_dimensions_present")
+        return tuple(dict.fromkeys(unsupported))
+
+    @staticmethod
+    def _candidate_row_without_unsupported_values(
+        candidate: CandidateInvoiceRow,
+        unsupported_values: tuple[str, ...],
+    ) -> CandidateInvoiceRow:
+        """Remove unsupported field claims while preserving source-backed row data."""
+
+        updates: dict[str, object] = {}
+        for key in unsupported_values:
+            updates[key] = (
+                ()
+                if key in {"finished_article_indicators", "primary_form_indicators"}
+                else None
+            )
+        return candidate.model_copy(update=updates) if updates else candidate
+
+    @staticmethod
+    def _row_cells_for_aliases(
+        source_excerpt: str,
+        aliases: tuple[str, ...],
+    ) -> tuple[tuple[bool, str], ...]:
+        """Split a labeled table row and mark cells whose labels match aliases."""
+
+        results: list[tuple[bool, str]] = []
+        for part in re.split(r"\s*\|\s*", source_excerpt):
+            label, separator, value = part.partition("=")
+            if not separator:
+                continue
+            normalized_label = " ".join(re.findall(r"[a-z0-9]+", label.casefold()))
+            matches = any(
+                normalized_label == alias
+                or normalized_label.startswith(f"{alias} ")
+                for alias in aliases
+            )
+            results.append((matches, value))
+        return tuple(results)
+
+    @staticmethod
+    def _candidate_row_basis_conflicts(
+        candidate: CandidateInvoiceRow,
+        *,
+        region: ExtractionEvidenceRegion,
+        evidence_pack: ExtractionEvidencePack,
+    ) -> bool:
+        """Detect a model denominator that conflicts with the printed header."""
+
+        if not candidate.unit_price_unit:
+            return False
+        headers = [
+            header for header in evidence_pack.regions
+            if region.table_id and header.table_id == region.table_id
+            and header.page_number == region.page_number
+            and header.kind == EvidenceRegionKind.TABLE_HEADER
+            and printed_price_unit(header.text)
+        ]
+        header_basis = printed_price_unit("\n".join(header.text for header in headers))
+        if header_basis:
+            return candidate.unit_price_unit.strip().casefold() != header_basis.casefold()
+        excerpt = " ".join((candidate.source_excerpt or "").split()).casefold()
+        return candidate.unit_price_unit.strip().casefold() not in excerpt
+
+    @staticmethod
     def _schema_field_from_candidate(
         candidate: CandidateFieldValue,
         *,
@@ -6855,6 +7591,8 @@ Language instruction: {language_instruction}
         """Convert one strict field payload into a source-cited schema candidate."""
 
         normalized_excerpt = " ".join(candidate.source_excerpt.split()).casefold()
+        if not candidate.observation_ids:
+            return None
         matching_region = next(
             (
                 region
@@ -6873,8 +7611,6 @@ Language instruction: {language_instruction}
         if matching_region is None:
             return None
         observation_ids = list(candidate.observation_ids)
-        if not observation_ids and matching_region is not None:
-            observation_ids = list(matching_region.observation_ids)
         provenance = EvidenceProvenance(
             source_document=filename,
             source_document_id=evidence_pack.document_id,
@@ -6929,7 +7665,7 @@ Language instruction: {language_instruction}
             source_document_id=evidence_pack.document_id,
             source_type="llm_candidate_extraction",
             field_path="line_items",
-            excerpt=(candidate.source_excerpt or region.text)[:500],
+            excerpt=candidate.source_excerpt[:500],
             page_id=page_id,
             page_number=region.page_number,
             table_id=region.table_id,
@@ -6948,17 +7684,20 @@ Language instruction: {language_instruction}
             and printed_price_unit(header.text)
         ]
         header_basis = printed_price_unit("\n".join(header.text for header in price_headers))
-        price_basis = candidate.unit_price_unit or header_basis
+        price_basis = header_basis or candidate.unit_price_unit
         basis_provenance = [
             provenance.model_copy(update={
                 "field_path": "line_items.unit_price_unit",
                 "excerpt": header.text[:500],
                 "source_region": header.region_id,
-                "observation_ids": list(header.observation_ids),
+                # Header observations are table-level support, not row identity;
+                # the source-region/page coordinates retain this attribution
+                # without widening the goods row's observation membership.
+                "observation_ids": [],
                 "row_number": None,
                 "cell_ids": [],
             }) for header in price_headers
-        ] if header_basis and (not candidate.unit_price_unit or candidate.unit_price_unit.casefold() == header_basis) else []
+        ] if header_basis else []
         return SchemaLineItem(
             candidate_id=build_extraction_candidate_id(
                 identity,
@@ -6967,11 +7706,20 @@ Language instruction: {language_instruction}
             observation_ids=[observation_id],
             not_found_keys=list(candidate.not_found_keys),
             description=candidate.description,
-            quantity=self._candidate_decimal(candidate.quantity),
+            quantity=self._candidate_exact_number(candidate.quantity),
+            exact_quantity=self._candidate_exact_number_contract(candidate.quantity),
             unit=candidate.unit,
-            unit_price=self._candidate_decimal(candidate.unit_price),
+            unit_price=self._candidate_exact_number(candidate.unit_price, currency=candidate.currency),
+            exact_unit_price=self._candidate_exact_number_contract(
+                candidate.unit_price,
+                currency=candidate.currency,
+            ),
             unit_price_unit=price_basis,
-            line_value=self._candidate_decimal(candidate.line_value),
+            line_value=self._candidate_exact_number(candidate.line_value, currency=candidate.currency),
+            exact_line_value=self._candidate_exact_number_contract(
+                candidate.line_value,
+                currency=candidate.currency,
+            ),
             currency=(candidate.currency or "").upper() or None,
             origin_country=candidate.origin_country,
             document_hs_code=candidate.document_hs_code,
@@ -7003,6 +7751,37 @@ Language instruction: {language_instruction}
             return Decimal(normalized)
         except (InvalidOperation, ValueError):
             return None
+
+    @staticmethod
+    def _candidate_exact_number_contract(
+        value: object,
+        *,
+        currency: str | None = None,
+    ) -> ExactCustomsNumber | None:
+        """Keep the model's printed token beside its normalized exact value."""
+
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            return ExactCustomsNumber.parse(
+                str(value),
+                locale=None,
+                currency=(currency or "").upper() or None,
+            )
+        except ValueError:
+            return None
+
+    @classmethod
+    def _candidate_exact_number(
+        cls,
+        value: object,
+        *,
+        currency: str | None = None,
+    ) -> Decimal | None:
+        """Return an unambiguous exact value without float conversion."""
+
+        exact = cls._candidate_exact_number_contract(value, currency=currency)
+        return exact.value if exact is not None and not exact.ambiguous else None
 
     def _prompt(
         self,
@@ -7069,7 +7848,7 @@ Document schema:
             )
         }
 
-Existing deterministic values that must not be contradicted or overwritten:
+Existing deterministic candidates to check against the OCR (not authoritative):
 {json.dumps(existing, ensure_ascii=False)}
 
 Return JSON with exactly these top-level keys:
@@ -7092,6 +7871,13 @@ Return JSON with exactly these top-level keys:
 }}
 
 Rules:
+- Resolve uncertainty within this document from the OCR markdown and existing
+  structured candidates before returning a value. Separate detail rows, subtotals
+  and printed totals; do not treat 388 drums + 16 IBCs and a printed total of 404
+  as competing totals. Do not sum duplicate rows or different packaging levels.
+- Preserve each row's units and net/gross weights. Carrier terms and conditions
+  are not goods descriptions. If the evidence remains ambiguous, retain the
+  uncertainty on that field without inventing a value or a cross-document dispute.
 - Do not invent fields outside the schema field keys.
 - For line_items, populate only schema line_item_columns plus not_found_keys,
   source_excerpt, and confidence. Each row's not_found_keys contains only required
@@ -9653,6 +10439,17 @@ OCR text:
             case "origin.proof_type":
                 bundle.origin_evidence.proof_type = fact.to_evidence_fact()
             case _:
+                if spec.key.startswith("goods."):
+                    provisional_note = (
+                        "Provisional supporting-document observation; reviewer confirmation required."
+                    )
+                    fact = fact.model_copy(update={
+                        "requires_confirmation": True,
+                        "notes": "; ".join(filter(None, [
+                            fact.notes,
+                            provisional_note if provisional_note not in fact.notes else "",
+                        ])),
+                    })
                 facts.alternatives.append(fact)
 
     def _apply_line_items(
@@ -9938,6 +10735,10 @@ OCR text:
                 excerpt=(provenance.excerpt or value.source_excerpt)[:240],
                 page_number=provenance.page_number,
                 table_id=provenance.table_id,
+                source_region=provenance.source_region,
+                source_segment_id=provenance.source_segment_id,
+                cell_ids=list(provenance.cell_ids),
+                observation_ids=list(provenance.observation_ids),
                 line_number=provenance.line_number,
                 row_number=provenance.row_number if provenance.row_number is not None else provenance.line_number,
                 confidence=min(provenance.confidence, confidence, value.confidence),
@@ -10052,6 +10853,7 @@ OCR text:
             ),
             requires_confirmation=(item.requires_confirmation or source_type in {"llm_inferred", "llm_extraction"}),
             unit_price_origin=item.unit_price_origin,
+            line_value_origin=item.line_value_origin,
             verification_status=item.verification_status,
             strategy_name="schema_line_item",
             strategy_reason=(
@@ -10144,6 +10946,10 @@ OCR text:
                 excerpt=(provenance.excerpt or item.source_excerpt or item.description)[:240],
                 page_number=provenance.page_number,
                 table_id=provenance.table_id,
+                source_region=provenance.source_region,
+                source_segment_id=provenance.source_segment_id,
+                cell_ids=list(provenance.cell_ids),
+                observation_ids=list(provenance.observation_ids),
                 line_number=provenance.line_number,
                 row_number=provenance.row_number if provenance.row_number is not None else provenance.line_number,
                 confidence=min(provenance.confidence, calibrated_confidence),
@@ -10825,7 +11631,16 @@ OCR text:
         match = _AMOUNT_TOKEN_RE.search(value or "")
         if not match:
             return None
-        normalized = _normalize_amount_token(match.group(0))
+        token = match.group(0).strip()
+        if re.search(r"\d\s+\d", token):
+            groups = re.split(r"\s+", token)
+            if len(groups) > 1:
+                integer_groups = [group.split(",", 1)[0].split(".", 1)[0] for group in groups]
+                if not (1 <= len(integer_groups[0].lstrip("+-")) <= 3) or any(
+                    len(group) != 3 for group in integer_groups[1:]
+                ):
+                    return None
+        normalized = _normalize_amount_token(token)
         try:
             return Decimal(normalized)
         except InvalidOperation:

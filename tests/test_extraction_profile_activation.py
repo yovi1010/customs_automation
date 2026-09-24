@@ -19,6 +19,7 @@ from customs_assistant.core.config import CustomsConfig, reset_config, set_confi
 from customs_assistant.core.extraction_profiles import (
     CANDIDATE_R3_EXTRACTION_PROFILE,
     LEGACY_EXTRACTION_PROFILE,
+    MISTRAL_LUNA_V1_EXTRACTION_PROFILE,
     ExtractionProfileActivationStore,
     ExtractionPromotionEvidence,
 )
@@ -130,6 +131,20 @@ def test_activation_is_fail_closed_and_append_only(tmp_path) -> None:
             "UPDATE extraction_profile_events SET event_json = ? WHERE sequence = 1",
             ("{}",),
         )
+
+
+def test_two_packet_evidence_cannot_activate_mistral_luna_profile(tmp_path) -> None:
+    store = ExtractionProfileActivationStore(tmp_path / "activation.sqlite")
+
+    with pytest.raises(ValueError, match="insufficient_sample_size"):
+        store.activate(
+            profile_name=MISTRAL_LUNA_V1_EXTRACTION_PROFILE.name,
+            evidence=_evidence(sample_count=2),
+            actor_id="engineering-owner",
+            occurred_at=NOW,
+        )
+
+    assert store.events() == ()
 
 
 def test_promotion_decision_cannot_be_reused_for_another_report() -> None:

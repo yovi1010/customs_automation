@@ -869,6 +869,11 @@ def build_scan_view(
     """
 
     overrides = type_overrides or {}
+    saved_bundle = getattr(job, "document_bundle", None)
+    if saved_bundle is not None and not error_message:
+        latest_runs = {trace.document_id: trace for trace in getattr(saved_bundle, "extraction_run_traces", ())}
+        if any(trace.terminal_status.value == "failed" for trace in latest_runs.values()):
+            error_message = t("flow.scan_partial_extraction")
     file_overrides = file_type_overrides or {}
     parsed = tuple(_parse_ocr_entry(entry) for entry in ocr_files)
     lang = get_lang()
@@ -878,9 +883,6 @@ def build_scan_view(
         _project_finalization(job)
     )
 
-    primary_failed = any(
-        is_primary and status in _OCR_FAILED for _, _, status, is_primary in parsed
-    )
     failed_files = tuple(name for _, name, status, _ in parsed if status in _OCR_FAILED)
     ocr_terminal = bool(parsed) and all(
         status in _OCR_DONE | _OCR_FAILED for _, _, status, _ in parsed
@@ -910,7 +912,15 @@ def build_scan_view(
             )
         )
 
-    if primary_failed and ocr_terminal:
+    required_ocr_failure = any(
+        status in _OCR_FAILED
+        and (
+            is_primary
+            or _filename_type_hint(name) in {"commercial_invoice", "proforma_invoice"}
+        )
+        for _, name, status, is_primary in parsed
+    )
+    if required_ocr_failure and ocr_terminal:
         done_count = sum(1 for row in ocr_rows if row.status in {"done", "failed"})
         return ScanView(
             phase="blocked_ocr",
@@ -947,7 +957,7 @@ def build_scan_view(
                 combined = replace(
                     overlay,
                     file_id=row.file_id if row.file_id is not None else overlay.file_id,
-                    status=row.status,
+                    status=overlay.status if row.status == "pending" else row.status,
                     is_primary=row.is_primary or overlay.is_primary,
                     icon_label=row.icon_label or overlay.icon_label,
                     filename=row.filename or overlay.filename,
@@ -1494,6 +1504,8 @@ def _scan_wait_body(view: ScanView) -> object:
         P(lead, cls="flow-lead"),
         tip,
         note,
+        Button(t("flow.scan_retry_analysis"), hx_post="/batch/flow/analyze", hx_target="#flow-root",
+               hx_swap="innerHTML", cls="flow-btn flow-btn-secondary") if view.error_message else None,
         _scan_wait_status_card(view),
         Div(
             _scan_wait_documents_card(view),
@@ -1566,6 +1578,18 @@ def _scan_footer(view: ScanView) -> object:
             **flow_step_request_attrs(),
             **flow_scan_panel_sync_attrs(),
         )
+        retry = (
+            Button(
+                t("flow.ocrfail_retry"),
+                cls="flow-btn flow-btn-secondary",
+                hx_post="/batch/flow/ocr/retry",
+                hx_target="#flow-scan-panel",
+                hx_swap="outerHTML",
+                **flow_step_request_attrs(),
+            )
+            if view.failed_files
+            else None
+        )
         return flow_footer(
             Span(
                 t("flow.scan_confirm_hint")
@@ -1574,6 +1598,7 @@ def _scan_footer(view: ScanView) -> object:
                 cls="flow-hint",
             ),
             Div(cls="flow-spacer"),
+            retry,
             back,
             continue_btn,
         )
@@ -1607,6 +1632,18 @@ def _scan_footer(view: ScanView) -> object:
             continue_btn,
         )
     if view.phase == "ready_draft" and view.job_id:
+        retry = (
+            Button(
+                t("flow.ocrfail_retry"),
+                cls="flow-btn flow-btn-secondary",
+                hx_post="/batch/flow/ocr/retry",
+                hx_target="#flow-scan-panel",
+                hx_swap="outerHTML",
+                **flow_step_request_attrs(),
+            )
+            if view.failed_files
+            else None
+        )
         continue_btn = (
             Button(
                 t("flow.scan_to_draft"),
@@ -1620,7 +1657,7 @@ def _scan_footer(view: ScanView) -> object:
                 cls="flow-btn flow-btn-primary",
                 type="button",
                 hx_post=f"/batch/flow/{view.job_id}/scan/continue",
-                hx_vals=json.dumps({"next": "draft", "approve_calculation": "yes", "expected_revision": view.review_revision}),
+                hx_vals=json.dumps({"next": "draft", "expected_revision": view.review_revision}),
                 hx_include="#flow-scan-panel select[name^='document_type_']",
                 hx_target="#flow-root",
                 hx_swap="outerHTML",
@@ -1632,6 +1669,7 @@ def _scan_footer(view: ScanView) -> object:
         return flow_footer(
             Span(t("flow.scan_footer_hint"), cls="flow-hint"),
             Div(cls="flow-spacer"),
+            retry,
             back,
             continue_btn,
         )
@@ -1658,14 +1696,15 @@ def _scan_footer(view: ScanView) -> object:
 
 
 def _render_ocr_blocked(view: ScanView) -> object:
-    """Render the hard-stop panel when the primary invoice cannot be read."""
+    """Offer recovery when any uploaded document could not be read."""
 
     failed = ", ".join(view.failed_files) or t("flow.ocrfail_failed_badge")
+    primary_failed = any(row.is_primary and row.status == "failed" for row in view.documents)
     rows = []
     for row in view.documents:
         badge = (
             flow_badge(t("flow.ocrfail_failed_badge"), "err")
-            if row.is_primary or row.status == "failed"
+            if row.status == "failed"
             else flow_badge(t("flow.ocrfail_ok_badge"), "ok")
         )
         rows.append(
@@ -1681,15 +1720,15 @@ def _render_ocr_blocked(view: ScanView) -> object:
         )
     return Div(
         Div(
-            H1(t("flow.ocrfail_title")),
-            P(t("flow.ocrfail_lead"), cls="flow-lead"),
-            flow_banner(t("flow.ocrfail_banner").format(files=failed), "err"),
+            H1(t("flow.ocrfail_title" if primary_failed else "flow.ocrfail_packet_title")),
+            P(t("flow.ocrfail_packet_lead"), cls="flow-lead"),
+            flow_banner(t("flow.ocrfail_packet_banner").format(files=failed), "err"),
             Div(*rows, cls="flow-card") if rows else None,
             cls="flow-stage",
             style="padding-top:0",
         ),
         flow_footer(
-            Span(t("flow.ocrfail_hint"), cls="flow-hint"),
+            Span(t("flow.ocrfail_packet_hint"), cls="flow-hint"),
             Div(cls="flow-spacer"),
             Button(
                 t("flow.ocrfail_retry"),
@@ -1700,7 +1739,7 @@ def _render_ocr_blocked(view: ScanView) -> object:
                 **flow_step_request_attrs(),
             ),
             A(
-                t("flow.ocrfail_upload_other"),
+                t("flow.ocrfail_packet_back"),
                 href="/batch/flow",
                 cls="flow-btn flow-btn-primary",
                 style="text-decoration:none",

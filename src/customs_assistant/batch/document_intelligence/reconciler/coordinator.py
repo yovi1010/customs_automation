@@ -1905,6 +1905,7 @@ class DocumentReconciler(
         *,
         packet_id: str | None = None,
         tenant_id: str = "unscoped",
+        extracted_bundles: list[DocumentBundle] | None = None,
     ) -> DocumentBundle:
         """Reconcile multiple uploaded OCR documents into one shipment bundle.
 
@@ -1919,7 +1920,15 @@ class DocumentReconciler(
         """
 
         processable_documents = [document for document in documents if document.text.strip()]
-        child_bundles = self._reconcile_child_documents(processable_documents)
+        if extracted_bundles is None:
+            child_bundles = self._reconcile_child_documents(processable_documents)
+        else:
+            if len(extracted_bundles) != len(processable_documents):
+                raise ValueError("extracted document count does not match packet inputs")
+            child_bundles = [bundle.model_copy(deep=True) for bundle in extracted_bundles]
+            for document, child in zip(processable_documents, child_bundles, strict=True):
+                if not child.documents or any(record.filename != document.filename for record in child.documents):
+                    raise ValueError("extracted document identity does not match packet input")
         if not child_bundles:
             return DocumentBundle(bundle_id=self._bundle_id([]))
 

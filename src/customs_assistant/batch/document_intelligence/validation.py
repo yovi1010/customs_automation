@@ -32,6 +32,7 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyIssue,
+    PacketIssueMateriality,
     PacketConsistencyReport,
     PacketConsistencyReviewer,
     PacketConsistencySeverity,
@@ -153,6 +154,8 @@ class DocumentValidationIssue(BaseModel):
     suggested_action: str = ""
     blocks_stage: Literal["none", "evidence_approval", "decision", "filing_export"] | None = None
     related_issue_ids: tuple[str, ...] = ()
+    confirmation_id: str = ""
+    confirmation_reason: str = ""
 
 
 class DocumentValidationReport(BaseModel):
@@ -532,6 +535,60 @@ class DocumentValidationEngine:
             document_checklist=document_checklist, fact_resolution=resolution,
         )
 
+    def merge_packet_consistency_report(
+        self,
+        report: DocumentValidationReport,
+        packet_consistency_report: PacketConsistencyReport,
+    ) -> DocumentValidationReport:
+        """Merge material canonical packet findings into an existing report.
+
+        Precomputed validation reports are authoritative for their existing
+        findings, but must not hide canonical packet conflicts computed during
+        finalization. Existing issue IDs are preserved once; aggregate counts
+        retain any legacy count-only findings from the precomputed report.
+        """
+
+        issues = [issue.model_copy(deep=True) for issue in report.issues]
+        known_ids = {issue.issue_id for issue in issues}
+        for issue in sorted(packet_consistency_report.issues, key=lambda item: item.issue_id):
+            if issue.materiality != PacketIssueMateriality.MATERIAL:
+                continue
+            mapped = self._packet_consistency_issue_to_validation_issue(issue)
+            if mapped.issue_id not in known_ids:
+                issues.append(mapped)
+                known_ids.add(mapped.issue_id)
+
+        old_blocking = sum(
+            issue.severity is DocumentValidationSeverity.BLOCKING
+            for issue in report.issues
+        )
+        old_review = sum(
+            issue.severity is DocumentValidationSeverity.REVIEW_REQUIRED
+            for issue in report.issues
+        )
+        blocking_count = (
+            max(0, report.blocking_issue_count - old_blocking)
+            + sum(issue.severity is DocumentValidationSeverity.BLOCKING for issue in issues)
+        )
+        review_count = (
+            max(0, report.review_issue_count - old_review)
+            + sum(issue.severity is DocumentValidationSeverity.REVIEW_REQUIRED for issue in issues)
+        )
+        status = (
+            DocumentValidationStatus.BLOCKED
+            if report.status is DocumentValidationStatus.BLOCKED or blocking_count
+            else DocumentValidationStatus.REVIEW_REQUIRED
+            if report.status is DocumentValidationStatus.REVIEW_REQUIRED or review_count
+            else DocumentValidationStatus.PASS
+        )
+        return report.model_copy(update={
+            "status": status,
+            "issues": issues,
+            "blocking_issue_count": blocking_count,
+            "review_issue_count": review_count,
+            "can_process": report.can_process and blocking_count == 0,
+        }, deep=True)
+
     def _resolve_field_issues(
         self, issues: list[DocumentValidationIssue], resolution: PacketFactResolution,
     ) -> list[DocumentValidationIssue]:
@@ -563,11 +620,14 @@ class DocumentValidationEngine:
                 # filing review; uncertainty is not a fabricated Diffs choice.
                 issue = issue.model_copy(update={"blocks_stage": "filing_export"})
             output.append(issue)
-        for field in resolution.matrix.question_fields:
+        for field in resolution.matrix.fields:
+            if not field.requires_question and field.review_reason != "invoice_arithmetic":
+                continue
             output.append(DocumentValidationIssue(
                 issue_id=f"fact_resolution:{field.field_key}",
                 severity=DocumentValidationSeverity.REVIEW_REQUIRED,
-                blocks_stage="evidence_approval", field_key=field.field_key,
+                blocks_stage=("evidence_approval" if field.requires_question else "filing_export"),
+                field_key=field.field_key,
                 document=field.sources[0].source_document if field.sources else "",
                 page_range=field.sources[0].page_range if field.sources else [],
                 message=(("Printed row amount conflicts with quantity times unit price."
@@ -1677,11 +1737,15 @@ class DocumentValidationEngine:
         ]
         for index, request in enumerate(pending_requests, 1):
             evidence_options = self._confirmation_evidence_options(request)
-            source_document, source_pages = self._confirmation_request_source(
-                bundle,
-                field_key=request.field_key,
-                proposed_value=request.proposed_value,
-            )
+            if not evidence_options:
+                # Excluded candidates may not appear in canonical facts.
+                for fact_index, fact in enumerate(bundle.declaration_facts.all_facts()):
+                    if fact.key == request.field_key and str(fact.value).strip() == str(request.proposed_value).strip():
+                        evidence_options.extend(option.model_copy(update={"option_id": f"{option.option_id}:f{fact_index}"})
+                            for option in self._confirmation_evidence_options(
+                                request.model_copy(update={"evidence": [fact.to_evidence_fact()]})))
+            sources = {(o.document, tuple(o.page_range)) for o in evidence_options}
+            source_document, source_pages = next(iter(sources)) if len(sources) == 1 else ("", [])
             issues.append(
                 DocumentValidationIssue(
                     issue_id=(
@@ -1698,6 +1762,8 @@ class DocumentValidationEngine:
                     document=source_document,
                     page_range=source_pages,
                     message=request.question,
+                    confirmation_id=request.confirmation_id,
+                    confirmation_reason=request.reason,
                     evidence_snippets=[str(request.proposed_value)] if request.proposed_value not in (None, "") else [],
                     evidence_options=evidence_options,
                     suggested_action="Confirm or reject the proposed value before processing.",
@@ -1722,7 +1788,7 @@ class DocumentValidationEngine:
                 observation_ids = sorted(
                     {*evidence.observation_ids, *provenance.observation_ids}
                 )
-                if not document or not observation_ids:
+                if not document:
                     continue
                 options.append(
                     DocumentValidationEvidenceOption(
@@ -2100,7 +2166,11 @@ class DocumentValidationEngine:
         """Return packet consistency issues mapped into validation issues."""
 
         consistency_report = packet_consistency_report or PacketConsistencyReviewer().review(bundle)
-        return [self._packet_consistency_issue_to_validation_issue(issue) for issue in consistency_report.issues]
+        return [
+            self._packet_consistency_issue_to_validation_issue(issue)
+            for issue in consistency_report.issues
+            if issue.materiality == PacketIssueMateriality.MATERIAL
+        ]
 
     def _packet_consistency_issue_to_validation_issue(
         self,

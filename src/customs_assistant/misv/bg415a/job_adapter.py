@@ -287,6 +287,40 @@ def build_bg415a_field_source_records(job: object) -> dict[str, Bg415AFieldSourc
         ):
             _add_record(records, f"BG415A/CUSDEC/{prefix}/{leaf}",
                         "profile" if configured_value else "document", value, party.source_references)
+    # The form and downloaded draft share these evidence records, including
+    # packets that have not entered the approved calculation stage.
+    for path, fact_path in (
+        ("BG415A/DECHEA/TotalAmountInvoiced", "invoice.total_amount"),
+        ("BG415A/DECHEA/TotalGrossMassKg", "packages.gross_weight"),
+        ("BG415A/DECHEA/TotalPackages", "packages.package_count"),
+        ("BG415A/CUSDEC/GOODSSHIPMENT/DeliveryTerms/incotermCode", "incoterms.incoterm"),
+        ("BG415A/CUSDEC/GOODSSHIPMENT/DeliveryTerms/location", "incoterms.named_place"),
+        ("BG415A/CUSDEC/GOODSSHIPMENT/DeliveryTerms/country", "countries.destination_country"),
+        ("BG415A/CUSDEC/GOODSSHIPMENT/CONSIGNMENT/InlandModeOfTransport", "transport.mode"),
+        ("BG415A/CUSDEC/GOODSSHIPMENT/CONSIGNMENT/TransportDocument/referenceNumber", "reference_numbers.transport_reference"),
+        ("BG415A/CUSDEC/GOODSSHIPMENT/SupportingDocument/referenceNumber", "reference_numbers.invoice_number"),
+    ):
+        _add_record(records, path, "document", None, _document_fact_sources(bundle, fact_path))
+    from customs_assistant.misv.bg415a.wip_export import current_draft_xml_lines
+
+    for number, line in enumerate(current_draft_xml_lines(job), 1):
+        prefix = f"BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM[{number}]"
+        for suffix, fields, total in (
+            ("Commodity/descriptionOfGoods", {"description", "goods.description", "line.description"}, None),
+            ("Commodity/GOODSMEASURE/NetMassKg", {"net_mass", "goods.net_mass", "goods.net_weight", "package.net_weight"}, None),
+            ("Commodity/GOODSMEASURE/GrossMassKg", {"gross_mass", "goods.gross_mass", "goods.gross_weight", "package.gross_weight"}, "TotalGrossMassKg"),
+            ("PACKAGING/NumberOfPackages", {"package_count", "goods.package_count", "package.package_count"}, "TotalPackages"),
+            ("", {"goods.value", "goods.line_value", "invoice_value", "value", "line_value"}, "TotalAmountInvoiced"),
+            ("ORIGIN/CountryOfOrigin", {"origin_country", "country.origin_country", "origin.claimed_origin", "goods.origin_country"}, None),
+        ):
+            refs = tuple(dict.fromkeys(
+                f"{ref.source_document}" + (f"#pages={ref.page_number}" if ref.page_number and "#pages=" not in ref.source_document else "") + f"#{ref.field_path}"
+                for ref in line.document_references if ref.source_document and ref.field_path in fields))
+            if suffix:
+                _add_record(records, f"{prefix}/{suffix}", "document", None, refs)
+            if total and refs:
+                path = f"BG415A/DECHEA/{total}"
+                records[path] = records[path].model_copy(update={"source_references": tuple(dict.fromkeys((*records[path].source_references, *refs)))})
     return records
 
 

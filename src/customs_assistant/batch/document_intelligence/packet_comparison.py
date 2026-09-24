@@ -45,6 +45,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketCheckOutcome,
     PacketConsistencyReport,
     _canonical_field_key,
     _collect_observations,
@@ -151,7 +152,7 @@ class PacketComparisonField(BaseModel):
     selected_value: str = ""
     agreed_value: str = ""
     review_reason: str = ""
-    policy_version: str = "meaningful_review.v2"
+    policy_version: str = "meaningful_review.v3"
     rejected_sources: list[ComparisonSourceValue] = Field(default_factory=list)
     independent_source_count: int | None = None
 
@@ -195,9 +196,7 @@ class PacketComparisonField(BaseModel):
     @property
     def requires_question(self) -> bool:
         """Return whether this field warrants interrupting the path to draft."""
-        return self.action == "resolve_difference" or (
-            self.action == "confirm_source" and (len(self.options) > 1 or self.review_reason == "invoice_arithmetic")
-        )
+        return self.action == "resolve_difference"
 
     @computed_field
     @property
@@ -218,6 +217,7 @@ class PacketComparisonMatrix(BaseModel):
     """
 
     fields: list[PacketComparisonField] = Field(default_factory=list)
+    check_outcomes: dict[str, PacketCheckOutcome] = Field(default_factory=dict)
 
     @property
     def question_fields(self) -> list[PacketComparisonField]:
@@ -487,17 +487,17 @@ def _party_spec_normalizer(value: object) -> str:
 _FIELD_SPECS: tuple[_FieldSpec, ...] = (
     _FieldSpec(
         field_key="party.seller",
-        label_en="Consignor / Seller",
-        label_bg="Изпращач / Продавач",
-        source_keys=("party.seller", "party.exporter", "party.shipper", "party.consignor"),
+        label_en="Seller",
+        label_bg="Продавач",
+        source_keys=("party.seller",),
         normalizer=_party_spec_normalizer,
         issue_prefixes=("party_mismatch:seller",),
     ),
     _FieldSpec(
         field_key="party.buyer",
-        label_en="Consignee / Buyer",
-        label_bg="Получател / Купувач",
-        source_keys=("party.buyer", "party.importer", "party.consignee"),
+        label_en="Buyer",
+        label_bg="Купувач",
+        source_keys=("party.buyer",),
         normalizer=_party_spec_normalizer,
         issue_prefixes=("party_mismatch:buyer",),
     ),
@@ -535,6 +535,15 @@ _FIELD_SPECS: tuple[_FieldSpec, ...] = (
         source_keys=("incoterm.code",),
         normalizer=_normalize_incoterm,
         issue_prefixes=("incoterm_mismatch",),
+    ),
+    _FieldSpec(
+        field_key="incoterm.named_place",
+        label_en="Contractual Incoterm place",
+        label_bg="Договорено място по Инкотермс",
+        source_keys=("incoterm.named_place",),
+        normalizer=_normalize_text,
+        required=False,
+        issue_prefixes=("incoterm_mismatch:contractual_place",),
     ),
     _FieldSpec(
         field_key="invoice.invoice_number",

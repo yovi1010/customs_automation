@@ -57,7 +57,7 @@ def test_monthly_spending_cap_is_not_a_temporary_rate_limit():
     assert "SECRET" not in failure.model_dump_json()
 
 
-def test_draft_localizes_primary_review_without_rendering_reason_codes():
+def test_draft_omits_single_source_warning_wall_and_keeps_safe_provider_failure():
     from fasthtml.common import to_xml
     from app.i18n import get_lang, set_lang, t_strict
     from app.pages.batch_flow.draft import render_flow_draft_body
@@ -80,12 +80,12 @@ def test_draft_localizes_primary_review_without_rendering_reason_codes():
             set_lang(lang)
             page = str(to_xml(render_flow_draft_body(job.job_id, items=[], matrix=build_packet_comparison_matrix(DocumentBundle()),
                 worksheet=None, flagged=False, lodging_office="", job=job)))
-            assert t_strict("batch.review_issue_primary_selection_consequence") in page
-            assert t_strict("batch.review_issue_primary_selection_action") in page
+            assert t_strict("batch.review_issue_primary_selection_consequence") not in page
+            assert t_strict("batch.review_issue_primary_selection_action") not in page
             assert t_strict("flow.provider_spending_cap") in page
             assert "HTTP 429" in page
-            assert "synthetic-invoice.pdf" in page
-            assert f"{t_strict('batch.review_issue_pages_label')}: 2, 3" in page
+            assert job.packet_review_summary.issues[0].document == "synthetic-invoice.pdf"
+            assert job.packet_review_summary.issues[0].page_range == [2, 3]
             assert all(token not in page for token in tokens)
             assert "INTERNAL ACTION" not in page
             assert "SECRET" not in page

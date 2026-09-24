@@ -23,7 +23,7 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaValidationIssue,
 )
 from customs_assistant.core.config import get_config
-from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_document_extraction_provider
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import CustomsMetadataValue, EvidenceProvenance
 from customs_assistant.observability.document_ai import (
@@ -180,7 +180,7 @@ class MaterialFieldVerifier:
             return batch
 
         bounded_ocr = (ocr_text or "")[: self.max_ocr_chars]
-        provider = self._llm_provider or get_llm_provider()
+        provider = self._llm_provider or get_document_extraction_provider()
         language_instruction = prompt_response_instruction(language)
         unresolved = list(verifier_candidates)
         resolved_by_id: dict[str, FieldVerificationResult] = {}

@@ -342,6 +342,11 @@ class DeclarationDocumentReference(BaseModel):
     page_number: int | None = None
     row_number: int | None = None
     line_number: int | None = None
+    table_id: str | None = None
+    source_region: str = ""
+    source_segment_id: str = ""
+    cell_ids: list[str] = Field(default_factory=list)
+    observation_ids: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
 
     def to_provenance(self) -> EvidenceProvenance:
@@ -358,6 +363,9 @@ class DeclarationDocumentReference(BaseModel):
             excerpt=self.excerpt,
             page_number=self.page_number,
             line_number=self.line_number,
+            row_number=self.row_number, table_id=self.table_id,
+            source_region=self.source_region, source_segment_id=self.source_segment_id,
+            cell_ids=self.cell_ids, observation_ids=self.observation_ids,
             confidence=self.confidence,
         )
 
@@ -3986,11 +3994,10 @@ def _document_references_for_line(
     goods_line: DeclarationGoodsLine,
 ) -> list[DeclarationDocumentReference]:
     references: list[DeclarationDocumentReference] = []
-    seen: set[tuple[str, str, int | None]] = set()
+    seen: set[str] = set()
     for fact in goods_line.facts():
         for anchor in fact.anchors:
-            source_identity = _anchor_source_identity(anchor)
-            key = (source_identity, anchor.field_path, anchor.line_number)
+            key = anchor.model_dump_json(exclude={"confidence", "authority_reason"})
             if key in seen:
                 continue
             seen.add(key)
@@ -4002,6 +4009,9 @@ def _document_references_for_line(
                     excerpt=anchor.excerpt,
                     page_number=anchor.page_number,
                     row_number=anchor.row_number,
+                    table_id=anchor.table_id, source_region=anchor.source_region,
+                    source_segment_id=anchor.source_segment_id,
+                    cell_ids=anchor.cell_ids, observation_ids=anchor.observation_ids,
                     line_number=anchor.line_number,
                     confidence=anchor.confidence,
                 )

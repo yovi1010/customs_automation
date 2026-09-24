@@ -131,7 +131,7 @@ def test_origin_unknown_action_persists_without_country_or_duty_lookup(
         assert stored is not None
         proceed = client.post(
             f"/batch/flow/{job.job_id}/proceed",
-            data={"mode": "resolve"},
+            data={"mode": "resolve", "expected_revision": str(stored.packet_review_command_log.revision)},
             headers={"HX-Request": "true"},
         )
         stored = processor.get_job(

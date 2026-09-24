@@ -356,6 +356,42 @@ async def test_wrong_type_restarts_on_eur1_schema() -> None:
 
 
 @pytest.mark.asyncio
+async def test_type_restart_keeps_all_layout_chunks_and_recovery_image() -> None:
+    """A schema restart must extract tail evidence from the same full source."""
+    class ImageEditorProvider(SequenceEditorProvider):
+        def __init__(self, payloads: list[str]) -> None:
+            super().__init__(payloads)
+            self.images: list[str] = []
+
+        async def generate_with_image(self, prompt: str, image_base64: str, **kwargs: object) -> str:
+            self.images.append(image_base64)
+            return await self.generate(prompt, **kwargs)
+
+    provider = ImageEditorProvider([
+        _editor_payload(document_type="eur1_movement_certificate", verdict="replace"),
+        *[_editor_payload(document_type="eur1_movement_certificate", verdict="confirm")
+          for _ in range(30)],
+    ])
+    agent = DocumentObjectExtractionAgent(
+        llm_provider=provider, enabled=True, repair_enabled=False, verify_material_fields=False,
+    )
+    agent.max_chars = 4_000
+    layout = _long_layout_artifact(long=True)
+    enriched = await agent.enrich_bundle(
+        ocr_text=layout.normalized_text, base_bundle=_coo_bundle(), filename="origin.pdf",
+        layout_artifact=layout, source_image_base64="synthetic-image", source_image_page_number=2,
+    )
+
+    restarted = [prompt for prompt in provider.prompts
+                 if "Current schema type: eur1_movement_certificate" in prompt]
+    assert enriched.documents[0].document_type is DocumentType.EUR1_MOVEMENT_CERTIFICATE
+    assert "AFTER OLD CUTOFF" in "\n".join(restarted)
+    assert len(restarted) > 1
+    assert provider.images == ["synthetic-image", "synthetic-image"]
+    assert enriched.extraction_run_traces[0].truncated is False
+
+
+@pytest.mark.asyncio
 async def test_unknown_stops_without_second_reconcile() -> None:
     """Unknown classification stops the loop without a type-locked pass."""
 
@@ -698,8 +734,8 @@ def test_pin_user_primary_demotes_same_upload_segments_stamped_primary() -> None
 
 
 @pytest.mark.asyncio
-async def test_editor_layout_join_flags_prompt_truncation() -> None:
-    """Oversized multi-chunk editor evidence must mark truncation, not claim completeness."""
+async def test_editor_layout_processes_all_ordered_chunks_without_truncation() -> None:
+    """Oversized evidence is extracted chunk by chunk with complete coverage."""
 
     filename = "packing.pdf"
     bundle = DocumentBundle(
@@ -714,11 +750,11 @@ async def test_editor_layout_join_flags_prompt_truncation() -> None:
     )
     provider = SequenceEditorProvider(
         [
-            _editor_payload(
+            *[_editor_payload(
                 document_type="packing_list",
                 verdict="confirm",
                 fields=[],
-            )
+            ) for _ in range(10)]
         ]
     )
     agent = DocumentObjectExtractionAgent(
@@ -738,12 +774,10 @@ async def test_editor_layout_join_flags_prompt_truncation() -> None:
     )
 
     assert provider.prompts
-    assert "AFTER OLD CUTOFF" not in provider.prompts[0]
+    assert "AFTER OLD CUTOFF" in "\n".join(provider.prompts)
+    assert len(provider.prompts) > 1
     trace = enriched.extraction_run_traces[0]
-    assert trace.truncated is True
-    assert "input_truncated" in trace.issue_codes
-    assert "text_truncated_for_llm" in enriched.missing_information
-    assert trace.terminal_status == ExtractionRunStatus.NEEDS_REVIEW
+    assert trace.truncated is False
 
 
 @pytest.mark.asyncio
@@ -757,12 +791,13 @@ async def test_short_certificate_keeps_complete_text_when_layout_metadata_overfl
     text = "\n".join(lines)
     bundle = _coo_bundle()
     bundle.declaration_facts.countries.origin_country = None
-    provider = SequenceEditorProvider([_editor_payload(
+    payload = _editor_payload(
         document_type="certificate_of_origin", verdict="confirm", fields=[{
             "key": "country.origin_country", "verdict": "replace",
             "value": country_value, "source_excerpt": "China", "confidence": 0.9,
         }],
-    )])
+    )
+    provider = SequenceEditorProvider([payload] * 5)
     agent = DocumentObjectExtractionAgent(llm_provider=provider, enabled=True,
                                          repair_enabled=False, verify_material_fields=False)
     agent.max_chars = 4000
@@ -776,7 +811,7 @@ async def test_short_certificate_keeps_complete_text_when_layout_metadata_overfl
         ocr_text=text, base_bundle=bundle, filename="origin.pdf", layout_artifact=layout,
         document_type_override=DocumentType.CERTIFICATE_OF_ORIGIN,
     )
-    assert text in provider.prompts[0]
+    assert all(line in "\n".join(provider.prompts) for line in lines)
     assert enriched.declaration_facts.countries.origin_country.value == "China"
     field = next(field for field in build_packet_comparison_matrix(enriched).fields
                  if field.field_key == "country.origin_country")
@@ -785,4 +820,4 @@ async def test_short_certificate_keeps_complete_text_when_layout_metadata_overfl
     enriched.origin_evidence.claimed_origin = None
     missing = next(field for field in build_packet_comparison_matrix(enriched).fields
                    if field.field_key == "country.origin_country")
-    assert missing.review_reason == "origin_evidence_truncated"
+    assert missing.review_reason != "origin_evidence_truncated"

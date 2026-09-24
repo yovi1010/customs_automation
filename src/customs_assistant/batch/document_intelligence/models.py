@@ -1993,6 +1993,7 @@ class GoodsLineCandidate(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
     unit_price_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
+    line_value_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
     verification_status: FieldVerificationVerdict = FieldVerificationVerdict.NOT_CHECKED
     strategy_name: str = "deterministic_goods_extractor"
     strategy_reason: str = ""
@@ -3036,6 +3037,8 @@ _EXTRACTION_TRACE_CODES = frozenset(
         "editor_parse_failed",
         "evidence_pack_built",
         "evidence_pack_failed",
+        "evidence_chunk_unchecked",
+        "evidence_chunk_conflict",
         "extraction_disabled",
         "field_edit_completed",
         "field_edit_rejected",
@@ -3067,6 +3070,7 @@ _EXTRACTION_TRACE_CODES = frozenset(
         "repair_unresolved",
         "restart_required",
         "schema_has_no_line_columns",
+        "source_image_recovery_attempted",
         "target_document_unresolved",
         "type_locked",
         "validated",
@@ -3166,6 +3170,8 @@ class ExtractionRunTrace(BaseModel):
     first_failing_stage: ExtractionStage | None = None
     events: list[ExtractionStageEvent] = Field(default_factory=list)
     issue_codes: list[str] = Field(default_factory=list)
+    unchecked_evidence_chunk_indexes: list[int] = Field(default_factory=list)
+    unresolved_evidence_field_conflicts: dict[str, list[int]] = Field(default_factory=dict)
     total_latency_ms: int | None = Field(default=None, ge=0)
     # Historical whole-payload traces may contain two or three attempts. New
     # runtime policy is enforced by the extraction agent and emits at most one.
@@ -3228,6 +3234,27 @@ class ExtractionRunTrace(BaseModel):
         if len(value) != len(set(value)):
             raise ValueError("issue_codes must not contain duplicates")
         return value
+
+    @field_validator("unchecked_evidence_chunk_indexes")
+    @classmethod
+    def _validate_unchecked_evidence_chunk_indexes(cls, value: list[int]) -> list[int]:
+        if any(isinstance(index, bool) or index < 1 for index in value):
+            raise ValueError("unchecked evidence chunk indexes must be positive integers")
+        if len(value) != len(set(value)):
+            raise ValueError("unchecked evidence chunk indexes must be unique")
+        return sorted(value)
+
+    @field_validator("unresolved_evidence_field_conflicts")
+    @classmethod
+    def _validate_unresolved_evidence_field_conflicts(cls, value: dict[str, list[int]]) -> dict[str, list[int]]:
+        normalized: dict[str, list[int]] = {}
+        for key, indexes in sorted(value.items()):
+            if not key or any(isinstance(index, bool) or index < 1 for index in indexes):
+                raise ValueError("unresolved evidence conflicts require field keys and positive chunk indexes")
+            if len(indexes) < 2 or len(indexes) != len(set(indexes)):
+                raise ValueError("unresolved evidence conflicts require unique indexes from multiple chunks")
+            normalized[key] = sorted(indexes)
+        return normalized
 
     @field_validator("failure_error_class")
     @classmethod
@@ -5368,6 +5395,8 @@ class DeclarationSourceAnchor(BaseModel):
     authority_reason: str = ""
     source_segment_id: str = ""
     source_region: str = ""
+    cell_ids: list[str] = Field(default_factory=list)
+    observation_ids: list[str] = Field(default_factory=list)
 
     def to_provenance(self) -> EvidenceProvenance:
         """Convert the anchor into the shared evidence provenance contract.
@@ -5388,6 +5417,7 @@ class DeclarationSourceAnchor(BaseModel):
             line_number=self.line_number,
             source_segment_id=self.source_segment_id,
             source_region=self.source_region,
+            cell_ids=self.cell_ids, observation_ids=self.observation_ids,
             confidence=self.confidence,
         )
 

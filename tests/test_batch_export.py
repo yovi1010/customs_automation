@@ -94,6 +94,10 @@ def _provenance(
         excerpt=excerpt,
         page_number=2,
         table_id="T1",
+        row_number=7,
+        source_region="T1:R7",
+        cell_ids=["T1:R7:C1"],
+        observation_ids=[f"obs:{field_path}:synthetic"],
         line_number=line_number,
         confidence=0.91,
     )
@@ -276,6 +280,8 @@ def test_decision_audit_exports_structured_source_provenance_fields() -> None:
         row = _row_by_header(wb["Decision Audit"])
 
         assert "Portable computer with charger" in str(row["Description Source"])
+        assert "region T1:R7" in str(row["Description Source"])
+        assert "obs:description:synthetic" in str(row["Description Source"])
         assert "Invoice line total EUR 1,000.00" in str(row["Invoice Value Source"])
         assert "Currency EUR" in str(row["Currency Source"])
         assert "FOB Ho Chi Minh City" in str(row["Incoterm Source"])
@@ -287,6 +293,7 @@ def test_decision_audit_exports_structured_source_provenance_fields() -> None:
         assert "BTI DEBTI-2026-0001 comparable laptop evidence" in str(
             row["Classification Evidence Source"]
         )
+        assert row["Origin Flow Status"] == "review_required"
     finally:
         wb.close()
 

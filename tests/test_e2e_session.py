@@ -137,7 +137,7 @@ def assistant(mock_llm_provider):
     assist.classifier.bti_search.search_by_product = Mock(return_value=[])
     assist.classifier.duty_service.get_regulatory_warnings = AsyncMock(return_value=[])
     from customs_assistant.core.duty_service import DeclarabilityCheckResult, DeclarabilityStatus
-    async def declarability(code):
+    async def declarability(code, *, reference_date=None):
         return DeclarabilityCheckResult(taric_code=code, is_declarable=True, status=DeclarabilityStatus.AVAILABLE)
     assist.classifier.duty_service.check_declarable_status = AsyncMock(side_effect=declarability)
 

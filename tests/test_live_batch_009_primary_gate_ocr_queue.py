@@ -29,7 +29,12 @@ from customs_assistant.batch.document_intelligence import (
 )
 from customs_assistant.batch.ocr import OcrResult
 from customs_assistant.batch.ocr_quality import OcrPageResult
-from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest, OcrTerminalFailureError
+from customs_assistant.batch.ocr_queue import (
+    BoundedOcrQueue,
+    OcrNonRetryableFailureError,
+    OcrQueueRequest,
+    OcrTerminalFailureError,
+)
 from customs_assistant.batch.sse_events import (
     OcrExecutionStatus,
     OcrFileExecutionState,
@@ -219,6 +224,36 @@ def test_bounded_queue_exposes_retry_and_timeout_terminal_state() -> None:
         assert timed_out.value.timed_out is True
         assert (1, OcrExecutionStatus.RETRYING, 1) in transitions
         assert transitions[-1] == (2, OcrExecutionStatus.TIMED_OUT, 2)
+        await queue.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_bounded_queue_does_not_retry_permanent_provider_failure() -> None:
+    """Permanent provider responses surface immediately for manual review."""
+
+    async def scenario() -> None:
+        calls = 0
+
+        async def permanent_failure() -> str:
+            nonlocal calls
+            calls += 1
+            raise OcrNonRetryableFailureError("http_401")
+
+        queue = BoundedOcrQueue(
+            max_concurrency=1,
+            max_queue_depth=1,
+            timeout_seconds=1.0,
+            max_attempts=3,
+            retry_backoff_seconds=0.0,
+            state_callback=lambda _state: None,
+        )
+        future = queue.submit_many(
+            [OcrQueueRequest(file_id=99101, operation=permanent_failure)]
+        )[99101]
+        with pytest.raises(OcrNonRetryableFailureError):
+            await future
+        assert calls == 1
         await queue.shutdown()
 
     asyncio.run(scenario())

@@ -43,7 +43,9 @@ from customs_assistant.batch.document_intelligence.approval_gate import (
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     review_packet_consistency,
+    SemanticPacketReviewer,
 )
+from customs_assistant.core.extraction_profiles import resolve_extraction_profile
 from customs_assistant.batch.document_intelligence.packet_profile import (
     infer_expected_document_keys,
 )
@@ -107,7 +109,7 @@ from customs_assistant.batch.rate_limiter import RateLimiter
 from customs_assistant.batch.retention import BatchRetentionService
 from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvider
 from customs_assistant.batch.valuation import BatchValuator
-from customs_assistant.core.config import get_settings
+from customs_assistant.core.config import get_config, get_settings
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.log_safety import log_safe_event
@@ -157,7 +159,7 @@ _STAGE_PREPARATION_LEASE_SECONDS = 5.0
 _APPROVED_DECISION_STAGE = "approved_decision_pipeline"
 _APPROVED_DECISION_STAGE_VERSION = "approved_decision_pipeline.v1"
 _APPROVED_DECISION_FAILURE_MESSAGE = (
-    "Approved decision processing failed. Review the packet and retry."
+    "Approved decision processing failed. Saved inputs are preserved; retry the calculation."
 )
 _PARTIAL_DECISION_REVIEW_MESSAGE = (
     "Some customs decision checks require review. Completed results are preserved."
@@ -846,10 +848,13 @@ class BatchProcessor:
                         raise ValueError("batch confirmation key was reused for different input")
                 else:
                     now = datetime.now()
+                    extraction_profile = get_config().active_extraction_profile
                     job = BatchJob(
                         job_id=job_id,
                         owner_id=owner_id,
                         tenant_id=tenant_id,
+                        extraction_profile_name=extraction_profile.name,
+                        extraction_profile_version=extraction_profile.version,
                         status=JobStatus.PROCESSING,
                         language=language,
                         regulatory_context=regulatory_context or TaricRegulatoryContext(),
@@ -1749,9 +1754,7 @@ class BatchProcessor:
                 job=job,
                 document_bundle=document_bundle,
                 language=job.language,
-                classifier=(
-                    self.declaration_classifier or self.assistant.classifier
-                ),
+                classifier=self.declaration_classifier,
                 document_code_expansion_provider=self.document_code_expansion_provider,
                 valuation_provider=(
                     self.declaration_valuation_provider
@@ -1883,14 +1886,19 @@ class BatchProcessor:
     def _run_approved_job_resume(self, request: ApprovedStageResumeRequest) -> None:
         """Run one approved decision resume in an isolated event loop."""
 
-        try:
-            asyncio.run(
-                self.resume_approved_job(
+        async def run_and_close() -> None:
+            from customs_assistant.core.llm_providers import close_current_loop_openai_clients
+            try:
+                await self.resume_approved_job(
                     request.job_id,
                     owner_id=request.owner_id,
                     tenant_id=request.tenant_id,
                 )
-            )
+            finally:
+                await close_current_loop_openai_clients()
+
+        try:
+            asyncio.run(run_and_close())
         except Exception as exc:
             log_safe_event(
                 logger,
@@ -1898,6 +1906,9 @@ class BatchProcessor:
                 "batch.approved_resume_worker_stopped",
                 error=exc,
             )
+            if exc.__cause__ is not None:
+                log_safe_event(logger, logging.WARNING, "batch.approved_resume_transport_cause",
+                               error=exc.__cause__)
         finally:
             with self._lock:
                 if self._active_approved_resume_threads.get(
@@ -2193,6 +2204,12 @@ class BatchProcessor:
             if self.job_repository is not None:
                 self.job_repository.save_reviewed(job, expected_revision=expected_revision)
             else:
+                commands = job.packet_review_command_log.commands if job.packet_review_command_log else []
+                current = self.jobs.get(job.job_id)
+                if (commands and commands[-1].reason == "explicit_draft_review_confirmation"
+                        and current is not None
+                        and current.provisional_decision_preview != job.provisional_decision_preview):
+                    raise ValueError("revision_changed")
                 self.jobs[job.job_id] = job
 
     def save_authorized_job(self, job: BatchJob) -> None:
@@ -2222,7 +2239,9 @@ class BatchProcessor:
                 return self.job_repository.save_item(
                     job, item_index=item_index, expected_item=expected_item,
                 )
-            persisted = self.jobs.get(job.job_id)
+            from customs_assistant.batch.provisional_decision import preview_view, retain_preview_edits
+            stored = self.jobs.get(job.job_id)
+            persisted = preview_view(stored) if stored is not None else None
             if expected_item is not None and (
                 persisted is None
                 or item_index >= len(persisted.items)
@@ -2232,12 +2251,12 @@ class BatchProcessor:
                 or persisted.packet_snapshot_ledger != job.packet_snapshot_ledger
             ):
                 return False
-            if expected_item is not None:
+            if persisted is not None:
                 persisted.items[item_index] = job.items[item_index].model_copy(deep=True)
+                synchronize_manual_classification(persisted, item_index=item_index)
+                self.jobs[job.job_id] = retain_preview_edits(stored, persisted)
             else:
                 self.jobs[job.job_id] = job
-            from customs_assistant.batch.declaration_classification import synchronize_manual_classification
-            synchronize_manual_classification(self.jobs[job.job_id], item_index=item_index)
             return True
 
     def save_authorized_draft_values(self, job: BatchJob, *, expected_job: BatchJob) -> bool:
@@ -2245,7 +2264,9 @@ class BatchProcessor:
         with self._lock:
             if self.job_repository is not None:
                 return self.job_repository.save_draft_values(job, expected_job=expected_job)
-            persisted = self.jobs.get(job.job_id)
+            from customs_assistant.batch.provisional_decision import preview_view, retain_preview_edits
+            stored = self.jobs.get(job.job_id)
+            persisted = preview_view(stored) if stored is not None else None
             if (persisted is None or persisted.items != expected_job.items
                     or persisted.regulatory_context != expected_job.regulatory_context
                     or persisted.regulatory_effective_date != expected_job.regulatory_effective_date
@@ -2262,6 +2283,7 @@ class BatchProcessor:
                 before.customs_value = after.customs_value
                 before.duty_amount = after.duty_amount
                 before.user_edited = after.user_edited
+            self.jobs[job.job_id] = retain_preview_edits(stored, persisted)
             return True
 
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:
@@ -2347,19 +2369,27 @@ class BatchProcessor:
         try:
             validation_report = invoice.document_validation_report
             validation_engine = DocumentValidationEngine()
+            packet_consistency_report = job.packet_consistency_report
+            if invoice.document_bundle is not None and packet_consistency_report is None:
+                packet_consistency_report = await review_packet_consistency(
+                    invoice.document_bundle,
+                    language=language,
+                    semantic_reviewer=SemanticPacketReviewer(deployment_profile=resolve_extraction_profile(job.extraction_profile_name)),
+                )
             if validation_report is None and invoice.document_bundle is not None:
                 expected_document_keys = infer_expected_document_keys(
                     invoice.document_bundle,
                     workflow=job.trade_direction or "import",
                 )
-                packet_consistency_report = await review_packet_consistency(
-                    invoice.document_bundle,
-                    language=language,
-                )
                 validation_report = validation_engine.validate(
                     invoice.document_bundle,
                     expected_document_keys=expected_document_keys,
                     packet_consistency_report=packet_consistency_report,
+                )
+            if validation_report is not None and packet_consistency_report is not None:
+                validation_report = validation_engine.merge_packet_consistency_report(
+                    validation_report,
+                    packet_consistency_report,
                 )
             if validation_report is not None and invoice.document_bundle is not None:
                 validation_report = validation_engine.validate_pre_decision(
@@ -2381,6 +2411,7 @@ class BatchProcessor:
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
                     job.document_validation_report = validation_report
+                    job.packet_consistency_report = packet_consistency_report
                     job.packet_review_summary = packet_review_summary
                     job.packet_review_queue = packet_review_queue
                     job.packet_readiness = packet_readiness
@@ -2501,7 +2532,7 @@ class BatchProcessor:
                         job=job,
                         document_bundle=invoice.document_bundle,
                         language=language,
-                        classifier=self.declaration_classifier or self.assistant.classifier,
+                        classifier=self.declaration_classifier,
                         document_code_expansion_provider=self.document_code_expansion_provider,
                         valuation_provider=(
                             self.declaration_valuation_provider

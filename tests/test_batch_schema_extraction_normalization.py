@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentReconciler,
@@ -14,6 +16,20 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
+
+
+def test_currency_adjacent_unit_price_and_localized_amounts_are_bounded() -> None:
+    """Currency adjacency and decimal separators retain their exact amount."""
+
+    assert DocumentObjectExtractionAgent._money_text_from_layout("USD810/MT") == "810 USD"
+    assert DocumentObjectExtractionAgent._parse_decimal("1 234,56") == Decimal("1234.56")
+    assert DocumentObjectExtractionAgent._parse_decimal("1 234.56") == Decimal("1234.56")
+
+
+def test_adjacent_whitespace_values_are_not_joined_into_one_amount() -> None:
+    """Two neighboring OCR values separated by spaces remain ambiguous."""
+
+    assert DocumentObjectExtractionAgent._parse_decimal("quantity 12 34 packages") is None
 
 
 def test_origin_certificate_labels_normalize_to_certificate_of_origin() -> None:

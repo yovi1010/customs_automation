@@ -808,23 +808,25 @@ class ContextEngine:
         provider = self._llm_provider or get_llm_provider(config)
 
         prompt = f"""You are a customs classification expert. Given this product description,
-return ONLY a JSON array of the 3-5 most likely HS chapters (2-digit codes).
-Do not explain. Example: ["39", "73", "84"]
+return ONLY a JSON object with the 3-5 most likely HS chapters (2-digit codes).
+Do not explain. Example: {{"chapters": ["39", "73", "84"]}}
 
 Product: {description}
 Material: {material or "Not specified"}
 Use: {intended_use or "Not specified"}"""
 
         try:
-            # Using generate_json for minimal tokens and strict format
-            # Set temperature=0.0 and max_tokens=50 as requested
+            # JSON object mode requires an object root; retain legacy array
+            # compatibility below for older providers and cached adapters.
             result = await provider.generate_json(
                 prompt=prompt,
-                system="You are a customs classification expert. Return only a JSON array of 2-digit HS chapters.",
+                system='You are a customs classification expert. Return only a JSON object with a "chapters" array of 2-digit HS chapters.',
                 temperature=0.0,
-                max_tokens=50,
+                max_tokens=128,
             )
 
+            if isinstance(result, dict):
+                result = result.get("chapters")
             if isinstance(result, list):
                 chapters = []
                 for candidate in result:

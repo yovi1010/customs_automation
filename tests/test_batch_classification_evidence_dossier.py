@@ -544,11 +544,16 @@ async def test_classify_groups_passes_sibling_context_to_classifier() -> None:
         [_group_for(group_lines)],
         classifier=classifier,
         packet_lines=packet_lines,
+        snapshot_id="snap-classification",
+        snapshot_sha256="a" * 64,
     )
 
     context = classifier.items[0].additional_context or ""
+    assert "Classification group ID: group-001" in context
+    assert "Reviewed packet snapshot SHA-256: " + "a" * 64 in context
     assert "Other goods lines on the same invoice:" in context
     assert "- Glycerine 99.5% USP drums (printed HS/CN: 29054500)" in context
+    assert classifier.items[0].country_of_origin is None
     assert workbenches[0].classification_evidence_dossier is not None
     assert "Glycerine 99.5% USP drums" in workbenches[0].classification_evidence_dossier.rendered_context
 

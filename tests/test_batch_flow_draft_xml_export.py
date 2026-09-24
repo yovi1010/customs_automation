@@ -105,6 +105,8 @@ def test_draft_xml_route_returns_incomplete_bg415a(
     assert excel.headers["content-type"] == (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
+    assert job.packet_snapshot_ledger is None
+    assert job.packet_review_command_log is None
 
 
 def test_official_xml_route_still_requires_snapshot_id(

@@ -59,6 +59,7 @@ from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPreferenceResult,
     DeclarationOriginPreferenceStatus,
     DeclarationOriginRuleProvider,
+    attach_batch_origin_recommendation,
     determine_declaration_origin_preference,
 )
 from customs_assistant.batch.declaration_valuation import (
@@ -92,8 +93,15 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
 )
 from customs_assistant.batch.domain_dossiers import (
+    OriginDossier,
     SnapshotBoundDomainDossiers,
     build_snapshot_bound_domain_dossiers,
+)
+from customs_assistant.origin.batch_recommendation import (
+    BatchOriginRecommendation,
+    BatchOriginRecommendationRequest,
+    OriginRecommendationEvidence,
+    recommend_batch_origin,
 )
 from customs_assistant.batch.domain_failures import (
     DecisionDomain,
@@ -116,6 +124,7 @@ from customs_assistant.batch.line_set_integrity import (
     reviewed_rows_for_normalization,
 )
 from customs_assistant.batch.models import (
+    BatchDecisionPipelineResult,
     BatchJob,
     ItemStatus,
     OriginEvidenceAttachment,
@@ -138,6 +147,7 @@ from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation import apply_pending_freight_review_to_item
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.classification.classifier import TARICClassifier
+from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_config
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.log_safety import safe_content_metadata
@@ -218,38 +228,82 @@ class RegulatoryContextExtractor(Protocol):
         """
 
 
-class BatchDecisionPipelineResult(BaseModel):
-    """Hardened batch decision outputs plus UI-compatible line items.
+def bind_reviewed_preview(job: BatchJob, result: BatchDecisionPipelineResult) -> BatchDecisionPipelineResult:
+    """Bind unchanged reviewed calculations to an explicit approval, without APIs.
 
-    Args:
-        normalized_lines: Declaration lines normalized from the document bundle.
-        classification_workbenches: Per-line classification reviewer workbenches.
-        valuation_worksheet: Shipment valuation worksheet, when valuation can run.
-        origin_preferences: Per-line origin preference determinations.
-        taric_enrichments: Per-line TARIC enrichment results, when available.
-        completeness_resolution: Declaration completeness result, when available.
-        line_groups: Review groups built from classified declaration lines.
-        group_taric_statuses: Group-level TARIC/NTM status summaries.
-        processed_items: UI-grid compatibility items mapped from hardened outputs.
-        synthesis: Shipment-level broker decision synthesis.
+    The caller must verify the preview's input hash before appending approval.
+    Rebuild the approved extraction handoff and integrity checks; approving inputs
+    never upgrades the confidence or legal applicability of domain suggestions.
     """
-
-    normalized_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
-    classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
-    valuation_worksheet: DeclarationValuationWorksheet | None = None
-    origin_preferences: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
-    taric_enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
-    completeness_resolution: DeclarationCompletenessResolution | None = None
-    line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
-    group_taric_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(default_factory=list)
-    processed_items: list[ProcessedLineItem] = Field(default_factory=list)
-    synthesis: BatchDecisionSynthesis
-    provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
-    domain_failures: list[DomainFailureOutcome] = Field(default_factory=list)
-    domain_dossiers: SnapshotBoundDomainDossiers | None = None
-    approved_snapshot_handoff: ApprovedExtractionSnapshotHandoff | None = None
-    derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
-    line_set_integrity: LineSetIntegrityReport
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or ledger.active_approval is None or job.document_bundle is None:
+        raise ValueError("review_pending")
+    projection = project_reviewed_packet_with_outcomes(job.document_bundle, ledger.current_snapshot)
+    if projection.rejected_corrections:
+        raise ReviewedPacketProjectionRejectedError(projection.rejected_corrections)
+    bundle = projection.effective_bundle
+    resolve_authoritative_entity_graph(bundle, packet_id=bundle.bundle_id or job.job_id, tenant_id=job.tenant_id or job.owner_id)
+    _validate_entity_graph_scope(job, bundle)
+    bundle = bundle.model_copy(update={"entity_graph": _approved_entity_graph_for_snapshot(bundle.entity_graph, ledger.current_snapshot)}, deep=True)
+    normalization = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={document.filename: document.document_type for document in bundle.documents},
+        primary_goods_document=bundle.primary_goods_document,
+        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(include_adjustments=False),
+        primary_goods_document_id=bundle.primary_goods_document_id,
+        primary_invoice_scope_document_ids=_primary_invoice_scope_document_ids(bundle),
+        entity_graph=bundle.entity_graph, document_records=bundle.documents,
+    )
+    config = get_config()
+    handoff = build_approved_extraction_snapshot_handoff(
+        ledger=ledger, normalization=normalization, bundle=bundle,
+        command_log=job.packet_review_command_log, change_events=job.line_set_change_events,
+        enabled=config.approved_extraction_handoff_enabled, algorithm_version=config.approved_extraction_handoff_version,
+    )
+    if handoff.status != "ready":
+        raise ApprovedSnapshotHandoffBlockedError(handoff)
+    result = result.model_copy(deep=True)
+    if [line.line_id for line in handoff.normalized_lines] != [line.line_id for line in result.normalized_lines]:
+        raise ValueError("preview_line_set_changed")
+    normalization = normalization.model_copy(update={"lines": handoff.normalized_lines}, deep=True)
+    result.line_set_integrity = pipeline_line_set_integrity_report(
+        bundle=bundle, normalization=normalization,
+        reviewed_rows=effective_reviewed_rows(ledger.current_snapshot, bundle),
+        change_events=job.line_set_change_events, processed_items=result.processed_items,
+    )
+    if result.line_set_integrity.status is LineSetIntegrityStatus.BLOCKED:
+        raise LineSetIntegrityBlockedError(result.line_set_integrity)
+    result.classification_workbenches = _snapshot_bound_classification_workbenches(
+        result.classification_workbenches, source_snapshot=ledger.current_snapshot)
+    # Manual decisions may have changed after the initial preview. Never bind
+    # a previous code's regulatory measures to a different displayed code.
+    items_by_line = {item.line_id: item for item in result.processed_items}
+    result.normalized_lines = [line.model_copy(update={"hs_code": items_by_line[line.line_id].taric_code}, deep=True)
+        if line.line_id in items_by_line else line for line in result.normalized_lines]
+    result.taric_enrichments = [enrichment for enrichment in result.taric_enrichments
+        if enrichment.line_id in items_by_line
+        and enrichment.taric_code == items_by_line[enrichment.line_id].taric_code
+        and enrichment.origin_country == items_by_line[enrichment.line_id].origin_country]
+    result.line_groups = group_declaration_lines_for_review(result.normalized_lines, result.classification_workbenches)
+    result.group_taric_statuses = build_group_taric_enrichment_statuses(result.line_groups, result.taric_enrichments)
+    result.completeness_resolution = build_declaration_completeness_resolution(
+        shipment_id=bundle.bundle_id or job.job_id, lines=result.normalized_lines,
+        classifications=result.classification_workbenches, taric_enrichments=result.taric_enrichments,
+        origin_preferences=result.origin_preferences, valuation_worksheet=result.valuation_worksheet)
+    result.synthesis = build_batch_decision_synthesis(
+        shipment_id=bundle.bundle_id or job.job_id, normalized_lines=result.normalized_lines,
+        document_facts=bundle.declaration_facts, processed_items=result.processed_items,
+        classification_workbenches=result.classification_workbenches, origin_preferences=result.origin_preferences,
+        valuation_worksheet=result.valuation_worksheet, taric_enrichments=result.taric_enrichments,
+        completeness_resolution=result.completeness_resolution,
+    )
+    domain_outputs = dict(workbenches=result.classification_workbenches, origin_preferences=result.origin_preferences,
+        valuation_worksheet=result.valuation_worksheet, taric_enrichments=result.taric_enrichments, processed_items=result.processed_items)
+    handoff = handoff.model_copy(update={"domain_states": _completed_handoff_domain_states(**domain_outputs)}, deep=True)
+    _upsert_snapshot_artifacts(job, handoff=handoff, **domain_outputs)
+    result.approved_snapshot_handoff = handoff
+    result.derived_snapshot_artifacts = list(job.derived_snapshot_artifacts)
+    return result
 
 
 def _is_expected_domain_failure(error: Exception) -> bool:
@@ -407,18 +461,17 @@ def _classification_failure_workbenches(
 
 
 def _snapshot_bound_classification_workbenches(
-    job: BatchJob,
     workbenches: list[DeclarationClassificationWorkbench],
+    *,
+    source_snapshot: ReviewedPacketSnapshot | None,
 ) -> list[DeclarationClassificationWorkbench]:
-    """Bind group results to the current reviewed packet snapshot when available."""
+    """Bind group results to the exact reviewed snapshot used in their prompt."""
 
-    ledger = job.packet_snapshot_ledger
-    snapshot = ledger.current_snapshot if ledger is not None and ledger.snapshots else None
     return [
         workbench.model_copy(
             update={
-                "source_snapshot_id": getattr(snapshot, "snapshot_id", None),
-                "source_snapshot_sha256": getattr(snapshot, "content_sha256", None),
+                "source_snapshot_id": getattr(source_snapshot, "snapshot_id", None),
+                "source_snapshot_sha256": getattr(source_snapshot, "content_sha256", None),
             },
             deep=True,
         )
@@ -736,6 +789,7 @@ class BatchDecisionPipeline:
         valuation_provider: DeclarationValuationProvider | None = None,
         origin_rule_provider: DeclarationOriginRuleProvider | None = None,
         taric_risk_provider: DeclarationTaricRiskProvider | None = None,
+        provisional: bool = False,
     ) -> BatchDecisionPipelineResult:
         """Run the hardened document-bundle decision path.
 
@@ -759,7 +813,9 @@ class BatchDecisionPipeline:
         """
 
         review_document_bundle = document_bundle
-        prior_origin_items = list(job.items)
+        from customs_assistant.batch.provisional_decision import preview_view, set_preview_stage
+        set_preview_stage("preflight")
+        prior_origin_items = list(preview_view(job).items)
         ledger = job.packet_snapshot_ledger
         if ledger is not None and ledger.snapshots:
             projection = project_reviewed_packet_with_outcomes(
@@ -775,7 +831,7 @@ class BatchDecisionPipeline:
             tenant_id=job.tenant_id or job.owner_id,
         )
         _validate_entity_graph_scope(job, document_bundle)
-        handoff_required = requires_approved_extraction_handoff(ledger)
+        handoff_required = not provisional and requires_approved_extraction_handoff(ledger)
         if handoff_required and ledger is not None:
             snapshot = ledger.current_snapshot
             source_graph = document_bundle.entity_graph
@@ -860,16 +916,22 @@ class BatchDecisionPipeline:
         if line_set_integrity.status is LineSetIntegrityStatus.BLOCKED:
             raise LineSetIntegrityBlockedError(line_set_integrity)
 
+        set_preview_stage("classification")
         classification_groups = group_declaration_lines_for_classification(lines)
         domain_failures: list[DomainFailureOutcome] = []
         job.domain_failures = []
 
-        effective_classifier = classifier or (TARICClassifier() if lines else None)
+        effective_classifier = classifier or (TARICClassifier(llm_provider=get_llm_provider(config=get_config().batch_classification)) if lines else None)
         workbenches: list[DeclarationClassificationWorkbench] = []
         for classification_group in classification_groups:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
             try:
+                classification_snapshot = (
+                    job.packet_snapshot_ledger.current_snapshot
+                    if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots
+                    else None
+                )
                 group_workbenches = await classify_declaration_line_groups(
                     [classification_group],
                     classifier=effective_classifier,
@@ -878,6 +940,8 @@ class BatchDecisionPipeline:
                     language=language,
                     packet_lines=lines,
                     document_bundle=document_bundle,
+                    snapshot_id=classification_snapshot.snapshot_id if classification_snapshot else None,
+                    snapshot_sha256=classification_snapshot.content_sha256 if classification_snapshot else None,
                 )
             except Exception as exc:
                 if not _is_expected_domain_failure(exc):
@@ -897,8 +961,8 @@ class BatchDecisionPipeline:
                     failure=failure,
                 )
             group_workbenches = _snapshot_bound_classification_workbenches(
-                job,
                 group_workbenches,
+                source_snapshot=classification_snapshot,
             )
             workbenches.extend(group_workbenches)
             # Retain completed groups if a later provider call fails unexpectedly.
@@ -909,12 +973,26 @@ class BatchDecisionPipeline:
         classified_lines = _lines_with_selected_classification(lines, workbenches)
         line_groups = group_declaration_lines_for_review(classified_lines, workbenches)
         job.declaration_line_groups = line_groups
+        set_preview_stage("origin")
+        domain_dossiers = _approved_domain_dossiers(
+            job=job,
+            bundle=document_bundle,
+            lines=classified_lines,
+            groups=line_groups,
+            source_line_ids_in_scope=normalization.source_line_ids_in_scope,
+        )
         try:
             origin_preferences = await self._determine_origin_preferences(
                 classified_lines,
                 job=job,
                 bundle=document_bundle,
                 rule_provider=origin_rule_provider,
+                origin_dossier=domain_dossiers.origin if domain_dossiers is not None else None,
+                group_ids_by_line={
+                    line_id: group.group_id
+                    for group in classification_groups
+                    for line_id in group.line_ids
+                },
             )
         except Exception as exc:
             if not _is_expected_domain_failure(exc):
@@ -945,6 +1023,7 @@ class BatchDecisionPipeline:
                 if line.origin_country is not None
             ),
         )
+        set_preview_stage("valuation")
         try:
             valuation_worksheet = await self._value_declaration_lines(
                 classified_lines,
@@ -956,7 +1035,7 @@ class BatchDecisionPipeline:
                 regulatory_context=regulatory_context,
             )
         except Exception as exc:
-            if not _is_expected_domain_failure(exc):
+            if not _is_expected_domain_failure(exc) and not (provisional and isinstance(exc, ValueError)):
                 raise
             failure = _domain_failure_from_exception(
                 job,
@@ -984,6 +1063,7 @@ class BatchDecisionPipeline:
                 item.error_message = "Invoice date is required before declaration valuation."
                 _append_missing(item, "invoice_date")
 
+        set_preview_stage("taric_enrichment")
         taric_lines = _taric_lines_with_reviewed_origins(
             classified_lines,
             processed_items,
@@ -1051,6 +1131,7 @@ class BatchDecisionPipeline:
             taric_enrichments,
         )
         job.declaration_group_taric_statuses = group_taric_statuses
+        set_preview_stage("finalization")
         completeness_resolution = build_declaration_completeness_resolution(
             shipment_id=shipment_id,
             lines=classified_lines,
@@ -1091,13 +1172,6 @@ class BatchDecisionPipeline:
             completeness_resolution=completeness_resolution,
         )
         _apply_synthesis_reasoning(processed_items, synthesis)
-        domain_dossiers = _approved_domain_dossiers(
-            job=job,
-            bundle=document_bundle,
-            lines=classified_lines,
-            groups=line_groups,
-            source_line_ids_in_scope=normalization.source_line_ids_in_scope,
-        )
         if approved_handoff is not None:
             approved_handoff = approved_handoff.model_copy(
                 update={
@@ -1157,6 +1231,8 @@ class BatchDecisionPipeline:
         job: BatchJob,
         bundle: DocumentBundle,
         rule_provider: DeclarationOriginRuleProvider | None,
+        origin_dossier: OriginDossier | None = None,
+        group_ids_by_line: dict[str, str] | None = None,
     ) -> list[DeclarationOriginPreferenceResult]:
         contexts = [
             _origin_context_from_line(line, job=job, bundle=bundle) for line in lines if _digits(line.hs_code or "")
@@ -1171,10 +1247,68 @@ class BatchDecisionPipeline:
             context: DeclarationOriginLineContext,
         ) -> DeclarationOriginPreferenceResult:
             async with semaphore:
-                return await determine_declaration_origin_preference(
+                result = await determine_declaration_origin_preference(
                     context,
                     rule_provider=provider,
                 )
+                if origin_dossier is None:
+                    return result
+                line_id = context.line_id
+                observation_evidence = [
+                    OriginRecommendationEvidence(
+                        evidence_id=observation_id,
+                        kind="observation",
+                        label=fact.field_key,
+                        value=fact.value,
+                        origin_evidence_kind=fact.evidence_kind,
+                    )
+                    for fact in origin_dossier.evidence
+                    if not fact.line_ids or line_id in fact.line_ids
+                    for observation_id in fact.observation_ids
+                ]
+                rule_evidence = [
+                    OriginRecommendationEvidence(
+                        evidence_id=f"rule:{index}",
+                        kind="rule",
+                        label=citation.source_type,
+                        value=f"{citation.citation}: {citation.excerpt or citation.title}",
+                    )
+                    for index, citation in enumerate(result.treaty_citations)
+                ]
+                recommendation_request = BatchOriginRecommendationRequest(
+                    snapshot_sha256=origin_dossier.snapshot_sha256,
+                    current_snapshot_sha256=(
+                        job.packet_snapshot_ledger.current_snapshot.content_sha256
+                        if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots
+                        else origin_dossier.snapshot_sha256
+                    ),
+                    line_id=line_id,
+                    group_id=(group_ids_by_line or {}).get(line_id),
+                    goods_description=context.description,
+                    deterministic_status=result.status.value,
+                    evidence=tuple([*observation_evidence, *rule_evidence]),
+                )
+                recommendation = await recommend_batch_origin(recommendation_request)
+                active_snapshot_sha256 = (
+                    job.packet_snapshot_ledger.current_snapshot.content_sha256
+                    if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots
+                    else None
+                )
+                if active_snapshot_sha256 != recommendation_request.current_snapshot_sha256:
+                    recommendation = BatchOriginRecommendation(
+                        snapshot_sha256=active_snapshot_sha256 or recommendation_request.current_snapshot_sha256,
+                        line_id=line_id,
+                        group_id=recommendation_request.group_id,
+                        status="not_checked",
+                        missing_evidence=("The packet changed while origin recommendation was running.",),
+                        reason="The packet changed while origin recommendation was running.",
+                    )
+                if (
+                    recommendation.snapshot_sha256 != active_snapshot_sha256
+                    or recommendation.line_id != line_id
+                ):
+                    return result
+                return attach_batch_origin_recommendation(result, recommendation)
 
         return list(await asyncio.gather(*(_bounded(context) for context in contexts)))
 
@@ -2283,7 +2417,7 @@ def _lines_with_selected_classification(
     for line in lines:
         workbench = workbench_by_line[line.line_id]
         selected = _selected_workbench_candidate(workbench)
-        selected_code = _line_classification_code(selected, line)
+        selected_code = _workbench_classification_code(workbench, line)
         updated_lines.append(
             line.model_copy(
                 update={"hs_code": selected_code or None},
@@ -2325,6 +2459,20 @@ def _line_classification_code(
     if source_digits:
         return source_digits
     return ""
+
+
+def _workbench_classification_code(
+    workbench: DeclarationClassificationWorkbench, line: NormalizedDeclarationLine,
+) -> str:
+    """Prevent an unverified source/parent from replacing a verified leaf."""
+    selected = _selected_workbench_candidate(workbench)
+    comparison = workbench.candidate_comparison.evidence_comparison
+    if comparison is not None:
+        verified = {candidate.code for candidate in comparison.official_candidates if candidate.declarable is True}
+        if selected is not None and selected.selected and selected.taric_code in verified:
+            return selected.taric_code
+        return ""
+    return _line_classification_code(selected, line)
 
 
 def _origin_context_from_line(
@@ -2838,7 +2986,7 @@ def _processed_item_from_declaration(
 ) -> ProcessedLineItem:
     selected = _selected_workbench_candidate(workbench)
     reviewer_candidate_code = _digits(selected.taric_code) if selected is not None else ""
-    selected_code = _line_classification_code(selected, line)
+    selected_code = _workbench_classification_code(workbench, line)
     display_candidate = next(
         (candidate for candidate in workbench.candidates if _digits(candidate.taric_code) == selected_code),
         selected,
@@ -3012,6 +3160,11 @@ def _apply_declaration_origin_to_item(
     item.preference_agreement = origin.agreement_name or origin.agreement_slug
     item.origin_rule = origin.selected_rule.rule_text if origin.selected_rule else None
     item.origin_reasoning = origin.explanation or origin.summary
+    item.origin_recommendation = origin.batch_recommendation
+    item.origin_recommendation_review_reasons = [
+        action.reason for action in origin.review_actions
+        if action.category == "recommendation_conflict"
+    ]
     item.origin_flow_status = origin.status.value
     item.proof_of_origin = origin.proof_type or item.proof_of_origin
     item.origin_evidence = _origin_display_evidence(origin)
@@ -3020,7 +3173,8 @@ def _apply_declaration_origin_to_item(
     _apply_origin_proof_attachments(item, origin)
     for missing in [*origin.required_evidence, *origin.missing_evidence]:
         _append_missing(item, missing)
-    item.origin_review_required = origin_country_review_required
+    # Preference setup questions do not invalidate an evidenced product country.
+    item.origin_review_required = origin_country_review_required or bool(item.origin_recommendation_review_reasons)
     item.requires_proof_review = "proof_or_licence_present" in origin.required_evidence
     if origin.country_of_origin_result is not None:
         item.origin_confidence = origin.country_of_origin_result.confidence
