@@ -9,6 +9,7 @@ from fasthtml.common import A, Button, Details, Div, Form, Input, Label, P, Stro
 from app.i18n import t
 from app.review_issue_localization import review_issue_field_label
 from customs_assistant.batch.models import BatchJob
+from customs_assistant.batch.document_intelligence.models import DeclarationFact
 from customs_assistant.batch.document_intelligence.review_queue import ReviewQueue, ReviewQueueItem, build_review_queue
 from customs_assistant.batch.document_intelligence.review_state import project_reviewed_packet
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
@@ -118,6 +119,22 @@ def package_breakdown_choices(job: BatchJob, issue: ReviewQueueItem) -> dict[str
             if document not in ambiguous and kinds[document] == all_kinds}
 
 
+def _package_fact_source_rows(fact: DeclarationFact | None) -> set[tuple[str, ...]]:
+    """Identify exact source rows; shared counts or document pages are not links."""
+    identities: set[tuple[str, ...]] = set()
+    for anchor in fact.anchors if fact else ():
+        identities.update(("observation", observation) for observation in anchor.observation_ids if observation)
+        source = anchor.source_document_id or anchor.source_segment_id
+        if not source or anchor.page_number is None:
+            continue
+        prefix = (source, anchor.source_segment_id, str(anchor.page_number))
+        if anchor.table_id and anchor.row_number is not None:
+            identities.add((*prefix, "table", anchor.table_id, str(anchor.row_number)))
+        elif anchor.line_number is not None:
+            identities.add((*prefix, "line", str(anchor.line_number)))
+    return identities
+
+
 def apply_package_source_choice(job: BatchJob, issue: ReviewQueueItem, document: str, *, actor_id: str) -> None:
     """Record a source choice as reviewed corrections; never edit raw extraction."""
     from app.routes.batch_flow_resolution import apply_diff_value_pick
@@ -130,7 +147,7 @@ def apply_package_source_choice(job: BatchJob, issue: ReviewQueueItem, document:
     chosen = choices[document]
     snapshot = job.packet_snapshot_ledger.current_snapshot
     bundle = project_reviewed_packet(job.document_bundle, snapshot)
-    count_kinds: dict[str, set[str]] = {}
+    linked_packages: dict[str, tuple[str, set[tuple[str, ...]]]] = {}
     corrections: dict[str, str] = {}
     for row in bundle.declaration_facts.packages.rows:
         key = f"package.rows[{row.row_id}].package_count"
@@ -138,21 +155,29 @@ def apply_package_source_choice(job: BatchJob, issue: ReviewQueueItem, document:
             continue
         kind = str(row.package_type.value).strip().casefold().rstrip("s")
         count = normalize_repair_value("package_count", str(row.package_count.value))
-        count_kinds.setdefault(count, set()).add(kind)
+        linked_packages[row.row_id] = (kind, _package_fact_source_rows(row.package_count))
         if chosen.get(kind) != count:
             corrections[key] = chosen[kind]
-    # Preserve explicit row identity. A repeated count across package types is
-    # not sufficient evidence to reallocate a goods row.
+    # A source choice may propagate only through a unique source-row link.
+    # Never copy a summary quantity to unrelated or multiple goods lines.
+    goods = {line.line_id: line for line in bundle.declaration_facts.goods.lines}
+    package_owners: dict[str, str] = {}
     row_edits: dict[str, str] = {}
     for row in snapshot.reviewed_rows:
-        if not row.package_count:
+        line = goods.get(row.line_id)
+        if not row.package_count or line is None:
             continue
-        count = normalize_repair_value("package_count", row.package_count)
-        kinds = count_kinds.get(count, set())
-        if len(kinds) > 1:
+        identities = _package_fact_source_rows(line.package_count)
+        matches = [identity for identity, (_, anchors) in linked_packages.items() if identities & anchors]
+        if len(matches) > 1:
             raise ValueError("ambiguous_package_row")
-        if len(kinds) == 1:
-            selected = chosen[next(iter(kinds))]
+        if matches:
+            identity = matches[0]
+            if identity in package_owners:
+                raise ValueError("ambiguous_package_row")
+            package_owners[identity] = row.line_id
+            selected = chosen[linked_packages[identity][0]]
+            count = normalize_repair_value("package_count", row.package_count)
             if count != selected:
                 row_edits[row.line_id] = selected
     reason = f"package_breakdown_source_choice:{document}"

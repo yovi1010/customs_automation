@@ -1,6 +1,7 @@
 """Extraction is bounded, isolated, resumable, and independent of OCR progress."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -10,6 +11,61 @@ from customs_assistant.batch.models import BatchJob
 from customs_assistant.batch.orchestration import BatchJobRepository, DurableStageOrchestrator
 from customs_assistant.core.config import get_config
 from customs_assistant.core.extraction_profiles import MISTRAL_LUNA_V1_EXTRACTION_PROFILE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ocr_text", ["", " \n\t"])
+async def test_blank_ocr_selected_for_visual_recovery_survives_packet_merge(monkeypatch, ocr_text):
+    """Image-only evidence stays in the packet as an unverified sourced candidate."""
+    from customs_assistant.batch.document_intelligence.structured_extraction import DocumentObjectExtractionAgent
+    from customs_assistant.batch.document_intelligence.models import DocumentType
+
+    class Provider:
+        image_calls = 0
+
+        async def generate_with_image(self, prompt, image_base64, **kwargs):
+            self.image_calls += 1
+            assert image_base64 == "synthetic-image"
+            return json.dumps({
+                "classification": {"document_type": "unknown", "verdict": "unknown", "confidence": 0.2},
+                "fields": [{
+                    "key": "goods.material_family", "verdict": "replace",
+                    "value": "polypropylene resin", "source_excerpt": "Composition: polypropylene resin",
+                    "confidence": 0.6,
+                }],
+            })
+
+        async def generate(self, *args, **kwargs):
+            raise AssertionError("Blank OCR must use the supplied source image")
+
+    provider = Provider()
+    monkeypatch.setattr(service, "DocumentObjectExtractionAgent", lambda **kwargs: DocumentObjectExtractionAgent(
+        llm_provider=provider, enabled=True, repair_enabled=False, verify_material_fields=False, **kwargs,
+    ))
+    documents = [
+        DocumentInput(filename="selected-photo.pdf", file_id=7, page_range=[3], text=ocr_text,
+                      confirmed_document_type=DocumentType.UNKNOWN),
+        DocumentInput(filename="other-page.pdf", file_id=7, page_range=[2], text=""),
+        DocumentInput(filename="other-file.pdf", file_id=8, page_range=[3], text=""),
+    ]
+    output = await service.extract_packet_documents(
+        documents, profile=MISTRAL_LUNA_V1_EXTRACTION_PROFILE, job_id="photo-recovery", owner_id="owner",
+        tenant_id="tenant", language="en",
+        visual_recovery=service.VisualRecoveryInput(file_id=7, page_number=3, image_base64="synthetic-image"),
+    )
+
+    assert provider.image_calls == 1
+    assert [record.filename for record in output.documents] == ["selected-photo.pdf"]
+    candidate = next(fact for fact in output.declaration_facts.alternatives
+                     if fact.key == "goods.material_family")
+    assert candidate.value == "polypropylene resin"
+    assert candidate.requires_confirmation is True
+    assert candidate.verification_status.value == "not_checked"
+    assert candidate.anchors[0].source_document == "selected-photo.pdf"
+    assert candidate.anchors[0].page_number == 3
+    assert candidate.anchors[0].source_type == "original_source_image_candidate"
+    assert "visual_page_recovery_requires_review:file:7:page:3" in output.missing_information
+    assert [document.text for document in documents] == [ocr_text, "", ""]
 
 
 @pytest.mark.asyncio

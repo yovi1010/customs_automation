@@ -1906,11 +1906,14 @@ class DocumentReconciler(
         packet_id: str | None = None,
         tenant_id: str = "unscoped",
         extracted_bundles: list[DocumentBundle] | None = None,
+        include_empty_documents: bool = False,
     ) -> DocumentBundle:
         """Reconcile multiple uploaded OCR documents into one shipment bundle.
 
         Args:
             documents: OCR text records for one shipment.
+            include_empty_documents: Retain explicitly selected image-only inputs
+                while constructing or merging visual recovery evidence.
 
         Returns:
             Shipment-level bundle with merged goods, evidence, and conflicts.
@@ -1919,7 +1922,7 @@ class DocumentReconciler(
             None.
         """
 
-        processable_documents = [document for document in documents if document.text.strip()]
+        processable_documents = [document for document in documents if document.text.strip() or include_empty_documents]
         if extracted_bundles is None:
             child_bundles = self._reconcile_child_documents(processable_documents)
         else:

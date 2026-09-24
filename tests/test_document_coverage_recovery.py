@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import asyncio
 import io
 import json
 import hashlib
@@ -113,7 +114,8 @@ async def test_editor_uses_one_original_image_with_chunked_evidence() -> None:
 
 
 @pytest.mark.asyncio
-async def test_skipped_editor_chunks_are_explicitly_unchecked() -> None:
+@pytest.mark.parametrize("failure", ["invalid_json", "provider_error"])
+async def test_skipped_editor_chunks_are_explicitly_unchecked(failure: str) -> None:
     class Provider:
         calls = 0
 
@@ -124,6 +126,8 @@ async def test_skipped_editor_chunks_are_explicitly_unchecked() -> None:
                     "classification": {"document_type": "unknown", "verdict": "confirm", "confidence": 0.2},
                     "fields": [],
                 })
+            if failure == "provider_error":
+                raise TimeoutError("Synthetic provider timeout")
             return "not-json"
 
         async def generate_with_image(self, *args: object, **kwargs: object) -> str:
@@ -156,6 +160,76 @@ async def test_skipped_editor_chunks_are_explicitly_unchecked() -> None:
     field_event = next(event for event in trace.events if event.stage.value == "field_edit")
     assert "evidence_chunk_unchecked" in field_event.reason_codes
     assert provider.calls > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["text", "image", "structured"])
+async def test_editor_preserves_successful_chunks_after_provider_failure(mode: str) -> None:
+    """A failed middle chunk cannot discard fields from successful chunks."""
+    class Provider:
+        model = "gpt-6-luna" if mode == "structured" else "synthetic"
+        calls = 0
+
+        async def generate(self, **kwargs: object) -> str:
+            self.calls += 1
+            if self.calls == 2:
+                raise TimeoutError("Synthetic provider timeout")
+            key = "goods.description" if self.calls == 1 else "goods.material_family"
+            return json.dumps({
+                "classification": {"document_type": "unknown", "verdict": "confirm", "confidence": 0.2},
+                "restart_required": False,
+                "fields": [{"key": key, "verdict": "replace", "value": "synthetic resin",
+                            "source_excerpt": "synthetic resin", "confidence": 0.6}],
+            })
+
+        async def generate_with_image(self, **kwargs: object) -> str:
+            return await self.generate(**kwargs)
+
+        async def generate_structured(self, **kwargs: object) -> object:
+            from customs_assistant.batch.document_intelligence.extraction_editor import ExtractionEditorWireResponse
+            raw = await self.generate(**kwargs)
+            return SimpleNamespace(parsed=ExtractionEditorWireResponse.model_validate_json(raw))
+
+    provider = Provider()
+    result = await DocumentExtractionEditor(provider).generate(
+        ocr_text="synthetic resin", filename="synthetic.pdf",
+        schema=get_review_schema(DocumentType.UNKNOWN), draft={},
+        deterministic_type=DocumentType.UNKNOWN,
+        evidence_chunks=["synthetic resin"] * 3,
+        source_image_base64="synthetic-image" if mode == "image" else None,
+    )
+    assert result is not None
+    assert result.unprocessed_chunk_indexes == [2]
+    assert {edit.key for edit in result.fields} == {"goods.description", "goods.material_family"}
+    assert provider.calls == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["first_provider_error", "cancel_after_success"])
+async def test_editor_preserves_initial_failure_and_cancellation_semantics(failure: str) -> None:
+    class Provider:
+        calls = 0
+
+        async def generate(self, **kwargs: object) -> str:
+            self.calls += 1
+            if failure == "first_provider_error":
+                raise TimeoutError("Synthetic provider unavailable")
+            if self.calls == 2:
+                raise asyncio.CancelledError()
+            return json.dumps({
+                "classification": {"document_type": "unknown", "verdict": "confirm", "confidence": 0.2},
+                "fields": [],
+            })
+
+    provider = Provider()
+    with pytest.raises(TimeoutError if failure == "first_provider_error" else asyncio.CancelledError):
+        await DocumentExtractionEditor(provider).generate(
+            ocr_text="synthetic", filename="synthetic.pdf",
+            schema=get_review_schema(DocumentType.UNKNOWN), draft={},
+            deterministic_type=DocumentType.UNKNOWN,
+            evidence_chunks=["synthetic"] * 3,
+        )
+    assert provider.calls == (1 if failure == "first_provider_error" else 2)
 
 
 @pytest.mark.asyncio

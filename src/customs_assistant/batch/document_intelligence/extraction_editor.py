@@ -607,30 +607,40 @@ class DocumentExtractionEditor:
                 language=language,
                 type_locked=type_locked or index > 0,
             )
-            if "gpt-6-luna" in str(getattr(active_provider, "model", "")).lower():
-                typed = await active_provider.generate_structured(
-                    prompt=user, response_model=ExtractionEditorWireResponse,
-                    system=f"{system}\n\n{language_instruction}",
-                    images=[source_image_base64] if source_image_base64 and index == 0 else None,
-                    max_tokens=6000, reasoning_effort="low",
-                )
-                raw = typed.parsed.model_dump_json()
-            elif source_image_base64 and index == 0:
-                raw = await active_provider.generate_with_image(
-                    prompt=user,
-                    image_base64=source_image_base64,
-                    system=f"{system}\n\n{language_instruction}",
-                    temperature=0.0,
-                    json_mode=True,
-                )
-            else:
-                raw = await active_provider.generate(
-                    prompt=user,
-                    system=f"{system}\n\n{language_instruction}",
-                    temperature=0.0,
-                    max_tokens=6000,
-                    json_mode=True,
-                )
+            try:
+                if "gpt-6-luna" in str(getattr(active_provider, "model", "")).lower():
+                    typed = await active_provider.generate_structured(
+                        prompt=user, response_model=ExtractionEditorWireResponse,
+                        system=f"{system}\n\n{language_instruction}",
+                        images=[source_image_base64] if source_image_base64 and index == 0 else None,
+                        max_tokens=6000, reasoning_effort="low",
+                    )
+                    raw = typed.parsed.model_dump_json()
+                elif source_image_base64 and index == 0:
+                    raw = await active_provider.generate_with_image(
+                        prompt=user,
+                        image_base64=source_image_base64,
+                        system=f"{system}\n\n{language_instruction}",
+                        temperature=0.0,
+                        json_mode=True,
+                    )
+                else:
+                    raw = await active_provider.generate(
+                        prompt=user,
+                        system=f"{system}\n\n{language_instruction}",
+                        temperature=0.0,
+                        max_tokens=6000,
+                        json_mode=True,
+                    )
+            except Exception:
+                # The first response establishes the document type. Without
+                # it, preserve the caller's existing provider-failure handling.
+                # Later failures must not discard successful evidence chunks.
+                # CancelledError is a BaseException and still propagates.
+                if not responses:
+                    raise
+                unprocessed_chunk_indexes.append(index + 1)
+                continue
             response, _paths = parse_extraction_editor_response(
                 raw,
                 enforce_restart_gate=not type_locked and index == 0,

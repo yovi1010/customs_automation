@@ -49,12 +49,13 @@ async def extract_packet_documents(
     reviewable but are not cached as successful extraction.
     """
     config = get_config()
-    inputs = [document for document in documents if document.text.strip()]
-    semaphore = asyncio.Semaphore(config.document_extraction_max_concurrency)
-    completed = 0
-    recovery_document = next((doc for doc in inputs if visual_recovery is not None
+    recovery_document = next((doc for doc in documents if visual_recovery is not None
+        and visual_recovery.image_base64.strip()
         and doc.file_id == visual_recovery.file_id
         and (not doc.page_range or visual_recovery.page_number in doc.page_range)), None)
+    inputs = [document for document in documents if document.text.strip() or document is recovery_document]
+    semaphore = asyncio.Semaphore(config.document_extraction_max_concurrency)
+    completed = 0
 
     async def extract_one(document: DocumentInput) -> DocumentBundle:
         nonlocal completed
@@ -110,7 +111,10 @@ async def extract_packet_documents(
                     if attempt is None:
                         raise RuntimeError("Document extraction is already running or its retry budget is exhausted.")
             if output is None:
-                base = await asyncio.to_thread(DocumentReconciler().reconcile_documents, [document])
+                base = await asyncio.to_thread(
+                    DocumentReconciler().reconcile_documents, [document],
+                    include_empty_documents=recovery is not None,
+                )
                 async def enrich_and_recover() -> DocumentBundle:
                     extracted = await agent.enrich_bundle(
                             ocr_text=document.text, base_bundle=base, filename=document.filename,
@@ -165,7 +169,15 @@ async def extract_packet_documents(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-    return await asyncio.to_thread(
+    merged = await asyncio.to_thread(
         DocumentReconciler().reconcile_documents, inputs, packet_id=job_id,
         tenant_id=tenant_id, extracted_bundles=children,
+        include_empty_documents=recovery_document is not None,
     )
+    # Packet reconciliation recomputes missing fields. Keep the distinct visual
+    # review requirement alongside the still-unverified recovered candidates.
+    if recovery_document is not None and visual_recovery is not None:
+        marker = f"visual_page_recovery_requires_review:file:{visual_recovery.file_id}:page:{visual_recovery.page_number}"
+        if any(marker in child.missing_information for child in children) and marker not in merged.missing_information:
+            merged.missing_information.append(marker)
+    return merged

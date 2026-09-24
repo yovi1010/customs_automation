@@ -39,6 +39,8 @@ Final local release verification passed: **6,353 passed, 14 skipped, 6 integrati
 
 The repository's configured CI Ruff lint/format checks and gradual mypy subset passed locally. The CI regulatory-content fixture built and validated successfully. Independent extraction, workflow and packet-reconciliation reviews found no remaining blocker after regression fixes. GitHub CI results and the merge record are recorded on the release PR.
 
+PR review follow-up corrected three additional edge cases before merge: package source selections now propagate to goods only through unique source-row/observation links; selected image-only recovery documents survive extraction and reconciliation as unverified evidence; later chunk-provider failures retain successful earlier evidence and explicitly mark unchecked chunks. Each issue has a failing-before/passing-after regression. Focused offline runs passed: 33 package/workflow tests, 74 extraction-editor tests, 24 packet/recovery tests and 94 reconciliation tests (these subsets overlap). An independent review of all three fixes found no remaining blocker.
+
 Detailed reports retain exact commands, regression results and whether a check used mocked services or an authorized live call:
 
 - [Mistral/Luna integration verification](mistral_luna_batch_fix_verification_2026-09-24.md)
