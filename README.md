@@ -1,54 +1,69 @@
-# Customs Assistant
+# Customs Automation Platform
 
 [![CI](https://github.com/yovi1010/customs_automation/actions/workflows/ci.yml/badge.svg)](https://github.com/yovi1010/customs_automation/actions/workflows/ci.yml)
 
-End-to-end AI-powered customs classification, origin determination, and valuation assistant.
+Document-driven customs preparation and review, with AI-assisted extraction, classification, origin assessment, and valuation.
+
+The main BATCH workflow turns document packets into reviewable declaration drafts: upload → extract and reconcile evidence → resolve disputes → normalize and group goods lines → review customs decisions → export Excel and audit outputs.
+
+Human review remains explicit and auditable. Provisional suggestions are not approved evidence, final legal advice, or autonomous customs filing.
 
 ## Features
 
-- **TARIC Classification**: One-shot classification with clarification flow (4-8 seconds vs 60s)
+- **Document Packet Extraction**: PDF text/OCR, logical document segmentation, structured facts, and document/page provenance.
+- **Packet Validation**: Primary-invoice selection, missing-document checks, cross-document inconsistencies, extraction coverage, and reviewer actions.
+- **Declaration Line Grouping**: Deterministic classification groups using tariff candidates and product identity, preserving member-line identities.
+- **TARIC Classification**: Classification candidates, clarification, declarability checks, and evidence-backed reviewer decisions.
 - **Live TARIC Integration**: Real-time duty rate fetching via the official EU SOAP API.
 - **Declarability Check**: Automatic validation to ensure TARIC codes are valid leaf nodes (headings are rejected).
 - **ECJ Rulings**: Official-source ECJ classification precedent retrieval with deterministic relevance gating.
 - **BTI Search**: Hybrid BTI retrieval with active-only display and deterministic warning gates.
-- **Audit Trail Export**: Generate exhaustive JSON/Markdown reports of classification decisions including legal context.
+- **Excel and Audit Exports**: Packet-aware workbooks, CSV results, BATCH PDF/JSON audit packs, and classification JSON/Markdown reports.
 - **Origin Determination**: Preferential origin assessment with separate Chat advisory and Batch filing-readiness semantics.
 - **Customs Valuation**: Automated customs value calculation based on Incoterms (CIF, FOB, EXW, etc.) and invoice extractions.
 - **Packet Review and Editable Drafts**: Show meaningful cross-document disputes, retain field citations, and calculate provisional suggestions without requiring every declaration field first.
-- **BG415A Draft XML Export**: Generate guarded, unsigned MISV 5.07 BG415A XML drafts from reviewed batch declarations with readiness JSON and local XSD validation.
+- **BG415A Draft XML Export**: Incomplete work-in-progress XML and a separate feature-flagged, approved-snapshot export with readiness checks and local XSD validation.
+- **Durable BATCH Processing**: SQLite-backed jobs and source files, stage leases, progress checkpoints, recovery, and retention handling.
 
 ## Architecture
 
+```text
+app/                               # FastHTML UI, routes, HTMX surfaces, file repository
+├── pages/batch_flow/               # Upload, analysis, disputes, editable draft, declaration
+├── pages/batch/                    # BATCH review and domain-detail surfaces
+└── main.py                        # Application wiring and shared routes/exports
 src/customs_assistant/
-├── core/           # LLM providers, models, session management, duty service
-│   └── duty_service.py # Live EU TARIC SOAP API client (shared)
-├── classification/ # TARIC code classification + ECJ search
-│   ├── bti_search.py       # BTI database search
-│   ├── ecj_search.py       # ECJ ruling search (LLM-based, expensive)
-│   └── ecj_local_search.py # ECJ ruling search (local embeddings, cheap) ⭐
-├── origin/         # Origin determination (RAG)
-├── valuation/      # Customs value calculation
-├── export/         # Audit trail export (JSON/Markdown)
-├── misv/           # MISV BG415A draft XML export models, mapper, writer, schema validation
-├── data/           # HS/CN notes, origin rules, ECJ index
-│   └── ecj_index/  # Local ECJ embeddings index
-└── app/            # FastAPI + Dash UI (WIP)
+├── batch/                         # Job runner, decision pipeline, line grouping, exports
+│   └── document_intelligence/      # DocumentBundle, extraction, validation, review snapshots
+├── core/                          # Config, LLM abstraction, shared models, content, duty service
+├── classification/                # TARIC classification, BTI/ECJ retrieval and evidence gates
+├── origin/                        # Advisory and declaration-origin workflows
+├── valuation/                     # Valuation methods, evidence, and declaration worksheets
+├── export/                        # Classification audit reports (JSON/Markdown)
+├── audit_pack/                    # BATCH audit-pack exports (PDF/JSON)
+├── misv/                          # BG415A mapping, XML, snapshots, schema validation
+├── observability/                 # Redacted telemetry and runtime health
+└── data/                          # Packaged reference data and indexes
+tests/                             # Unit, workflow, packet-regression and integration tests
+docs/                              # Architecture, operations, mapping and acceptance contracts
+```
 
 ## Quick Start
 
 ```bash
-# Install
+# Install (Python 3.11+)
 pip install -e .
 
-# Set environment variables
+# Copy configuration and set keys for the providers you use
+cp .env.example .env
 export OPENAI_API_KEY=...
-export ANTHROPIC_API_KEY=...
-export GOOGLE_API_KEY=...
+# For Mistral OCR on scanned documents/images:
+export MISTRAL_API_KEY=...
 
 # Run App (FastHTML UI)
 python app/main.py
 
-# Run App with mock LLM (no API keys needed, zero cost)
+# Run App with mocked LLM responses (OCR/TARIC remain separate)
 CUSTOMS_USE_MOCK_LLM=true python app/main.py
 
 # Setup BTI Database (One-time)
@@ -60,6 +75,15 @@ python setup_bti_database.py --csv-dir data/bti_csvs --build-vector-index
 # Setup ECJ Local Search Index (One-time, see below)
 python setup_ecj_index.py
 ```
+
+For PowerShell, set variables before starting the app:
+
+```powershell
+$env:CUSTOMS_USE_MOCK_LLM = 'true'
+python app/main.py
+```
+
+Mock mode needs no LLM key for mocked calls, but does not disable external OCR, TARIC, or embedding requests. Use the offline packet fixtures below for verification without live services.
 
 ## Packet Regression And Codex Guardrails
 
@@ -78,11 +102,32 @@ see [Packet Acceptance Test Matrix](docs/packet_acceptance_matrix.md) and
 
 ### Document packets
 
-Upload the packet, select its main invoice, and review document classification. The next screen presents meaningful cross-document disputes; when none remain, the flow opens Draft and starts provisional suggestions automatically. Missing fields stay editable in Draft, including after a calculation failure. Source actions open the cited document/page when provenance is available.
+1. Upload the packet, review document types, and select its main invoice. Extraction retains document/page evidence and treats supporting documents separately from primary goods rows.
+2. Review meaningful cross-document disputes and extraction issues. Corrections and source choices are recorded in review state.
+3. Open the editable Draft and inspect provisional classification, origin, valuation, and duty suggestions. Missing declaration fields remain editable.
+4. Explicitly confirm review. Approved downstream processing is bound to the reviewed packet snapshot and source line set; provisional calculations do not themselves approve evidence.
+5. Review domain decisions and declaration readiness, then export the current draft or reviewed outputs through the appropriate export path.
+
+When no meaningful cross-document disputes remain, the flow opens Draft and starts provisional suggestions automatically. Missing fields stay editable even after a calculation failure. Source actions open the cited document/page when provenance is available.
 
 Confirming review is a separate audited action; opening Draft or calculating suggestions does not approve the evidence. The full declaration form and unsigned work-in-progress XML use the same current reviewed/preview data. Missing or unavailable TARIC, origin, and duty results remain explicitly unresolved. After a source or declaration-date change, recalculate affected results before reviewing them again.
 
 See the [September 2026 packet workflow release summary](docs/plans/packet_workflow_release_2026-09-24.md) for configuration boundaries, implementation references, and verification limits.
+
+The authoritative bundle path runs through `BatchProcessor` and `BatchDecisionPipeline`: normalization, deterministic classification grouping, classification workbenches, valuation worksheets, origin assessment, and TARIC/NTM enrichment. Expected domain failures can preserve completed outputs while exposing the failed domain for review. Approval and line-integrity failures block approved processing.
+
+### BATCH Excel, CSV, and audit packs
+
+Exports are scoped to the current user's job:
+
+| Output | Route | Contents |
+| --- | --- | --- |
+| Excel | `/batch/export/<job_id>/excel` | Packet-aware declaration workbook when review data exists; otherwise Items and Decision Audit sheets |
+| CSV | `/batch/export/<job_id>/csv` | Line-item results |
+| PDF audit pack | `/batch/export/<job_id>/audit-pack` | Reviewable BATCH decision and evidence report |
+| JSON audit pack | `/batch/export/<job_id>/audit-pack.json` | Structured audit-pack data |
+
+Packet workbooks include Declaration Lines, EUCDM Field Map, Evidence Dossier, Packet Summary, Line Groups, Validation Issues, Classification Review, TARIC NTM Status, Review Issues, and Correction Events. Packet Comparison and Packet Checks sheets are included when their data is available. Missing enrichment remains explicitly unresolved; downloading a workbook does not approve the declaration.
 
 ### Classification & Origin
 
@@ -99,25 +144,33 @@ print(result.ecj_rulings)  # Relevant court decisions
 # Determine origin
 origin = await assistant.query_origin(
     hs_code="020230",
-    agreement="eu_uk_tca",
-    question="Can I get preferential treatment if beef is from UK?"
+    question="Under the EU-UK TCA, can beef from the UK receive preferential treatment?"
 )
 ```
+
+Run these async calls inside an async function or an environment supporting top-level `await`. Codes and conclusions depend on the supplied evidence; the example code is illustrative.
 
 ### Origin: Chat Advisory vs Batch Filing
 
 Origin has two operating modes:
 
 - **Chat advisory** is a consultant workflow. It may say a product likely qualifies when the user confirms the accepted proof basis and transport facts, but the answer remains conditional on the documents being valid and retained.
-- **Batch filing** is declaration-preparation logic. It stays strict and blocks direct filing unless the PSR and origin evidence pack are filing-ready.
+- **Batch declaration preparation** keeps origin readiness strict: unresolved product-specific rules (PSR) and proof requirements remain review blockers. Reviewer proof acknowledgements and overrides are explicit and auditable. The app does not submit declarations.
 
 See [Origin Advisory vs Filing Readiness](docs/origin_advisory_vs_filing.md) for the full flow diagrams, behavior matrix, and testing contract.
 
 ### Batch BG415A Draft XML Export
 
-Reviewed batch declaration data can be mapped to a local, unsigned MISV 5.07
-BG415A XML draft for operator review. Enable the feature flag before starting
-the app:
+There are two distinct unsigned MISV 5.07 BG415A export paths:
+
+| Path | Requirements and meaning |
+| --- | --- |
+| `/batch/flow/<job_id>/export/xml` | Work-in-progress XML from current draft/preview data. Can be incomplete; requires draft lines and rejects export during recalculation. Does not require snapshot approval or `CUSTOMS_FEATURE_XML_EXPORT`. |
+| `/batch/export/<job_id>/xml` | Guarded export from an immutable, approved declaration snapshot. Requires the feature flag, readiness/schema checks, exact-hash approval, and durable acknowledgement. |
+
+The work-in-progress response identifies itself with `X-BG415A-Draft-Only: true` and `X-BG415A-Incomplete: true`; it does not carry the guarded path's readiness guarantee.
+
+To enable the guarded snapshot path before starting the app:
 
 ```bash
 CUSTOMS_FEATURE_XML_EXPORT=true python app/main.py
@@ -140,19 +193,50 @@ does not represent customs acceptance, clearance, or legal advice. See
 ```python
 from customs_assistant.core.duty_service import TaricDutyService
 
-# Fetch live duty rate (validates if code is declarable)
+# Inside an async function or an environment supporting top-level await
 service = TaricDutyService()
-rate = service.get_duty_rate("8471300000", "US")  # Laptops from US
-print(f"Duty Rate: {rate}%")  # 0.0%
+rate = await service.get_duty_rate("8471300000", "US")
+if rate is None:
+    print("Duty rate unresolved: review evidence and service availability")
+elif rate == -1.0:
+    print("Duty expression requires manual calculation")
+else:
+    print(f"Duty Rate: {rate}%")
 ```
 
 ## Local Testing & Verification
 
-Several scripts are provided to test core integrations locally without the full UI:
+Install test tooling with `pip install -e ".[dev]"`. Start with the offline packet-regression command above or a targeted unit/workflow test:
+
+```bash
+CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/test_batch_flow_draft_xml_export.py tests/test_batch_export.py tests/test_batch_job_recovery.py tests/test_batch_approval_decision_gate.py tests/test_batch_partial_domain_results.py -q
+```
+
+Unit/workflow tests should isolate OCR, LLM, TARIC, and other network dependencies. Mock LLM mode alone is not a network-isolation guarantee. Live integration tests require explicit opt-in and provider configuration; do not use them as offline smoke tests.
+
+Additional integration/debugging utilities are available; inspect their live-service requirements before running:
 
 - `tests/test_taric_api.py`: Tests live connection to EU TARIC database with multiple scenarios.
 - `manual_verify_integration.py`: Simulates a full session (Classification -> Valuation -> Duty calculation).
 - `debug_taric_declarable.py`: Utility to check if a TARIC code is a valid leaf node for customs.
+
+## BATCH Storage and Runtime Readiness
+
+The application uses authoritative SQLite-backed job and raw-file repositories. Durable stage claims/leases, progress checkpoints, and startup recovery support eligible interrupted work; unresolved review state remains visible instead of being treated as success.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `CUSTOMS_BATCH_JOB_REPOSITORY_PATH` | `~/.customs_automation/batch_jobs.sqlite` | Jobs, stage state, and derived artifacts |
+| `CUSTOMS_BATCH_FILE_REPOSITORY_PATH` | `data/batch_files.db` | Owner-scoped raw documents |
+| `CUSTOMS_BATCH_RETENTION_TTL_MINUTES` | `120` | Shared inactivity TTL for raw sources and derived jobs |
+
+Use writable storage and plan retention deliberately for longer review sessions. Recovery applies to eligible durable work, not a guarantee that every failed provider operation resumes automatically.
+
+Runtime diagnostics distinguish developer, production-ready, and degraded-review modes. Readiness checks cover the product master, origin index, OCR, LLM configuration, TARIC content, and active schema release. Missing capabilities restrict readiness even when the UI starts. Protected environments also require a non-development `SESSION_SECRET`.
+
+Inspect `/health/readiness` and the BATCH readiness banner. Startup checks are read-only and offline; they validate configuration and assets, not live-provider reachability or legal correctness. The bundled locally unverified MISV schema does not establish production readiness.
+
+See [Production Readiness](docs/production_readiness.md), [BATCH Security](docs/batch_security.md), and [OCR/LLM Privacy](docs/security/ocr_llm_privacy.md).
 
 ## Configuration
 
@@ -169,12 +253,12 @@ cp .env.example .env
 CUSTOMS_LLM_PROVIDER=openai
 CUSTOMS_LLM_MODEL=gpt-5-mini
 
-# ECJ Search Mode: "local" (recommended, cheap) or "llm" (expensive, real-time)
+# ECJ Search Mode: "local" (default) or "llm" (provider-backed discovery)
 CUSTOMS_ECJ_MODE=local
 
 # Optional per-domain override examples:
 CUSTOMS_ECJ_PROVIDER=google
-CUSTOMS_ECJ_MODEL=gemini-2.0-flash
+# Set CUSTOMS_ECJ_MODEL to a model supported by your configured provider.
 ```
 
 Batch extraction also has a separate versioned profile. `CUSTOMS_EXTRACTION_PROFILE=mistral_luna_v1` pins its interpretation calls to OpenAI `gpt-6-luna`; the other registered profiles are `legacy` and `candidate_r3`. A profile without a model override uses `CUSTOMS_DOCUMENT_EXTRACTION_PROVIDER` and `CUSTOMS_DOCUMENT_EXTRACTION_MODEL`. Batch classification uses `CUSTOMS_BATCH_CLASSIFICATION_PROVIDER` and `CUSTOMS_BATCH_CLASSIFICATION_MODEL`, with global settings as fallbacks; set these explicitly if batch classification must stay on Luna independently of the global model. A global model change alone does not select the extraction profile or OCR provider. Restart workers after changing configuration. Production profile promotion remains subject to the [activation and rollback gates](docs/quality/extraction_profile_operations.md).
@@ -217,34 +301,36 @@ CUSTOMS_NVIDIA_MODEL_PROFILE=qwen3-coder
 # CUSTOMS_NVIDIA_STREAM=false
 ```
 
-### Mock LLM (Zero-Cost Development & Testing)
+### Mock LLM Development & Testing
 
-Set `CUSTOMS_USE_MOCK_LLM=true` to replace all LLM calls with instant pre-defined responses — no API keys required.
+Set `CUSTOMS_USE_MOCK_LLM=true` to select predefined responses through the LLM provider abstraction. Mocked LLM calls require no provider key and incur no LLM API charges.
 
 ```bash
 # Start web app with mock LLM
 CUSTOMS_USE_MOCK_LLM=true python app/main.py
-.\.venv\Scripts\python.exe app\main.py
 
-# Run tests without API costs
-CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/
+# Run the offline packet regression suite
+CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/regression/test_packet_regression.py -m packet_regression -q
 ```
 
-The mock provider returns realistic responses for common products (laptops → `8471300000`, frozen beef → `0202305090`) and covers all workflows: classification, origin, valuation, OCR extraction, and conversational clarification. See `COST_SAVING_GUIDE.md` for the full options including Ollama (local LLMs).
+The mock provider supports development of classification, origin, valuation, text extraction, and clarification flows. It does not reproduce live model quality or perform real OCR. Mistral OCR, live TARIC, and embedding clients have separate network paths; the mock flag does not disable them. See [Cost Saving Guide](COST_SAVING_GUIDE.md) for additional options including Ollama.
 
 ### Rate Limiting (Batch Processing)
 
 To avoid hitting API rate limits during batch processing, configure the requests per minute:
 
 ```bash
-# Free tier (default, safe for 5 RPM limits)
+# Code default
+export CUSTOMS_BATCH_RPM=30
+
+# Example for a lower provider quota
 export CUSTOMS_BATCH_RPM=4
 
 # Paid tier (adjust based on your quota)
 export CUSTOMS_BATCH_RPM=60
 ```
 
-The batch processor will automatically space requests to stay under your limit. Default is 4 RPM (~15 seconds between items) to safely work with free tier API quotas.
+The shared BATCH limiter spaces calls that acquire it. The code default is 30 RPM (approximately two seconds between acquisitions); 4 RPM gives approximately 15 seconds. These are call intervals, not per-item completion times: each line may require multiple operations, and separate OCR/embedding clients are not governed by a universal quota. Configure the limit for your provider and deployment.
 
 ### View Current Config
 
@@ -253,22 +339,33 @@ python config_tool.py              # Show current configuration
 python config_tool.py --show-models # List all available models
 ```
 
-### Recommended Models
+### BATCH Configuration Defaults
 
-| Task | Provider | Model | Why |
-| --- | --- | --- | --- |
-| Classification | OpenAI | gpt-5-mini | Fast, accurate, cost-effective |
-| ECJ Search | Google | gemini-2.0-flash | Only provider with web search |
-| Origin | OpenAI | gpt-5-mini | Good balance of speed/accuracy |
-| Valuation | OpenAI | gpt-5-mini | Structured output for invoices |
+These are code defaults, not a statement about the configuration of a running deployment. Environment overrides and extraction-profile selection can change them.
+
+| Setting | Code default | Scope |
+| --- | --- | --- |
+| `CUSTOMS_EXTRACTION_PROFILE` | `legacy` | Versioned document extraction profile |
+| `CUSTOMS_DOCUMENT_EXTRACTION_PROVIDER` / `CUSTOMS_DOCUMENT_EXTRACTION_MODEL` | `openai` / `gpt-5-mini` | Extraction when the profile does not pin a model |
+| `CUSTOMS_BATCH_CLASSIFICATION_PROVIDER` / `CUSTOMS_BATCH_CLASSIFICATION_MODEL` | `openai` / `gpt-6-luna` | BATCH classification, with global settings as fallbacks |
+| `CUSTOMS_OCR_PRIMARY_PROVIDER` | `mistral` | OCR provider; uses `MISTRAL_API_KEY` |
+| `CUSTOMS_APPROVED_EXTRACTION_HANDOFF_ENABLED` | `true` | Approved snapshot handoff into declaration domains |
+| `CUSTOMS_ECJ_MODE` | `local` | ECJ candidate retrieval mode |
+| `CUSTOMS_FEATURE_XML_EXPORT` | `false` | Guarded snapshot XML export; does not disable work-in-progress XML |
+
+The `mistral_luna_v1` extraction profile pins interpretation to OpenAI `gpt-6-luna`; its name does not itself select or configure OCR.
 
 ### Where Models Are Used
 
 ```text
 src/customs_assistant/
 ├── core/
-│   ├── config.py           ← 🎯 CENTRALIZED CONFIG (start here!)
-│   └── llm_providers.py    ← Factory that reads config
+│   ├── config.py                  # Model, profile, storage and runtime settings
+│   ├── extraction_profiles.py     # Immutable extraction deployment profiles
+│   └── llm_providers.py           # Shared provider factory and mock selection
+├── batch/
+│   ├── document_intelligence/     # Extraction, verification and repair
+│   └── decision_pipeline.py      # BATCH classification and domain orchestration
 ├── classification/
 │   ├── classifier.py       ← Uses config.classification
 │   └── ecj_search.py       ← Uses config.ecj_search
@@ -297,28 +394,20 @@ Note: <https://ec.europa.eu/taxation_customs/dds2/ebti/daily_publications.jsp?La
 
 ---
 
-## ECJ Local Search (Cost-Effective Alternative)
+## ECJ Local Search
 
-The default ECJ search uses LLM-powered web search, which can be expensive ($0.01-0.10 per query).
-The **ECJ Local Search** module provides a free alternative using:
+The default ECJ mode is `local`. It retrieves candidates from a locally built index; `CUSTOMS_ECJ_MODE=llm` selects provider-backed discovery instead.
 
-1. **EUR-Lex SPARQL API** - Free access to EU legal data
-2. **OpenAI Embeddings** - Low-cost semantic search (~$0.00002 per query)
+The local index uses EUR-Lex SPARQL retrieval during construction and OpenAI embeddings for semantic search. Local index storage does not imply fully offline operation: building the index and generating query embeddings can use external services and incur provider charges.
 
 ### How It Works
 
-1. **One-time build**: Downloads all ECJ customs tariff cases (~1,700 cases) via SPARQL, extracts text, and generates embeddings
-2. **Periodic updates**: Re-run to add new cases (ECJ publishes ~10-30 customs cases/year)
+1. **One-time build**: Retrieves cases matching the index builder's SPARQL query, extracts text, and generates embeddings
+2. **Periodic updates**: Re-run to refresh the index with additional cases
 3. **At query time**: Use embeddings to retrieve a broad candidate set, then
    apply deterministic gates before any case is shown
 
-### Cost Comparison
-
-| Method | Per-Query Cost | Notes |
-| --- | --- | --- | --- |
-| LLM Web Search (GPT) | $0.01-0.10 | Uses `web_search` tool |
-| LLM Web Search (Gemini) | $0.005-0.02 | Google Search Grounding |
-| **Local Search** | **~$0.00002** | Just one embedding call |
+Costs and latency depend on the provider, model, input size, index coverage, and retrieval mode. No fixed price or completion-time guarantee is implied.
 
 ### Setup ECJ Local Search
 
@@ -326,10 +415,10 @@ The **ECJ Local Search** module provides a free alternative using:
 # Ensure OPENAI_API_KEY is set
 export OPENAI_API_KEY=your-key-here
 
-# Test with 10 cases first (quick, ~30 seconds)
+# Test with a small case set first
 python setup_ecj_index.py --test
 
-# Full build (~1,700 cases, takes 10-30 minutes, costs ~$0.04)
+# Build the index (uses network services and embeddings)
 python setup_ecj_index.py
 
 # Check index status
@@ -396,7 +485,7 @@ The index consists of:
 
 ### Periodic Updates
 
-ECJ publishes relatively few customs tariff cases (10-30/year), so monthly or quarterly updates are sufficient:
+Choose an update cadence appropriate to your evidence freshness requirements. For example, a monthly refresh on a Unix server:
 
 ```bash
 # Add to crontab for monthly updates
