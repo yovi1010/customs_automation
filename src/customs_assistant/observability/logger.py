@@ -61,12 +61,16 @@ def build_event(
     redacted_metadata: dict[str, TelemetryValue] = (
         redact_mapping(metadata) if metadata is not None else {}
     )
+    from customs_assistant.observability.journey import current_context
+    inherited = current_context()
+    if context is not None:
+        inherited = inherited.model_copy(update=context.model_dump(exclude_none=True))
     return TelemetryEvent(
         event_name=event_name,
         service_name=config.observability_service_name,
         severity=severity,
         status=status,
-        context=context or TelemetryContext(),
+        context=inherited,
         duration_ms=duration_ms,
         metadata=redacted_metadata,
     )
@@ -80,6 +84,7 @@ def emit_event(
     status: TelemetryStatus | None = None,
     duration_ms: float | None = None,
     metadata: dict[str, object] | None = None,
+    safe_details: dict[str, object] | None = None,
 ) -> TelemetryEvent:
     """Build and log a redacted structured telemetry event.
 
@@ -119,6 +124,17 @@ def emit_event(
             _safe_log_key(key): _safe_log_metadata_value(value)
             for key, value in payload["metadata"].items()
         }
+        if safe_details:
+            # Only explicit diagnostic call sites may supply these developer-owned
+            # labels. User strings, DOM text, values, and raw URLs are forbidden.
+            allowed = {"route", "method", "action", "control", "reason_code", "error_class",
+                       "stack_frames", "stage", "provider", "model", "attempt", "timeout_seconds",
+                       "http_status", "revision", "expected_revision", "field", "source",
+                       "file_count", "file_id", "duration_ms", "sequence", "element_index",
+                       "disabled", "kind", "outcome", "app_revision", "call_id"}
+            payload["diagnostics"] = {k: v for k, v in safe_details.items() if k in allowed}
+        from customs_assistant.observability.journey import persist_event
+        persist_event(payload)
         logger.log(
             SEVERITY_TO_LOG_LEVEL[severity],
             json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")),

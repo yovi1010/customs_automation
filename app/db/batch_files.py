@@ -53,6 +53,7 @@ class BatchFileRetentionRecord(BaseModel):
     owner_id: str
     tenant_id: str
     checksum_sha256: str
+    created_at: datetime
     last_accessed_at: datetime
     legal_hold: bool
     retention_protected: bool
@@ -1003,7 +1004,7 @@ class BatchFileRepository:
             rows = connection.execute(
                 "SELECT source.id AS file_id, source.session_id AS owner_id, "
                 "source.tenant_id, COALESCE(source.checksum_sha256, '') AS checksum_sha256, "
-                "source.last_accessed_at, source.legal_hold, "
+                "source.created_at, source.last_accessed_at, source.legal_hold, "
                 "CASE WHEN EXISTS ("
                 "SELECT 1 FROM batch_file_job_refs AS reference "
                 "WHERE reference.file_id = source.id "
@@ -1018,6 +1019,7 @@ class BatchFileRepository:
                 owner_id=str(row["owner_id"]),
                 tenant_id=str(row["tenant_id"]),
                 checksum_sha256=str(row["checksum_sha256"]),
+                created_at=datetime.fromisoformat(str(row["created_at"])),
                 last_accessed_at=datetime.fromisoformat(str(row["last_accessed_at"])),
                 legal_hold=bool(row["legal_hold"]),
                 retention_protected=bool(row["retention_protected"]),

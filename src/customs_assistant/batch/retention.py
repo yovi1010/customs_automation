@@ -30,6 +30,7 @@ class RawRetentionRecord(Protocol):
     owner_id: str
     tenant_id: str
     checksum_sha256: str
+    created_at: datetime
     last_accessed_at: datetime
     legal_hold: bool
     retention_protected: bool
@@ -237,6 +238,7 @@ class BatchRetentionService:
         raw_repository: RawArtifactRepository,
         job_repository: BatchJobRepository,
         ttl_minutes: int = 120,
+        max_age_minutes: int = 0,
     ) -> None:
         """Initialize coordinated retention repositories and TTL."""
 
@@ -245,6 +247,9 @@ class BatchRetentionService:
         self.raw_repository = raw_repository
         self.job_repository = job_repository
         self.ttl = timedelta(minutes=ttl_minutes)
+        if max_age_minutes < 0:
+            raise ValueError("max_age_minutes cannot be negative")
+        self.max_age = timedelta(minutes=max_age_minutes) if max_age_minutes else None
         self._artifact_purger: (
             Callable[[RetentionArtifactPurgeRequest], None] | None
         ) = None
@@ -539,7 +544,11 @@ class BatchRetentionService:
                     _aware_utc(record.last_accessed_at)
                     for record in component.raw_records
                 ] + [_aware_utc(job.last_accessed) for job in component.jobs]
-                if not access_times or max(access_times) >= cutoff:
+                created_times = [_aware_utc(record.created_at) for record in component.raw_records]
+                created_times += [_aware_utc(job.upload_timestamp) for job in component.jobs]
+                absolute_expiry = bool(self.max_age and created_times
+                    and min(created_times) <= current - self.max_age)
+                if not absolute_expiry and (not access_times or max(access_times) >= cutoff):
                     continue
                 if self._component_protected(component):
                     continue
@@ -547,7 +556,8 @@ class BatchRetentionService:
                     intent = self._prepare_component_deletion(
                         component,
                         reason=BatchJobDeletionReason.RETENTION_EXPIRED,
-                        expires_before=cutoff,
+                        # Access cannot extend the absolute upload deadline.
+                        expires_before=None if absolute_expiry else cutoff,
                     )
                 except ValueError:
                     continue
@@ -859,6 +869,13 @@ class BatchRetentionService:
                 error_class=type(exc).__name__,
             )
             raise
+        from customs_assistant.observability.journey import journey_context
+        from customs_assistant.observability.logger import emit_event
+        from customs_assistant.observability.models import TelemetryStatus
+        for job_id in intent.job_ids or (None,):
+            with journey_context(session_id=intent.owner_id, job_id=job_id):
+                emit_event("batch.retention.deleted", status=TelemetryStatus.SUCCESS,
+                           safe_details={"reason_code": reason.value, "file_count": len(intent.file_ids)})
         return intent.file_ids, intent.job_ids
 
     def _cancel_work(self, component: _RetentionComponent) -> None:

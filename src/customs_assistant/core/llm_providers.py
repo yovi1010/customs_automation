@@ -261,13 +261,40 @@ class BaseLLMProvider(ABC):
         provider_name = bound_provider.__class__.__name__ if bound_provider is not None else "unknown"
         model_id = str(getattr(bound_provider, "model", "") or "unknown")
         status = TelemetryStatus.SUCCESS
+        from customs_assistant.observability.journey import failure_metadata
+        from uuid import uuid4
+        details = {"provider": provider_name, "model": model_id,
+                   "timeout_seconds": timeout, "call_id": uuid4().hex}
+        attempts = 0
+        failure = {}
+
+        async def observed_attempt():
+            nonlocal attempts
+            attempts += 1
+            attempt_started = time.perf_counter()
+            emit_event("llm.attempt.started", status=TelemetryStatus.STARTED,
+                       safe_details={**details, "attempt": attempts})
+            try:
+                result = await coro_func(*args)
+            except BaseException as exc:
+                emit_event("llm.attempt.failed", status=TelemetryStatus.FAILURE,
+                           duration_ms=(time.perf_counter() - attempt_started) * 1000,
+                           metadata={"provider_request_id": getattr(exc, "request_id", None)},
+                           safe_details={**details, "attempt": attempts, **failure_metadata(exc)})
+                raise
+            emit_event("llm.attempt.completed", status=TelemetryStatus.SUCCESS,
+                       duration_ms=(time.perf_counter() - attempt_started) * 1000,
+                       safe_details={**details, "attempt": attempts})
+            return result
+
         try:
             return await with_timeout(
-                retry_async(coro_func, *args, max_retries=3, base_delay=1.0),
+                retry_async(observed_attempt, max_retries=3, base_delay=1.0),
                 seconds=timeout,
             )
-        except Exception:
+        except BaseException as exc:
             status = TelemetryStatus.FAILURE
+            failure = failure_metadata(exc)
             raise
         finally:
             duration_ms = (time.perf_counter() - started_at) * 1000
@@ -276,6 +303,7 @@ class BaseLLMProvider(ABC):
                 "llm.call.completed",
                 status=status,
                 duration_ms=duration_ms,
+                safe_details={**details, "attempt": attempts, **failure},
                 metadata={
                     "domain": "llm",
                     "model_provider": provider_name,

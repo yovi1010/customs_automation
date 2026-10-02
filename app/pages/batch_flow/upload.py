@@ -7,6 +7,7 @@ from datetime import date
 from fasthtml.common import H1, H2, Button, Div, Form, Input, Label, P, Script, Span
 
 from app.i18n import t
+from customs_assistant.core.config import get_config
 from app.pages.batch_flow.ui import (
     flow_badge,
     flow_busy_overlay,
@@ -220,6 +221,7 @@ def render_flow_upload_page(files: list[dict[str, object]]) -> object:
         Div(
             H1(t("flow.upload_title")),
             P(t("flow.upload_lead"), cls="flow-lead"),
+            P(t("flow.beta_diagnostics_notice"), cls="flow-hint") if get_config().journey_enabled else None,
             Div(
                 Label(t("batch.regulatory_effective_date"), fr="flow-declaration-date"),
                 Input(type="date", name="regulatory_effective_date", id="flow-declaration-date",

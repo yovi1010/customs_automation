@@ -5,6 +5,7 @@ import sys
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
+from contextvars import copy_context
 
 # Add project root and src to sys.path to ensure imports work correctly
 ROOT_DIR = Path(__file__).parent.parent
@@ -360,6 +361,7 @@ from customs_assistant.observability import (
     health_registry,
 )
 from customs_assistant.observability.models import HealthStatus
+from customs_assistant.observability.journey import traced_job
 from customs_assistant.observability.readiness import publish_production_readiness
 from customs_assistant.observability.document_ai import (
     document_packet_metadata,
@@ -7024,6 +7026,12 @@ async def _run_packet_finalization_stage(
 ) -> _FinalizationResult:
     """Run one timed finalization operation and persist reviewable failure state."""
 
+    from customs_assistant.observability.logger import emit_event
+    from customs_assistant.observability.models import TelemetryStatus
+    stage_started = time.perf_counter()
+    emit_event("batch.finalization.stage.started", status=TelemetryStatus.STARTED,
+               safe_details={"stage": stage.value})
+
     cancellation = _confirmed_finalization_cancellations.get(request.job_id)
     if (
         request.retention_epoch != _retention_epoch_by_job.get(request.job_id, 0)
@@ -7050,10 +7058,14 @@ async def _run_packet_finalization_stage(
             or (cancellation is not None and cancellation.is_set())
         ):
             raise _PacketFinalizationStopped
+        emit_event("batch.finalization.stage.completed", status=TelemetryStatus.SUCCESS,
+                   duration_ms=(time.perf_counter() - stage_started) * 1000,
+                   safe_details={"stage": stage.value})
         return result
     except _PacketFinalizationStopped:
         raise
-    except TimeoutError:
+    except TimeoutError as exc:
+        log_safe_event(logger, logging.WARNING, f"batch.packet_finalization.timeout.{stage.value}", error=exc)
         batch_processor.mark_packet_finalization_blocked(
             request.job_id,
             stage=stage,
@@ -7066,7 +7078,8 @@ async def _run_packet_finalization_stage(
             validation_report=validation_report,
         )
         raise _PacketFinalizationStopped from None
-    except _ReviewedGoodsPrimaryBindingError:
+    except _ReviewedGoodsPrimaryBindingError as exc:
+        log_safe_event(logger, logging.WARNING, f"batch.packet_finalization.binding_failed.{stage.value}", error=exc)
         safe_message = (
             "Reviewer-confirmed goods could not be linked. Mark exactly one "
             "commercial invoice segment as primary, then retry."
@@ -7799,6 +7812,7 @@ def _build_finalized_uploaded_invoice(
     )
 
 
+@traced_job("packet_finalization")
 async def _finalize_confirmed_batch_job(
     request: _ConfirmedBatchFinalizationRequest,
 ) -> None:
@@ -8007,8 +8021,8 @@ def _launch_confirmed_batch_finalization(
             return
         cancellation = threading.Event()
         thread = threading.Thread(
-            target=_run_confirmed_batch_finalization,
-            args=(request,),
+            target=copy_context().run,
+            args=(_run_confirmed_batch_finalization, request),
             daemon=True,
             name=f"batch-finalize-{request.job_id[:8]}",
         )
@@ -8310,6 +8324,7 @@ def _raise_if_ocr_file_cancelled(file_id: int) -> None:
         raise asyncio.CancelledError
 
 
+@traced_job("ocr_and_triage")
 async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     """Run OCR and document triage for one uploaded batch file.
 

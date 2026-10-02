@@ -111,6 +111,8 @@ from customs_assistant.batch.origin_precedence import (
     latest_explicit_origin_override,
 )
 from customs_assistant.core.log_safety import log_safe_event
+from customs_assistant.observability.logger import emit_event
+from customs_assistant.observability.models import TelemetryStatus
 from customs_assistant.core.observations import ExactCustomsNumber
 
 if TYPE_CHECKING:
@@ -816,6 +818,8 @@ async def _save_draft_review(request, job_id: str, session, *, action: str) -> o
             )
         if changed:
             appmain.batch_processor.save_reviewed_job(job, expected_revision=revision)
+        emit_event("flow.draft.action.applied", status=TelemetryStatus.SUCCESS,
+                   safe_details={"action": action, "revision": _log_revision(job)})
         return _draft_body(session, job)
     except (ValueError, RuntimeError) as exc:
         _log_flow_proceed_failure(exc, "flow.draft_review_failed")
@@ -1974,6 +1978,10 @@ def render_flow_entry_page(session) -> object:
 
 
 def _error_fragment(message: str) -> object:
+    from customs_assistant.observability.journey import mark_outcome
+    mark_outcome("failure")
+    emit_event("flow.action.rejected", status=TelemetryStatus.FAILURE,
+               safe_details={"reason_code": "validation_rejected"})
     return Div(P(message), cls="flow-banner flow-banner-err")
 
 
@@ -2033,7 +2041,7 @@ def register_batch_flow_routes(rt) -> None:
                 upload_sequence=upload_sequence,
             )
             current_session_bytes += validated.size_bytes
-            appmain.batch_files.insert(
+            uploaded_row = appmain.batch_files.insert(
                 filename=validated.filename,
                 content=validated.content,
                 is_primary=False,
@@ -2051,8 +2059,14 @@ def register_batch_flow_routes(rt) -> None:
                 ocr_review_draft_ref_json="",
                 review_state_json="",
             )
+            from customs_assistant.observability.journey import journey_context
+            with journey_context(document_id=str(uploaded_row["id"])):
+                emit_event("flow.document.retained", status=TelemetryStatus.SUCCESS,
+                           safe_details={"file_id": int(uploaded_row["id"])})
             if incoming_key is not None:
                 existing_upload_keys.add(incoming_key)
+        emit_event("flow.upload.completed", status=TelemetryStatus.SUCCESS,
+                   safe_details={"file_count": len(_session_files(session))})
         return _htmx_redirect("/batch/flow")
 
     @rt("/batch/flow/file/{file_id}/primary")
@@ -3290,6 +3304,9 @@ def register_batch_flow_routes(rt) -> None:
             appmain.batch_processor.save_reviewed_job(
                 job, expected_revision=expected_revision
             )
+            emit_event("flow.draft.field.saved", status=TelemetryStatus.SUCCESS,
+                       safe_details={"field": field_key, "expected_revision": expected_revision,
+                                     "revision": _log_revision(job)})
             job = _flow_job(session, job_id) or job
             if field_key in COMPARISON_FIELD_KEYS:
                 try:
@@ -3521,7 +3538,10 @@ def register_batch_flow_routes(rt) -> None:
         try:
             export = build_work_in_progress_bg415a_xml(job)
         except WorkInProgressBg415AExportError as exc:
+            _log_flow_proceed_failure(exc, "flow.export.rejected")
             return PlainTextResponse(str(exc), status_code=409)
+        emit_event("flow.export.generated", status=TelemetryStatus.EXPORTED,
+                   safe_details={"action": "work_in_progress_xml"}, metadata={"draft_only": True, "incomplete": True})
         return Response(
             content=export.xml_bytes,
             media_type="application/xml",

@@ -59,6 +59,7 @@ def build_batch_processor(config: CustomsConfig | None = None) -> BatchProcessor
         raw_repository=raw_repository,
         job_repository=repository,
         ttl_minutes=settings.batch_retention_ttl_minutes,
+        max_age_minutes=settings.batch_retention_max_age_minutes,
     )
     return BatchProcessor(
         job_repository=repository,

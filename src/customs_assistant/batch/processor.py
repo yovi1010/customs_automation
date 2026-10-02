@@ -12,6 +12,7 @@ import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from customs_assistant.observability.journey import traced_job
 
 from customs_assistant.batch.aggregator import ResultAggregator
 from customs_assistant.batch.approved_snapshot_handoff import (
@@ -1521,6 +1522,7 @@ class BatchProcessor:
             job.restore_failed_draft_inputs()
         return job
 
+    @traced_job("approved_decision")
     async def resume_approved_job(
         self,
         job_id: str,
@@ -2212,6 +2214,15 @@ class BatchProcessor:
                     raise ValueError("revision_changed")
                 self.jobs[job.job_id] = job
 
+        from customs_assistant.observability.journey import journey_context
+        from customs_assistant.observability.logger import emit_event
+        from customs_assistant.observability.models import TelemetryStatus
+        command_log = job.packet_review_command_log
+        if command_log and command_log.revision > expected_revision:
+            with journey_context(session_id=job.owner_id, job_id=job.job_id):
+                emit_event("batch.review.saved", status=TelemetryStatus.SUCCESS,
+                           safe_details={"revision": command_log.revision, "expected_revision": expected_revision})
+
     def save_authorized_job(self, job: BatchJob) -> None:
         """Persist a non-command route mutation after scoped authorization."""
 
@@ -2353,6 +2364,7 @@ class BatchProcessor:
             )
         return True
 
+    @traced_job("batch_processing")
     async def _process_job(
         self,
         job_id: str,

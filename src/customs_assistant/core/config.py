@@ -572,9 +572,26 @@ class CustomsConfig(BaseModel):
         description="Writable SQLite path for owner-scoped raw batch documents.",
     )
     batch_retention_ttl_minutes: int = Field(
-        default_factory=lambda: _env_int("CUSTOMS_BATCH_RETENTION_TTL_MINUTES", 120),
+        default_factory=lambda: _env_int("CUSTOMS_BATCH_RETENTION_TTL_MINUTES", 5760),
         ge=1,
         description="Shared inactivity TTL for raw batch sources and derived jobs.",
+    )
+    batch_retention_max_age_minutes: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_BATCH_RETENTION_MAX_AGE_MINUTES", 5760),
+        ge=0,
+        description="Absolute packet age from first upload; 0 disables the cap. Holds are preserved.",
+    )
+    journey_enabled: bool = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_JOURNEY_ENABLED", "false").lower() == "true",
+    )
+    journey_db_path: str = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_JOURNEY_DB_PATH", str(Path("data") / "journey.sqlite")),
+    )
+    journey_retention_days: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_JOURNEY_RETENTION_DAYS", 30), ge=1, le=365,
+    )
+    journey_app_revision: str = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_JOURNEY_APP_REVISION", "unversioned"),
     )
     active_misv_release_manifest_path: str | None = Field(
         default_factory=lambda: os.getenv("CUSTOMS_ACTIVE_MISV_RELEASE_MANIFEST") or None,

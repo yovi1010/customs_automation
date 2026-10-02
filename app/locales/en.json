@@ -1,5 +1,6 @@
 {
     "flow": {
+        "beta_diagnostics_notice": "Beta testing: interactions and processing events are recorded to investigate problems. Document packets are retained for up to four days from their first upload, unless explicitly held for review.",
         "duty_declarable_code_required": "A verified declarable TARIC code is required for the declaration date. Open TARIC to review the code.",
         "declaration_date_invalid": "Enter a valid declaration date.",
         "declaration_date_help": "Defaults to today for this declaration. Old invoice dates do not change the tariff lookup date. Change only for a declaration on another date.",

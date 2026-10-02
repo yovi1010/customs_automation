@@ -31,7 +31,20 @@ def create_app(
         Tuple of app and route decorator.
     """
 
-    return fast_app(
+    from fasthtml.common import Script
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+
+    from app.journey import JourneyCookieGuardMiddleware, JourneyMiddleware, capture_interactions, capture_labels
+    from customs_assistant.core.config import get_config
+
+    if get_config().journey_enabled:
+        hdrs = (
+            *hdrs,
+            Script(src="/observability/labels?v=1", defer=True),
+            Script(src="/assets/journey.js?v=1", defer=True),
+        )
+    app, rt = fast_app(
         hdrs=hdrs,
         live=live,
         static_path=static_path,
@@ -40,3 +53,9 @@ def create_app(
         before=Beforeware(before_hook, skip=[r"/health/.*"]),
         secret_key=secret_key,
     )
+    # Append inside SessionMiddleware so capture uses the authenticated session.
+    app.user_middleware.append(Middleware(JourneyMiddleware, router=app))
+    app.user_middleware.insert(0, Middleware(JourneyCookieGuardMiddleware))
+    app.add_route(Route("/observability/interaction", capture_interactions, methods=["POST"]))
+    app.add_route(Route("/observability/labels", capture_labels, methods=["GET"]))
+    return app, rt

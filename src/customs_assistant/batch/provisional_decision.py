@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING
 from customs_assistant.batch.models import BatchJob, BatchDecisionPipelineResult, ProvisionalDecisionPreview
 from customs_assistant.core.config import get_config
 from customs_assistant.core.classification_evidence import PIPELINE_VERSION
+from customs_assistant.observability.journey import failure_metadata, traced_job
+from customs_assistant.observability.logger import emit_event
+from customs_assistant.observability.models import TelemetryStatus, TelemetrySeverity
 
 if TYPE_CHECKING:
     from customs_assistant.batch.processor import BatchProcessor
@@ -27,6 +30,7 @@ def set_preview_stage(stage: str) -> None:
     state = _stage.get()
     if state is not None:
         state["stage"] = stage
+    emit_event("batch.decision.stage.started", status=TelemetryStatus.STARTED, safe_details={"stage": stage})
 
 
 def preview_input_hash(job: BatchJob) -> str:
@@ -118,6 +122,7 @@ def start_provisional_decision(processor: BatchProcessor, job: BatchJob, *, expe
     task.add_done_callback(lambda _: _tasks.pop(key, None))
 
 
+@traced_job("draft_preview")
 async def calculate_provisional_decision(processor: BatchProcessor, job: BatchJob, *, expected_revision: int) -> None:
     """Publish preview-only outputs if no reviewer edit superseded this run."""
     preview = current_preview(job)
@@ -149,19 +154,27 @@ async def calculate_provisional_decision(processor: BatchProcessor, job: BatchJo
             "failure_stage": stage_state["stage"], "correlation_id": correlation_id, "duration_ms": duration})
         logger.warning("draft_preview_failed stage=%s exception_class=%s duration_ms=%s correlation_id=%s",
             stage_state["stage"], type(exc).__name__, duration, correlation_id)
+        emit_event("batch.preview.failed", status=TelemetryStatus.FAILURE, severity=TelemetrySeverity.ERROR,
+                   duration_ms=duration, safe_details={"stage": stage_state["stage"],
+                   "expected_revision": expected_revision, **failure_metadata(exc)})
     finally:
         _stage.reset(token)
     # Never publish the working job: the pipeline mutates it. Persist only this
     # explicitly provisional DTO, retaining all real approvals/export state.
     latest = processor.get_job(job.job_id, owner_id=job.owner_id, tenant_id=job.tenant_id)
     if latest is None or latest.packet_snapshot_ledger is None:
+        emit_event("batch.preview.discarded", safe_details={"reason_code": "job_missing"})
         return
     if preview_input_hash(latest) != preview.input_sha256:
+        emit_event("batch.preview.discarded", safe_details={"reason_code": "inputs_changed"})
         return
     updated = latest.model_copy(deep=True)
     updated.provisional_decision_preview = preview
     try:
         processor.save_reviewed_job(updated, expected_revision=expected_revision)
+        emit_event("batch.preview.persisted", status=TelemetryStatus.SUCCESS if preview.status == "completed" else TelemetryStatus.FAILURE,
+                   safe_details={"expected_revision": expected_revision})
     except RuntimeError:
         # An edit won the compare-and-swap after the above snapshot check.
+        emit_event("batch.preview.discarded", safe_details={"reason_code": "revision_changed"})
         return

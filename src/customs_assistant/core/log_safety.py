@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import tempfile
 from pathlib import Path
@@ -13,7 +14,6 @@ from customs_assistant.core.config import LogContentMode, get_config
 from customs_assistant.observability.redaction import redact_long_text, redact_text
 
 if TYPE_CHECKING:
-    import logging
     from collections.abc import Mapping
 
 TEXT_DIGEST_LENGTH = 12
@@ -114,6 +114,21 @@ def log_safe_event(
         json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")),
         extra=extra,
     )
+    # Reuse the structured sink so handled failures survive content redaction and
+    # remain linked to the request/job. Never forward content or exception text.
+    if not get_config().journey_enabled:
+        return
+    from customs_assistant.observability.journey import failure_metadata, mark_outcome
+    from customs_assistant.observability.logger import emit_event
+    from customs_assistant.observability.models import TelemetrySeverity, TelemetryStatus
+    if error is not None and safe_event_id.startswith("flow."):
+        mark_outcome("failure")
+    emit_event(safe_event_id,
+               severity=TelemetrySeverity.ERROR if level >= logging.ERROR else (
+                   TelemetrySeverity.WARNING if level >= logging.WARNING else TelemetrySeverity.INFO),
+               status=TelemetryStatus.FAILURE if error is not None else None,
+               metadata=dict(metrics or {}),
+               safe_details=failure_metadata(error) if error is not None else None)
 
 
 def log_trusted_safe_payload(
